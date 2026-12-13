@@ -538,7 +538,10 @@ pub struct TransformScratch {
     /// DFS descent stack over subtrees: (entity, PARENT world transform).
     pub(crate) stack: Vec<(Entity, GlobalTransform)>,
     /// Flat, parent-before-child copy of the `ChildOf` hierarchy (see [`FlatHierarchy`]).
-    pub(crate) flat: FlatHierarchy,
+    /// Boxed: the scratch is moved out of the resources and back on every run, a static frame
+    /// included, and the arrays inline made that two copies of ~300 bytes - +13 % of the
+    /// `propagate_static` bench, whose whole frame is proving there is no work.
+    pub(crate) flat: Box<FlatHierarchy>,
     /// Tests and diagnostics: keep the classic road (`APEX_PROP_FLAT=0` does the same).
     pub(crate) flat_disabled: bool,
 }

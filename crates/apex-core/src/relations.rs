@@ -350,12 +350,18 @@ pub(crate) struct TargetIndex {
     by_kind: Vec<FxHashMap<u32, SmallVec<[Entity; 4]>>>,
     /// Number of pairs where `entity.index` is the target (fast-skip in despawn).
     target_counts: Vec<u32>,
-    /// kind_idx → structural epoch of that kind's edge set: a fresh value on every pair added or
-    /// removed, so a cache derived from ONE kind's graph (the flat `ChildOf` hierarchy of
+    /// kind_idx → structural epoch of that kind's edge set: a fresh value after every pair added
+    /// or removed, so a cache derived from ONE kind's graph (the flat `ChildOf` hierarchy of
     /// `propagate_transforms`) is invalidated by that kind only - not by every despawn of an entity
     /// that owns some other relation. A pure sibling reorder (`move_to`) keeps the epoch: it moves
     /// no edge.
-    kind_epochs: Vec<u64>,
+    ///
+    /// Lazy: an edit only writes [`EPOCH_STALE`], and the fresh value is drawn from the process-wide
+    /// counter by the first read after it. Drawing on every edit put an atomic read-modify-write on
+    /// every `add_relation` - 10k children paid +11 % of the whole `relations` bench for an epoch
+    /// that `propagate_transforms` reads once per frame. Atomic cells only so that a read through
+    /// `&self` can settle the value; concurrent readers agree on it through the exchange.
+    kind_epochs: Vec<std::sync::atomic::AtomicU64>,
     /// The epoch of every kind this index has not touched yet - itself a fresh value, so a cache
     /// built from another index (a replaced or restored one) never matches this one.
     created_epoch: u64,
@@ -370,6 +376,9 @@ fn next_relation_epoch() -> u64 {
     RELATION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A kind's epoch after an edit no read has seen yet (the counter starts at 1, so no real epoch is 0).
+const EPOCH_STALE: u64 = 0;
+
 impl TargetIndex {
     pub fn new() -> Self {
         Self {
@@ -383,19 +392,29 @@ impl TargetIndex {
     /// The structural epoch of `kind_idx` (see the field): equal values mean the same edge set.
     #[inline]
     pub fn kind_epoch(&self, kind_idx: u32) -> u64 {
-        self.kind_epochs
-            .get(kind_idx as usize)
-            .copied()
-            .unwrap_or(self.created_epoch)
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(cell) = self.kind_epochs.get(kind_idx as usize) else {
+            return self.created_epoch;
+        };
+        let epoch = cell.load(Relaxed);
+        if epoch != EPOCH_STALE {
+            return epoch;
+        }
+        let fresh = next_relation_epoch();
+        match cell.compare_exchange(EPOCH_STALE, fresh, Relaxed, Relaxed) {
+            Ok(_) => fresh,
+            Err(settled) => settled,
+        }
     }
 
     #[inline]
     fn bump_kind_epoch(&mut self, kind_idx: u32) {
         let k = kind_idx as usize;
         if k >= self.kind_epochs.len() {
-            self.kind_epochs.resize(k + 1, self.created_epoch);
+            let created = self.created_epoch;
+            self.kind_epochs.resize_with(k + 1, || std::sync::atomic::AtomicU64::new(created));
         }
-        self.kind_epochs[k] = next_relation_epoch();
+        *self.kind_epochs[k].get_mut() = EPOCH_STALE;
     }
 
     #[inline]
