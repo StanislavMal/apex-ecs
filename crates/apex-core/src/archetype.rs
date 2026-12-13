@@ -925,12 +925,23 @@ impl Drop for Column {
     }
 }
 
+/// [`Archetype::column_of`] entry of a component the archetype does not have.
+const NO_COLUMN: u16 = u16::MAX;
+
 pub struct Archetype {
     pub id: ArchetypeId,
     pub component_ids: SmallVec<[ComponentId; 8]>,
     pub columns: Vec<Column>,
     pub entities: Vec<Entity>,
-    column_map: FxHashMap<ComponentId, usize>,
+    /// `ComponentId.0` -> its column, [`NO_COLUMN`] where the archetype has no such component;
+    /// sized to the largest id present + 1, so an id past the end is absent too.
+    ///
+    /// Direct, because every column access starts here - `get`, `get_mut`, `insert`, a query
+    /// entering an archetype. It replaced a linear scan over `component_ids` (and a hash map for
+    /// archetypes wider than eight): `changed_iter` -24 %, `get_component` -10 %. The price is
+    /// memory: two bytes for every id up to the largest one present - what bevy's tables pay for
+    /// the same answer.
+    column_of: Box<[u16]>,
     pub add_edges: FxHashMap<ComponentId, ArchetypeId>,
     pub remove_edges: FxHashMap<ComponentId, ArchetypeId>,
 }
@@ -942,17 +953,22 @@ impl Archetype {
         component_infos: &[&ComponentInfo],
     ) -> Self {
         let columns: Vec<Column> = component_infos.iter().map(|i| Column::new(i)).collect();
-        let column_map: FxHashMap<ComponentId, usize> = component_ids
-            .iter()
-            .enumerate()
-            .map(|(i, &cid)| (cid, i))
-            .collect();
+        assert!(
+            component_ids.len() < NO_COLUMN as usize,
+            "an archetype of {} components exceeds the column index range",
+            component_ids.len()
+        );
+        let span = component_ids.iter().map(|c| c.0 as usize + 1).max().unwrap_or(0);
+        let mut column_of = vec![NO_COLUMN; span].into_boxed_slice();
+        for (i, &cid) in component_ids.iter().enumerate() {
+            column_of[cid.0 as usize] = i as u16;
+        }
         Self {
             id,
             component_ids,
             columns,
             entities: Vec::new(),
-            column_map,
+            column_of,
             add_edges: FxHashMap::default(),
             remove_edges: FxHashMap::default(),
         }
@@ -967,29 +983,18 @@ impl Archetype {
         self.entities.is_empty()
     }
 
-    /// Column linear-search threshold: at ≤8 components, scanning the inline
-    /// SmallVec is faster than an FxHashMap lookup (CR-M3; benchmark — frag_world
-    /// random get_mut).
-    const COLUMN_LINEAR_MAX: usize = 8;
-
+    /// The column of `component_id` (columns are built in the order of `component_ids`).
     #[inline]
     pub fn column_index(&self, component_id: ComponentId) -> Option<usize> {
-        // Invariant: columns are built in the order of component_ids, so the
-        // position in component_ids == the value in column_map.
-        if self.component_ids.len() <= Self::COLUMN_LINEAR_MAX {
-            self.component_ids.iter().position(|&c| c == component_id)
-        } else {
-            self.column_map.get(&component_id).copied()
+        match self.column_of.get(component_id.0 as usize) {
+            Some(&col) if col != NO_COLUMN => Some(col as usize),
+            _ => None,
         }
     }
 
     #[inline]
     pub fn has_component(&self, component_id: ComponentId) -> bool {
-        if self.component_ids.len() <= Self::COLUMN_LINEAR_MAX {
-            self.component_ids.contains(&component_id)
-        } else {
-            self.column_map.contains_key(&component_id)
-        }
+        self.column_index(component_id).is_some()
     }
 
     /// # Safety
@@ -1523,6 +1528,25 @@ mod tests {
 
     fn make_entity(index: u32, generation: u32) -> Entity {
         Entity { index, generation }
+    }
+
+    #[test]
+    fn column_index_answers_present_absent_and_out_of_range_ids() {
+        // Sorted ids with gaps, one wide (more than the eight the old linear scan took).
+        let ids = [2u32, 3, 5, 8, 13, 21, 34, 55, 89, 144];
+        let arch = make_arch(0, &ids);
+        for (col, &id) in ids.iter().enumerate() {
+            assert_eq!(arch.column_index(ComponentId(id)), Some(col), "id {id}");
+            assert!(arch.has_component(ComponentId(id)));
+        }
+        // Absent inside the span, below the first id, one past the last, far past, the sentinel.
+        for id in [0u32, 1, 4, 9, 143, 145, 10_000, ComponentId::INVALID.0] {
+            assert_eq!(arch.column_index(ComponentId(id)), None, "id {id}");
+            assert!(!arch.has_component(ComponentId(id)));
+        }
+        // The empty archetype has no column at all.
+        let empty = make_arch(1, &[]);
+        assert_eq!(empty.column_index(ComponentId(0)), None);
     }
 
     #[test]
