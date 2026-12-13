@@ -537,6 +537,479 @@ pub struct TransformScratch {
     pub(crate) dirty: IndexStamp,
     /// DFS descent stack over subtrees: (entity, PARENT world transform).
     pub(crate) stack: Vec<(Entity, GlobalTransform)>,
+    /// Flat, parent-before-child copy of the `ChildOf` hierarchy (see [`FlatHierarchy`]).
+    pub(crate) flat: FlatHierarchy,
+    /// Tests and diagnostics: keep the classic road (`APEX_PROP_FLAT=0` does the same).
+    pub(crate) flat_disabled: bool,
+}
+
+/// When the flat road is used, rebuilt or left alone - a pure decision over the `ChildOf` epoch,
+/// kept apart from the arrays so its rules can be tested on their own.
+///
+/// A rebuild costs about one classic pass over the whole hierarchy and pays back only on the runs
+/// that use it, so it waits until the hierarchy has stayed unchanged for `need_runs` runs. The
+/// wait adapts: arrays torn down before serving twice their wait double it (a hierarchy edited
+/// every few frames stops paying for rebuilds within a couple of edits), and arrays that served
+/// eight times their wait halve it - the gap between the two keeps the wait from oscillating. A
+/// rebuild that failed is not retried for the same epoch.
+#[derive(Default)]
+pub(crate) struct FlatPlan {
+    /// Epoch the arrays were built for (0 = none).
+    built_epoch: u64,
+    /// Epoch seen on the previous run and how many runs in a row it has held since.
+    seen_epoch: u64,
+    stable_runs: u32,
+    /// Stable runs required before a rebuild (0 = not yet initialised, read as the minimum).
+    need_runs: u32,
+    /// Runs the current arrays have served.
+    used_runs: u32,
+    /// Epoch whose rebuild failed (0 = none).
+    failed_epoch: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FlatStep {
+    /// The arrays match the hierarchy: take the flat road.
+    Use,
+    /// Stable long enough: rebuild, then take the flat road if the rebuild succeeded.
+    Rebuild,
+    /// Keep the classic road this run.
+    Classic,
+}
+
+impl FlatPlan {
+    const MIN_STABLE_RUNS: u32 = 2;
+    const MAX_STABLE_RUNS: u32 = 256;
+
+    pub(crate) fn step(&mut self, epoch: u64) -> FlatStep {
+        if self.need_runs == 0 {
+            self.need_runs = Self::MIN_STABLE_RUNS;
+        }
+        if epoch != self.seen_epoch {
+            if self.built_epoch != 0 {
+                // The arrays are stale: judge how well the last rebuild paid off.
+                if self.used_runs < self.need_runs * 2 {
+                    self.need_runs = (self.need_runs * 2).min(Self::MAX_STABLE_RUNS);
+                } else if self.used_runs >= self.need_runs * 8 {
+                    self.need_runs = (self.need_runs / 2).max(Self::MIN_STABLE_RUNS);
+                }
+                self.built_epoch = 0;
+                self.used_runs = 0;
+            }
+            self.seen_epoch = epoch;
+            self.stable_runs = 0;
+        } else {
+            self.stable_runs = self.stable_runs.saturating_add(1);
+        }
+        if self.built_epoch == epoch {
+            self.used_runs = self.used_runs.saturating_add(1);
+            FlatStep::Use
+        } else if self.stable_runs >= self.need_runs && self.failed_epoch != epoch {
+            FlatStep::Rebuild
+        } else {
+            FlatStep::Classic
+        }
+    }
+
+    /// Record the outcome of the rebuild that [`step`](Self::step) asked for.
+    pub(crate) fn rebuilt(&mut self, epoch: u64, ok: bool) {
+        if ok {
+            self.built_epoch = epoch;
+            self.used_runs = 1;
+        } else {
+            self.failed_epoch = epoch;
+        }
+    }
+}
+
+/// The `ChildOf` hierarchy laid out as arrays in depth-first order: the parent of `order[i]` is
+/// `order[parent[i]]` with `parent[i] < i`, and every subtree is the contiguous slot range
+/// `[s, end[s])`. A frame then propagates in one linear pass - a node is dirty when it changed or
+/// its parent is dirty - with no relation-index walk, no ancestor climb per changed entity and no
+/// seed vectors. Keyed by the `ChildOf` epoch ([`FlatPlan`]).
+#[derive(Default)]
+pub(crate) struct FlatHierarchy {
+    pub(crate) plan: FlatPlan,
+    order: Vec<Entity>,
+    parent: Vec<u32>,
+    /// `entity.index -> slot` (`NO_SLOT` = not a hierarchy node).
+    slot_of: Vec<u32>,
+    /// `[start, end)` slot ranges of the root subtrees.
+    roots: Vec<(u32, u32)>,
+    /// One past the last slot of the subtree of each slot.
+    end: Vec<u32>,
+    /// Per-run scratch: changed slots, and per-slot flags and fresh world matrices.
+    changed_slots: Vec<u32>,
+    changed: Vec<bool>,
+    dirty: Vec<bool>,
+    globals: Vec<GlobalTransform>,
+    /// Diagnostics: rebuilds done, runs that took the flat road, of them those that walked in
+    /// parallel, and runs that handed the hierarchy to the classic road.
+    pub(crate) rebuilds: u64,
+    pub(crate) flat_runs: u64,
+    pub(crate) par_walks: u64,
+    pub(crate) handoffs: u64,
+}
+
+const NO_SLOT: u32 = u32::MAX;
+
+impl FlatHierarchy {
+    /// Rebuild from the `ChildOf` graph. `false` when the graph is not a forest the arrays can
+    /// mirror (a dead node, or more nodes than pairs allow - a cycle guard); the caller then keeps
+    /// the classic road for this epoch.
+    fn rebuild(&mut self, world: &World, kind_idx: u32) -> bool {
+        // Clear only the slots the previous arrays set: `slot_of` spans every entity index.
+        for &e in &self.order {
+            if let Some(s) = self.slot_of.get_mut(e.index as usize) {
+                *s = NO_SLOT;
+            }
+        }
+        self.order.clear();
+        self.parent.clear();
+        self.roots.clear();
+        let entries = world.target_index.entries_sorted(kind_idx);
+        let mut pairs = 0usize;
+        let mut root_list: Vec<Entity> = Vec::new();
+        for &(_, subjects) in &entries {
+            pairs += subjects.len();
+            // The entry is keyed by the bare target index; its full id comes from a subject's pair.
+            let Some(&first) = subjects.first() else { continue };
+            let Some(pair) = world.subject_index.first_with_kind(first.index, kind_idx) else {
+                return false;
+            };
+            let target = pair.target;
+            if world
+                .subject_index
+                .first_with_kind(target.index, kind_idx)
+                .is_none()
+            {
+                root_list.push(target);
+            }
+        }
+        let limit = pairs + entries.len();
+        let mut stack: Vec<(Entity, u32)> = Vec::new();
+        for root in root_list {
+            let start = self.order.len() as u32;
+            stack.push((root, NO_SLOT));
+            while let Some((e, p)) = stack.pop() {
+                if !world.is_alive(e) || self.order.len() >= limit {
+                    return false;
+                }
+                let slot = self.order.len() as u32;
+                self.order.push(e);
+                self.parent.push(p);
+                let idx = e.index as usize;
+                if idx >= self.slot_of.len() {
+                    self.slot_of.resize(idx + 1, NO_SLOT);
+                }
+                self.slot_of[idx] = slot;
+                // Reversed so siblings pop in sibling order (layout only: a node depends on its
+                // parent alone, never on its siblings).
+                for &c in world.target_index.subjects(kind_idx, e.index).iter().rev() {
+                    stack.push((c, slot));
+                }
+            }
+            self.roots.push((start, self.order.len() as u32));
+        }
+        let n = self.order.len();
+        self.end.clear();
+        self.end.extend(1..=n as u32);
+        for s in (0..n).rev() {
+            let p = self.parent[s];
+            if p != NO_SLOT && self.end[s] > self.end[p as usize] {
+                self.end[p as usize] = self.end[s];
+            }
+        }
+        self.changed.clear();
+        self.changed.resize(n, false);
+        self.dirty.clear();
+        self.dirty.resize(n, false);
+        self.globals.clear();
+        self.globals.resize(n, GlobalTransform::IDENTITY);
+        self.rebuilds += 1;
+        true
+    }
+
+    /// Slot of `e` if it is (this generation of) a hierarchy node.
+    #[inline]
+    fn slot(&self, e: Entity) -> Option<usize> {
+        let s = *self.slot_of.get(e.index as usize)?;
+        (s != NO_SLOT && self.order[s as usize] == e).then_some(s as usize)
+    }
+}
+
+/// One contiguous run of slots of the flat hierarchy (whole subtrees), starting at slot `base` of
+/// the full arrays. Per node, the classic road's semantics exactly: a node is recomputed when its
+/// `LocalTransform` changed or its parent was recomputed; its parent matrix is the parent's fresh
+/// result, or the parent's stored `GlobalTransform` when the parent is clean (identity for a root,
+/// and for a parent without one); a node without `LocalTransform` is not recomputed and stops the
+/// cascade, while a changed node below it is still recomputed from its own clean parent.
+#[allow(clippy::too_many_arguments)]
+fn propagate_flat_range(
+    world: &World,
+    lt_id: crate::component::ComponentId,
+    gt_id: Option<crate::component::ComponentId>,
+    this_run: Tick,
+    base: usize,
+    full_order: &[Entity],
+    order: &[Entity],
+    parent: &[u32],
+    changed: &mut [bool],
+    dirty: &mut [bool],
+    globals: &mut [GlobalTransform],
+    missing: &mut Vec<(Entity, GlobalTransform)>,
+) -> usize {
+    let mut visits = 0usize;
+    for i in 0..order.len() {
+        let p = parent[i];
+        // A parent before the run is clean by construction: the run starts at a changed node
+        // with no changed ancestor, or at a root.
+        let parent_dirty = p != NO_SLOT && p as usize >= base && dirty[p as usize - base];
+        let recompute = changed[i] || parent_dirty;
+        changed[i] = false;
+        dirty[i] = false;
+        if !recompute {
+            continue;
+        }
+        let e = order[i];
+        let Some(local) = world.get_by_id::<LocalTransform>(e, lt_id) else {
+            continue;
+        };
+        let parent_global = if p == NO_SLOT {
+            GlobalTransform::IDENTITY
+        } else if parent_dirty {
+            globals[p as usize - base]
+        } else {
+            world
+                .get::<GlobalTransform>(full_order[p as usize])
+                .copied()
+                .unwrap_or(GlobalTransform::IDENTITY)
+        };
+        let global = parent_global.mul_local(local);
+        globals[i] = global;
+        dirty[i] = true;
+        visits += 1;
+        if !write_global_parallel(world, gt_id, e, global, this_run) {
+            missing.push((e, global));
+        }
+    }
+    visits
+}
+
+/// What the flat road did with a run.
+pub(crate) enum FlatOutcome {
+    /// Everything written; the number of nodes written.
+    Done(usize),
+    /// The childless entities are written (their count here), and the hierarchy's changed nodes
+    /// are left to the classic road, whose widen-then-descend split parallelises a cascade from a
+    /// few roots that the flat arrays cannot cut into enough independent pieces.
+    HandOff(usize),
+}
+
+/// The flat road of [`propagate_transforms`] for one run.
+///
+/// Marks the changed hierarchy nodes and resolves every other changed entity on the spot (it has
+/// neither parent nor children - the arrays hold every `ChildOf` pair - so its world matrix is its
+/// local one). Then it finds the WORK: the subtrees `[s, end[s])` of the changed nodes that have
+/// no changed ancestor (all root subtrees when changes are dense). Little work is walked on this
+/// thread; much work is cut into about four pieces per thread at subtree boundaries (subtrees
+/// are disjoint, so each row is written by one thread) - unless there are too few subtrees to cut,
+/// and then the hierarchy part is handed to the classic road. Deciding by the work and not by the
+/// number of changed nodes matters: two hundred moved roots of deep chains are a small change and
+/// a large cascade.
+#[allow(clippy::too_many_arguments)]
+fn propagate_flat(
+    world: &World,
+    flat: &mut FlatHierarchy,
+    dirty_entities: &mut Vec<Entity>,
+    lt_id: crate::component::ComponentId,
+    gt_id: Option<crate::component::ComponentId>,
+    this_run: Tick,
+    par_min: usize,
+    threads: usize,
+    missing: &mut Vec<(Entity, GlobalTransform)>,
+) -> FlatOutcome {
+    let mut visits = 0usize;
+    let simple = |e: Entity, visits: &mut usize, missing: &mut Vec<(Entity, GlobalTransform)>| {
+        if !world.is_alive(e) {
+            return;
+        }
+        let Some(local) = world.get_by_id::<LocalTransform>(e, lt_id) else {
+            return;
+        };
+        let global = GlobalTransform::IDENTITY.mul_local(local);
+        *visits += 1;
+        if !write_global_parallel(world, gt_id, e, global, this_run) {
+            missing.push((e, global));
+        }
+    };
+    if dirty_entities.len() >= par_min {
+        use rayon::prelude::*;
+        let flat_ref: &FlatHierarchy = flat;
+        let (n, slots, mut miss) = dirty_entities
+            .par_iter()
+            .fold(
+                || (0usize, Vec::<u32>::new(), Vec::<(Entity, GlobalTransform)>::new()),
+                |(mut n, mut slots, mut miss), &e| {
+                    match flat_ref.slot(e) {
+                        Some(s) => slots.push(s as u32),
+                        None => simple(e, &mut n, &mut miss),
+                    }
+                    (n, slots, miss)
+                },
+            )
+            .reduce(
+                || (0usize, Vec::new(), Vec::new()),
+                |mut a, mut b| {
+                    a.0 += b.0;
+                    a.1.append(&mut b.1);
+                    a.2.append(&mut b.2);
+                    a
+                },
+            );
+        visits += n;
+        missing.append(&mut miss);
+        flat.changed_slots.extend(slots);
+    } else {
+        for &e in dirty_entities.iter() {
+            match flat.slot(e) {
+                Some(s) => flat.changed_slots.push(s as u32),
+                None => simple(e, &mut visits, missing),
+            }
+        }
+    }
+
+    let FlatHierarchy {
+        order,
+        parent,
+        roots,
+        end,
+        changed_slots,
+        changed,
+        dirty,
+        globals,
+        flat_runs,
+        par_walks,
+        handoffs,
+        ..
+    } = flat;
+    let n = order.len();
+    // The work: disjoint, ascending slot ranges, each a whole subtree.
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    if changed_slots.len() * 32 < n {
+        changed_slots.sort_unstable();
+        let mut covered = 0usize;
+        for &s in changed_slots.iter() {
+            let s = s as usize;
+            if s >= covered {
+                covered = end[s] as usize;
+                ranges.push((s, covered));
+            }
+        }
+    } else {
+        ranges.extend(roots.iter().map(|&(a, b)| (a as usize, b as usize)));
+    }
+    let work: usize = ranges.iter().map(|&(a, b)| b - a).sum();
+    let pieces = threads * 4;
+    if work >= par_min && ranges.len() < pieces {
+        // Too few independent subtrees for the cut: the classic road widens such a cascade first.
+        dirty_entities.clear();
+        dirty_entities.extend(changed_slots.iter().map(|&s| order[s as usize]));
+        changed_slots.clear();
+        *handoffs += 1;
+        return FlatOutcome::HandOff(visits);
+    }
+    for &s in changed_slots.iter() {
+        changed[s as usize] = true;
+    }
+    changed_slots.clear();
+    *flat_runs += 1;
+
+    if work < par_min {
+        for &(lo, hi) in &ranges {
+            visits += propagate_flat_range(
+                world,
+                lt_id,
+                gt_id,
+                this_run,
+                lo,
+                order,
+                &order[lo..hi],
+                &parent[lo..hi],
+                &mut changed[lo..hi],
+                &mut dirty[lo..hi],
+                &mut globals[lo..hi],
+                missing,
+            );
+        }
+        return FlatOutcome::Done(visits);
+    }
+
+    use rayon::prelude::*;
+    *par_walks += 1;
+    // Group the ranges into pieces of about equal work; a piece is the slot span of its ranges,
+    // and the gaps between ranges inside it are simply not walked.
+    let target = work.div_ceil(pieces).max(1);
+    let mut groups: Vec<(usize, usize, usize, usize)> = Vec::new(); // (span lo, span hi, first, last+1)
+    let (mut first, mut acc) = (0usize, 0usize);
+    for (i, &(a, b)) in ranges.iter().enumerate() {
+        acc += b - a;
+        if acc >= target || i + 1 == ranges.len() {
+            groups.push((ranges[first].0, b, first, i + 1));
+            first = i + 1;
+            acc = 0;
+        }
+    }
+    let mut parts = Vec::with_capacity(groups.len());
+    let (mut c_rest, mut d_rest, mut g_rest) = (&mut changed[..], &mut dirty[..], &mut globals[..]);
+    let mut at = 0usize;
+    for &(lo, hi, r0, r1) in &groups {
+        let skip = lo - at;
+        let len = hi - lo;
+        let (_, cr) = std::mem::take(&mut c_rest).split_at_mut(skip);
+        let (c, cr) = cr.split_at_mut(len);
+        let (_, dr) = std::mem::take(&mut d_rest).split_at_mut(skip);
+        let (d, dr) = dr.split_at_mut(len);
+        let (_, gr) = std::mem::take(&mut g_rest).split_at_mut(skip);
+        let (g, gr) = gr.split_at_mut(len);
+        c_rest = cr;
+        d_rest = dr;
+        g_rest = gr;
+        at = hi;
+        parts.push((lo, &ranges[r0..r1], c, d, g));
+    }
+    let order: &[Entity] = order;
+    let parent: &[u32] = parent;
+    let results: Vec<(usize, Vec<(Entity, GlobalTransform)>)> = parts
+        .into_par_iter()
+        .map(|(span_lo, span_ranges, c, d, g)| {
+            let mut miss = Vec::new();
+            let mut v = 0usize;
+            for &(lo, hi) in span_ranges {
+                let (a, b) = (lo - span_lo, hi - span_lo);
+                v += propagate_flat_range(
+                    world,
+                    lt_id,
+                    gt_id,
+                    this_run,
+                    lo,
+                    order,
+                    &order[lo..hi],
+                    &parent[lo..hi],
+                    &mut c[a..b],
+                    &mut d[a..b],
+                    &mut g[a..b],
+                    &mut miss,
+                );
+            }
+            (v, miss)
+        })
+        .collect();
+    for (v, mut miss) in results {
+        visits += v;
+        missing.append(&mut miss);
+    }
+    FlatOutcome::Done(visits)
 }
 
 /// Exclusive system: recomputes `GlobalTransform` for every entity
@@ -722,6 +1195,66 @@ pub fn propagate_transforms(world: &mut World) {
     // (required components); the structural insert happens at the end, not during the parallel descent.
     let mut missing: Vec<(Entity, GlobalTransform)> = Vec::new();
     let dirty_total = scratch.dirty_entities.len();
+
+    // ── Flat road (see [`FlatHierarchy`]) ──────────────────────────────────────────────────────
+    // Taken while the `ChildOf` hierarchy is what the arrays were built for ([`FlatPlan`]).
+    // Above the parallel threshold it needs enough root subtrees to split over; a forest of a few
+    // huge roots keeps the classic road, whose widen-then-descend split is what parallelises it.
+    const FLAT_PAR_MIN: usize = 4096;
+    static FLAT_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let flat_env = *FLAT_ENV.get_or_init(|| std::env::var("APEX_PROP_FLAT").map_or(true, |v| v != "0"));
+    if flat_env && !scratch.flat_disabled {
+        if let (Some(kind), Some(lt)) = (child_of_idx, lt_id) {
+            let epoch = world.target_index.kind_epoch(kind);
+            let ready = match scratch.flat.plan.step(epoch) {
+                FlatStep::Use => true,
+                FlatStep::Rebuild => {
+                    let ok = scratch.flat.rebuild(world, kind);
+                    scratch.flat.plan.rebuilt(epoch, ok);
+                    ok
+                }
+                FlatStep::Classic => false,
+            };
+            let outcome = ready.then(|| {
+                let TransformScratch {
+                    dirty_entities,
+                    flat,
+                    ..
+                } = &mut scratch;
+                propagate_flat(
+                    world,
+                    flat,
+                    dirty_entities,
+                    lt,
+                    gt_id,
+                    this_run,
+                    FLAT_PAR_MIN,
+                    rayon::current_num_threads().max(1),
+                    &mut missing,
+                )
+            });
+            if let Some(FlatOutcome::HandOff(simple)) = outcome {
+                // `dirty_entities` now holds the hierarchy's changed nodes only; the classic road
+                // below resolves them.
+                visits += simple;
+            } else if let Some(FlatOutcome::Done(written)) = outcome {
+                visits += written;
+                for (entity, global) in missing {
+                    world.insert(entity, global);
+                }
+                if trace {
+                    log::info!(
+                        "PROP_TRACE: total {:.2}ms | changed-query {:.2} | flat | dirty {dirty_total} visits {visits}",
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        (t1 - t0).as_secs_f64() * 1000.0,
+                    );
+                }
+                scratch.last_run = this_run;
+                world.insert_resource(scratch);
+                return;
+            }
+        }
+    }
 
     // 2. ONE pass over the dirty set that classifies and resolves each entity at once:
     //    - no parent and no children  -> **simple**: its world matrix IS its local one, written
@@ -2061,5 +2594,460 @@ mod blocked_cascade {
         // Y is unchanged and below the second stop: it keeps its matrix, and C is composed onto it.
         assert_eq!(global_x(&world, y), 11111.0);
         assert_eq!(global_x(&world, c), 211111.0, "C's own change was lost under the second stop");
+    }
+}
+
+/// Tests and diagnostics: switch the flat road of [`propagate_transforms`] off (`false`) or back
+/// on, to compare it with the classic road on the same world.
+#[cfg(test)]
+pub(crate) fn set_flat_propagate(world: &mut World, enabled: bool) {
+    let mut scratch = world.remove_resource::<TransformScratch>().unwrap_or_default();
+    scratch.flat_disabled = !enabled;
+    world.insert_resource(scratch);
+}
+
+/// The flat road of `propagate_transforms` against the classic one, and the rules that decide when
+/// the flat arrays are built.
+#[cfg(test)]
+mod flat_hierarchy {
+    use super::*;
+    use crate::world::World;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+    }
+
+    /// Two worlds fed the same operations - one on the flat road, one on the classic - must write
+    /// the same `GlobalTransform` to every entity on every frame, bit for bit. Phases alternate
+    /// between editing the hierarchy (the flat arrays go stale) and only moving nodes (they get
+    /// built and used), with frames that move few nodes (subtree walks), many (one pass) and all
+    /// of them in a forest wide enough for the parallel cut.
+    #[test]
+    fn the_flat_road_writes_what_the_classic_road_writes_bit_for_bit() {
+        let mut flat = World::new();
+        let mut classic = World::new();
+        set_flat_propagate(&mut classic, false);
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let mut nodes: Vec<Entity> = Vec::new();
+
+        // Every operation is applied to both worlds; entity ids stay equal because both worlds
+        // allocate in the same order.
+        macro_rules! both {
+            (|$w:ident| $body:expr) => {{
+                let r1 = {
+                    let $w = &mut flat;
+                    $body
+                };
+                let r2 = {
+                    let $w = &mut classic;
+                    $body
+                };
+                assert_eq!(r1, r2, "the two worlds diverged on an operation");
+                r1
+            }};
+        }
+
+        // A forest of 300 roots x ~20 nodes: wide enough for the parallel cut.
+        for r in 0..300 {
+            let root = both!(|w| w.spawn((LocalTransform::from_xyz(r as f64, 0.0, 0.0),)));
+            nodes.push(root);
+            let mut subtree = vec![root];
+            for i in 0..19 {
+                let parent = subtree[rng.below(subtree.len())];
+                let x = (i % 7) as f64 * 0.5;
+                let child = both!(|w| {
+                    let c = w.spawn((LocalTransform::from_xyz(x, 1.0, 0.0),));
+                    w.add_relation(c, ChildOf, parent);
+                    c
+                });
+                subtree.push(child);
+                nodes.push(child);
+            }
+        }
+
+        let mut flat_runs_seen = false;
+        for frame in 0..240 {
+            both!(|w| w.tick());
+            let editing = (frame / 20) % 2 == 0;
+            if editing {
+                for _ in 0..rng.below(6) {
+                    let a = nodes[rng.below(nodes.len())];
+                    let b = nodes[rng.below(nodes.len())];
+                    match rng.below(6) {
+                        0 => both!(|w| {
+                            if w.is_alive(a) && w.is_alive(b) && a != b {
+                                w.add_relation(a, ChildOf, b); // a cycle is refused in both
+                            }
+                        }),
+                        1 => both!(|w| {
+                            if let Some(p) = w.is_alive(a).then(|| w.target_of(a, ChildOf)).flatten() {
+                                w.remove_relation(a, ChildOf, p);
+                            }
+                        }),
+                        2 => both!(|w| {
+                            w.despawn(a);
+                        }),
+                        3 => both!(|w| {
+                            if w.is_alive(a) {
+                                w.remove::<LocalTransform>(a);
+                            }
+                        }),
+                        4 => both!(|w| {
+                            if w.is_alive(a) {
+                                w.insert(a, LocalTransform::from_xyz(3.0, 2.0, 1.0));
+                            }
+                        }),
+                        _ => {
+                            let c = both!(|w| {
+                                let c = w.spawn((LocalTransform::from_xyz(0.25, 0.0, 0.0),));
+                                if w.is_alive(b) {
+                                    w.add_relation(c, ChildOf, b);
+                                }
+                                c
+                            });
+                            nodes.push(c);
+                        }
+                    }
+                }
+            }
+            // Movement: few, many, all, or none.
+            let moved = match rng.below(5) {
+                0 => 0,
+                1 => 1 + rng.below(8),
+                2 => nodes.len() / 10,
+                3 => nodes.len(),
+                _ => 1 + rng.below(100),
+            };
+            let start = rng.below(nodes.len());
+            for k in 0..moved {
+                let e = nodes[(start + k * 7) % nodes.len()];
+                let dy = (frame % 13) as f64 * 0.125;
+                both!(|w| {
+                    if let Some(mut lt) = w.get_mut::<LocalTransform>(e) {
+                        lt.translation.y += dy;
+                    }
+                });
+            }
+            both!(|w| propagate_transforms(w));
+
+            for &e in &nodes {
+                assert_eq!(
+                    flat.get::<GlobalTransform>(e),
+                    classic.get::<GlobalTransform>(e),
+                    "frame {frame}: entity {e:?} (editing: {editing}, moved: {moved})"
+                );
+            }
+            let s = flat.resource::<TransformScratch>();
+            flat_runs_seen |= s.flat.flat_runs > 0;
+        }
+        let s = flat.resource::<TransformScratch>();
+        assert!(flat_runs_seen && s.flat.rebuilds > 1, "the flat road never ran: the test compared nothing");
+        let c = classic.resource::<TransformScratch>();
+        assert_eq!(c.flat.flat_runs, 0, "the classic world took the flat road");
+    }
+
+    #[test]
+    fn a_hierarchy_edited_every_few_runs_stops_paying_for_rebuilds() {
+        let mut plan = FlatPlan::default();
+        let mut epoch = 10;
+        let mut rebuilds = 0;
+        // The hierarchy changes every fourth run, forever.
+        for run in 0..400 {
+            if run % 4 == 0 {
+                epoch += 1;
+            }
+            if plan.step(epoch) == FlatStep::Rebuild {
+                rebuilds += 1;
+                plan.rebuilt(epoch, true);
+            }
+        }
+        // The first rebuild serves two runs - less than twice its wait - and doubles the wait past
+        // the edit interval.
+        assert!(rebuilds <= 2, "{rebuilds} rebuilds for a hierarchy that never holds still");
+    }
+
+    #[test]
+    fn a_stable_hierarchy_is_rebuilt_once_and_then_used() {
+        let mut plan = FlatPlan::default();
+        let mut steps = Vec::new();
+        for _ in 0..6 {
+            let step = plan.step(7);
+            if step == FlatStep::Rebuild {
+                plan.rebuilt(7, true);
+            }
+            steps.push(step);
+        }
+        assert_eq!(
+            steps,
+            [
+                FlatStep::Classic,
+                FlatStep::Classic,
+                FlatStep::Rebuild,
+                FlatStep::Use,
+                FlatStep::Use,
+                FlatStep::Use
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_not_retried_for_its_epoch() {
+        let mut plan = FlatPlan::default();
+        let mut attempts = 0;
+        for _ in 0..50 {
+            if plan.step(5) == FlatStep::Rebuild {
+                attempts += 1;
+                plan.rebuilt(5, false);
+            }
+        }
+        assert_eq!(attempts, 1);
+        // A new epoch gets its own attempt.
+        let mut again = false;
+        for _ in 0..10 {
+            if plan.step(6) == FlatStep::Rebuild {
+                again = true;
+                plan.rebuilt(6, true);
+            }
+        }
+        assert!(again);
+    }
+
+    #[test]
+    fn the_wait_comes_back_down_after_arrays_that_lived_long() {
+        let mut plan = FlatPlan::default();
+        let mut epoch = 1;
+        // Push the wait up with short-lived arrays.
+        for run in 0..200 {
+            if run % 3 == 0 {
+                epoch += 1;
+            }
+            if plan.step(epoch) == FlatStep::Rebuild {
+                plan.rebuilt(epoch, true);
+            }
+        }
+        let raised = plan.need_runs;
+        assert!(raised > FlatPlan::MIN_STABLE_RUNS);
+        // Then a hierarchy that holds still for long stretches.
+        for run in 0..20_000 {
+            if run % 1000 == 0 {
+                epoch += 1;
+            }
+            if plan.step(epoch) == FlatStep::Rebuild {
+                plan.rebuilt(epoch, true);
+            }
+        }
+        assert_eq!(plan.need_runs, FlatPlan::MIN_STABLE_RUNS, "raised to {raised}, never came back");
+    }
+
+    #[derive(Clone, Copy)]
+    struct Likes;
+    impl crate::relations::RelationKind for Likes {}
+
+    #[test]
+    fn only_a_childof_edge_moves_the_childof_epoch() {
+        let mut world = World::new();
+        let a = world.spawn((LocalTransform::IDENTITY,));
+        let b = world.spawn((LocalTransform::IDENTITY,));
+        let c = world.spawn((LocalTransform::IDENTITY,));
+        world.add_relation(b, ChildOf, a);
+        world.add_relation(c, ChildOf, a);
+        let kind = world.relations.get_idx::<ChildOf>().unwrap();
+        let epoch = |w: &World| w.target_index.kind_epoch(kind);
+
+        let before = epoch(&world);
+        let fan = world.spawn((LocalTransform::IDENTITY,));
+        world.add_relation(fan, Likes, a);
+        world.despawn(fan);
+        assert_eq!(epoch(&world), before, "another kind's edges moved the ChildOf epoch");
+        world.set_relation_index(c, ChildOf, a, 0);
+        assert_eq!(epoch(&world), before, "a sibling reorder moved the ChildOf epoch");
+        world.remove_relation(b, ChildOf, a);
+        let removed = epoch(&world);
+        assert_ne!(removed, before);
+        world.add_relation(b, ChildOf, c);
+        assert_ne!(epoch(&world), removed);
+    }
+    /// Two worlds - flat road and classic road - built the same way, run until the flat arrays
+    /// are in use, then given ONE hierarchy edit and a move; the roads must agree. Each edit is
+    /// the only change to the graph, so arrays that missed it would be used stale.
+    fn roads_agree_after(edit: impl Fn(&mut World, &[Entity])) {
+        let build = |w: &mut World| -> Vec<Entity> {
+            // root0 -> a -> b -> c, root1 -> d
+            let root0 = w.spawn((LocalTransform::from_xyz(1.0, 0.0, 0.0),));
+            let a = w.spawn((LocalTransform::from_xyz(10.0, 0.0, 0.0),));
+            let b = w.spawn((LocalTransform::from_xyz(100.0, 0.0, 0.0),));
+            let c = w.spawn((LocalTransform::from_xyz(1000.0, 0.0, 0.0),));
+            let root1 = w.spawn((LocalTransform::from_xyz(0.0, 5.0, 0.0),));
+            let d = w.spawn((LocalTransform::from_xyz(0.0, 50.0, 0.0),));
+            w.add_relation(a, ChildOf, root0);
+            w.add_relation(b, ChildOf, a);
+            w.add_relation(c, ChildOf, b);
+            w.add_relation(d, ChildOf, root1);
+            vec![root0, a, b, c, root1, d]
+        };
+        let mut flat = World::new();
+        let mut classic = World::new();
+        set_flat_propagate(&mut classic, false);
+        let nodes = build(&mut flat);
+        assert_eq!(build(&mut classic), nodes);
+        let frame = |w: &mut World, n: &[Entity], dx: f64| {
+            w.tick();
+            for &e in n {
+                if let Some(mut lt) = w.get_mut::<LocalTransform>(e) {
+                    lt.translation.z += dx;
+                }
+            }
+            propagate_transforms(w);
+        };
+        for i in 0..6 {
+            frame(&mut flat, &nodes[..1], i as f64);
+            frame(&mut classic, &nodes[..1], i as f64);
+        }
+        assert!(flat.resource::<TransformScratch>().flat.flat_runs > 0, "the arrays never got used");
+        edit(&mut flat, &nodes);
+        edit(&mut classic, &nodes);
+        // Move every root and every former root, so a stale parent link shows on its subtree.
+        for i in 0..3 {
+            frame(&mut flat, &nodes, 0.5 + i as f64);
+            frame(&mut classic, &nodes, 0.5 + i as f64);
+            for &e in &nodes {
+                assert_eq!(
+                    flat.get::<GlobalTransform>(e),
+                    classic.get::<GlobalTransform>(e),
+                    "frame {i} after the edit: {e:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_removed_parent_link_is_seen_by_the_flat_road() {
+        roads_agree_after(|w, n| w.remove_relation(n[2], ChildOf, n[1]));
+    }
+
+    #[test]
+    fn a_new_parent_is_seen_by_the_flat_road() {
+        roads_agree_after(|w, n| w.add_relation(n[2], ChildOf, n[5]));
+    }
+
+    #[test]
+    fn a_despawned_parent_is_seen_by_the_flat_road() {
+        roads_agree_after(|w, n| {
+            w.despawn(n[1]);
+        });
+    }
+
+    /// Two worlds on the two roads, the same shape and the same moves; returns the flat world's
+    /// diagnostics after checking every entity agrees on every frame.
+    fn roads_agree_on(
+        build: impl Fn(&mut World) -> Vec<Entity>,
+        moved: impl Fn(&[Entity]) -> Vec<Entity>,
+    ) -> (u64, u64, u64) {
+        let mut flat = World::new();
+        let mut classic = World::new();
+        set_flat_propagate(&mut classic, false);
+        let nodes = build(&mut flat);
+        assert_eq!(build(&mut classic), nodes);
+        let movers = moved(&nodes);
+        for f in 0..8 {
+            for w in [&mut flat, &mut classic] {
+                w.tick();
+                for &e in &movers {
+                    w.get_mut::<LocalTransform>(e).unwrap().translation.x += 0.5 + f as f64;
+                }
+                propagate_transforms(w);
+            }
+            for &e in &nodes {
+                assert_eq!(flat.get::<GlobalTransform>(e), classic.get::<GlobalTransform>(e), "frame {f}: {e:?}");
+            }
+        }
+        let d = &flat.resource::<TransformScratch>().flat;
+        (d.flat_runs, d.par_walks, d.handoffs)
+    }
+
+    #[test]
+    fn a_cascade_from_two_roots_is_handed_to_the_classic_road() {
+        // Two chains of 3000: two moved roots are a small change and a 6000-node cascade, which
+        // two subtrees cannot cut into pieces for every thread. Plus childless movers, written by
+        // the flat road before the hand-off.
+        let (_, _, handoffs) = roads_agree_on(
+            |w| {
+                let mut nodes = Vec::new();
+                for r in 0..2 {
+                    let mut parent = w.spawn((LocalTransform::from_xyz(r as f64, 0.0, 0.0),));
+                    nodes.push(parent);
+                    for i in 0..2999 {
+                        let c = w.spawn((LocalTransform::from_xyz(0.0, i as f64 * 0.001, 0.0),));
+                        w.add_relation(c, ChildOf, parent);
+                        nodes.push(c);
+                        parent = c;
+                    }
+                }
+                for i in 0..50 {
+                    nodes.push(w.spawn((LocalTransform::from_xyz(0.0, 0.0, i as f64),)));
+                }
+                nodes
+            },
+            |n| {
+                let mut m = vec![n[0], n[3000]];
+                m.extend_from_slice(&n[6000..]);
+                m
+            },
+        );
+        assert!(handoffs > 0, "the cascade never reached the hand-off");
+    }
+
+    #[test]
+    fn scattered_subtrees_of_a_big_forest_are_walked_in_parallel() {
+        // 300 trees of 200 nodes; one node near the top of each tree moves: few changed nodes
+        // (the subtree walk), much work, and 300 subtrees to cut - walked in parallel, gaps and all.
+        let (flat_runs, par_walks, _) = roads_agree_on(
+            |w| {
+                let mut nodes = Vec::new();
+                for r in 0..300 {
+                    let root = w.spawn((LocalTransform::from_xyz(r as f64, 0.0, 0.0),));
+                    nodes.push(root);
+                    let mut level = vec![root];
+                    while nodes.len() < (r + 1) * 200 {
+                        let mut next = Vec::new();
+                        for &p in &level {
+                            for _ in 0..3 {
+                                if nodes.len() < (r + 1) * 200 {
+                                    let c = w.spawn((LocalTransform::from_xyz(0.0, 1.0, 0.0),));
+                                    w.add_relation(c, ChildOf, p);
+                                    nodes.push(c);
+                                    next.push(c);
+                                }
+                            }
+                        }
+                        level = next;
+                    }
+                }
+                nodes
+            },
+            |n| (0..300).map(|r| n[r * 200 + 1]).collect(),
+        );
+        assert!(flat_runs > 0 && par_walks > 0, "flat runs {flat_runs}, parallel walks {par_walks}");
+    }
+
+    #[test]
+    fn a_despawned_parent_moves_the_childof_epoch() {
+        let mut world = World::new();
+        let root = world.spawn((LocalTransform::IDENTITY,));
+        let child = world.spawn((LocalTransform::IDENTITY,));
+        world.add_relation(child, ChildOf, root);
+        let kind = world.relations.get_idx::<ChildOf>().unwrap();
+        let before = world.target_index.kind_epoch(kind);
+        world.despawn(root);
+        assert_ne!(world.target_index.kind_epoch(kind), before);
     }
 }

@@ -342,6 +342,24 @@ pub(crate) struct TargetIndex {
     by_kind: Vec<FxHashMap<u32, SmallVec<[Entity; 4]>>>,
     /// Number of pairs where `entity.index` is the target (fast-skip in despawn).
     target_counts: Vec<u32>,
+    /// kind_idx → structural epoch of that kind's edge set: a fresh value on every pair added or
+    /// removed, so a cache derived from ONE kind's graph (the flat `ChildOf` hierarchy of
+    /// `propagate_transforms`) is invalidated by that kind only - not by every despawn of an entity
+    /// that owns some other relation. A pure sibling reorder (`move_to`) keeps the epoch: it moves
+    /// no edge.
+    kind_epochs: Vec<u64>,
+    /// The epoch of every kind this index has not touched yet - itself a fresh value, so a cache
+    /// built from another index (a replaced or restored one) never matches this one.
+    created_epoch: u64,
+}
+
+/// Process-wide source of relation epochs: every value is handed out once, so an epoch identifies
+/// one state of one index and a cache keyed by it cannot mistake another index for its own.
+static RELATION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn next_relation_epoch() -> u64 {
+    RELATION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl TargetIndex {
@@ -349,7 +367,27 @@ impl TargetIndex {
         Self {
             by_kind: Vec::new(),
             target_counts: Vec::new(),
+            kind_epochs: Vec::new(),
+            created_epoch: next_relation_epoch(),
         }
+    }
+
+    /// The structural epoch of `kind_idx` (see the field): equal values mean the same edge set.
+    #[inline]
+    pub fn kind_epoch(&self, kind_idx: u32) -> u64 {
+        self.kind_epochs
+            .get(kind_idx as usize)
+            .copied()
+            .unwrap_or(self.created_epoch)
+    }
+
+    #[inline]
+    fn bump_kind_epoch(&mut self, kind_idx: u32) {
+        let k = kind_idx as usize;
+        if k >= self.kind_epochs.len() {
+            self.kind_epochs.resize(k + 1, self.created_epoch);
+        }
+        self.kind_epochs[k] = next_relation_epoch();
     }
 
     #[inline]
@@ -385,6 +423,7 @@ impl TargetIndex {
 
     #[inline]
     pub fn add(&mut self, kind_idx: u32, target: Entity, subject: Entity) {
+        self.bump_kind_epoch(kind_idx);
         self.ensure_kind(kind_idx)
             .entry(target.index())
             .or_default()
@@ -396,6 +435,7 @@ impl TargetIndex {
     /// `(kind, target)` sibling list. Same index bookkeeping as [`Self::add`].
     #[inline]
     pub fn add_at(&mut self, kind_idx: u32, target: Entity, subject: Entity, index: usize) {
+        self.bump_kind_epoch(kind_idx);
         let list = self.ensure_kind(kind_idx).entry(target.index()).or_default();
         let pos = index.min(list.len());
         list.insert(pos, subject);
@@ -482,6 +522,7 @@ impl TargetIndex {
             map.remove(&target_index);
         }
         self.target_counts[target_index as usize] -= 1;
+        self.bump_kind_epoch(kind_idx);
         true
     }
 
@@ -495,6 +536,7 @@ impl TargetIndex {
         let map = self.by_kind.get_mut(kind_idx as usize)?;
         let subjects = map.remove(&target_index)?;
         self.target_counts[target_index as usize] -= subjects.len() as u32;
+        self.bump_kind_epoch(kind_idx);
         Some(subjects)
     }
 
