@@ -87,6 +87,26 @@ pub(crate) struct TickAggregate(AtomicU32);
 /// nothing changed at all).
 pub(crate) const TICK_BLOCK_SHIFT: usize = 8;
 
+/// Copy `size` bytes between non-overlapping rows. Component sizes are few and small, so the
+/// common ones are inlined moves instead of a call into `memcpy` per moved column.
+///
+/// # Safety
+/// `src` and `dst` are valid for `size` bytes and do not overlap.
+#[inline(always)]
+pub(crate) unsafe fn copy_small(src: *const u8, dst: *mut u8, size: usize) {
+    use std::ptr::{read_unaligned as rd, write_unaligned as wr};
+    match size {
+        4 => wr(dst as *mut u32, rd(src as *const u32)),
+        8 => wr(dst as *mut u64, rd(src as *const u64)),
+        12 => {
+            wr(dst as *mut u64, rd(src as *const u64));
+            wr(dst.add(8) as *mut u32, rd(src.add(8) as *const u32));
+        }
+        16 => wr(dst as *mut u128, rd(src as *const u128)),
+        _ => std::ptr::copy_nonoverlapping(src, dst, size),
+    }
+}
+
 /// Number of blocks that cover `rows` rows.
 #[inline]
 pub(crate) const fn blocks_for(rows: usize) -> usize {
@@ -501,6 +521,29 @@ impl Column {
         self.max_change_tick.raise(tick);
         self.max_added_tick.raise(tick);
         self.len += 1;
+    }
+
+    /// Move row `from_row` of `self` to the end of `dst` (the same component), keeping BOTH ticks -
+    /// an archetype move updates neither `Changed<T>` nor `Added<T>` (W3-1) - and swap-remove it
+    /// here without a drop (its ownership moved).
+    ///
+    /// # Safety
+    /// `from_row < self.len`, `dst` holds the same component type, `to_row == dst.len`.
+    #[inline]
+    pub(crate) unsafe fn move_row_to(&mut self, from_row: usize, dst: &mut Column, to_row: usize) {
+        debug_assert_eq!(self.component_id, dst.component_id);
+        debug_assert_eq!(to_row, dst.len);
+        // Grown for a zero-sized type too: its capacity sizes the tick blocks.
+        if dst.len >= dst.capacity {
+            dst.grow();
+        }
+        if self.item_size > 0 {
+            copy_small(self.get_ptr(from_row), dst.get_ptr(to_row), self.item_size);
+        }
+        let changed = self.change_ticks.get_unchecked(from_row).get();
+        let added = self.added_ticks.get_unchecked(from_row).get();
+        dst.push_moved_ticks(changed, added);
+        self.swap_remove_no_drop(from_row);
     }
 
     /// Append the ticks of a MOVED row (archetype move): the data has already

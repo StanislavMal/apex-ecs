@@ -2652,47 +2652,41 @@ impl World {
         let from_idx = from_location.archetype_id.0 as usize;
         let to_idx = to_archetype_id.0 as usize;
         let from_row = from_location.row as usize;
+        debug_assert_ne!(from_idx, to_idx, "move_entity within one archetype");
 
-        let to_row = self.archetypes[to_idx].entities.len();
-        self.archetypes[to_idx].entities.push(entity);
+        // Both archetypes borrowed once, not re-indexed in `self.archetypes` per column.
+        let (from, to) = if from_idx < to_idx {
+            let (lo, hi) = self.archetypes.split_at_mut(to_idx);
+            (&mut lo[from_idx], &mut hi[0])
+        } else {
+            let (lo, hi) = self.archetypes.split_at_mut(from_idx);
+            (&mut hi[0], &mut lo[to_idx])
+        };
+        let to_row = to.entities.len();
+        to.entities.push(entity);
 
-        // Single pass: for each column of the source archetype, determine its
-        // presence in the target and immediately copy or drop.
-        let from_len = self.archetypes[from_idx].columns.len();
-
-        for i in 0..from_len {
-            let cid = self.archetypes[from_idx].columns[i].component_id;
-            let item_size = self.archetypes[from_idx].columns[i].item_size;
-
-            if let Some(to_col_idx) = self.archetypes[to_idx].column_index(cid) {
-                // Component present in both archetypes — copy
-                unsafe {
-                    // Grown for a zero-sized type too: its capacity sizes the tick blocks.
-                    if self.archetypes[to_idx].columns[to_col_idx].len
-                        >= self.archetypes[to_idx].columns[to_col_idx].capacity
-                    {
-                        self.archetypes[to_idx].columns[to_col_idx].grow();
-                    }
-                    if item_size > 0 {
-                        let src = self.archetypes[from_idx].columns[i].get_ptr(from_row);
-                        let dst = self.archetypes[to_idx].columns[to_col_idx].get_ptr(to_row);
-                        std::ptr::copy_nonoverlapping(src, dst, item_size);
-                    }
-                    // Moving the row preserves BOTH ticks: an archetype move does
-                    // not "update" either Changed<T> or Added<T> (W3-1).
-                    let changed = self.archetypes[from_idx].columns[i].get_tick(from_row);
-                    let added = self.archetypes[from_idx].columns[i].get_added_tick(from_row);
-                    self.archetypes[to_idx].columns[to_col_idx].push_moved_ticks(changed, added);
-
-                    // swap_remove without drop (data moved into the target
-                    // archetype)
-                    self.archetypes[from_idx].columns[i].swap_remove_no_drop(from_row);
-                }
+        // One merge pass over the two SORTED component lists (`get_or_create_archetype` builds
+        // every archetype from a sorted list, and its columns follow that order): each source
+        // column meets its target column without a per-column lookup, and is moved or dropped.
+        debug_assert!(
+            from.component_ids.windows(2).all(|w| w[0] < w[1])
+                && to.component_ids.windows(2).all(|w| w[0] < w[1])
+        );
+        let to_ids = &to.component_ids;
+        let to_cols = &mut to.columns;
+        let mut j = 0usize;
+        for column in from.columns.iter_mut() {
+            let cid = column.component_id;
+            while j < to_ids.len() && to_ids[j] < cid {
+                j += 1;
+            }
+            if j < to_ids.len() && to_ids[j] == cid {
+                // Present in both archetypes: move the row (data and BOTH ticks, W3-1).
+                unsafe { column.move_row_to(from_row, &mut to_cols[j], to_row) };
+                j += 1;
             } else {
-                // Component absent in the target — drop
-                unsafe {
-                    self.archetypes[from_idx].columns[i].swap_remove_and_drop(from_row);
-                }
+                // Absent in the target: drop.
+                unsafe { column.swap_remove_and_drop(from_row) };
             }
         }
 
@@ -6570,5 +6564,99 @@ mod column_drop_glue {
         assert_eq!(drops.load(Ordering::Relaxed), 20, "remove");
         drop(world);
         assert_eq!(drops.load(Ordering::Relaxed), 100, "the world's destruction drops the 80 left");
+    }
+}
+
+#[cfg(test)]
+mod archetype_move {
+    //! An archetype move copies every column by its size (`copy_small` has its own branch for 4,
+    //! 8, 12 and 16 bytes) and keeps both ticks of every moved row.
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct S1(u8);
+    impl Component for S1 {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct S4(u32);
+    impl Component for S4 {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct S8(u64);
+    impl Component for S8 {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct S12([u32; 3]);
+    impl Component for S12 {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct S16([u32; 4]);
+    impl Component for S16 {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct S20([u32; 5]);
+    impl Component for S20 {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Zst;
+    impl Component for Zst {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Moved(u32);
+    impl Component for Moved {}
+
+    fn bundle(i: u32) -> (S1, S4, S8, S12, S16, S20, Zst) {
+        let k = i.wrapping_mul(0x9e37_79b9);
+        (
+            S1(k as u8),
+            S4(k ^ 1),
+            S8(((k as u64) << 32) | (k ^ 2) as u64),
+            S12([k ^ 3, k ^ 4, k ^ 5]),
+            S16([k ^ 6, k ^ 7, k ^ 8, k ^ 9]),
+            S20([k ^ 10, k ^ 11, k ^ 12, k ^ 13, k ^ 14]),
+            Zst,
+        )
+    }
+
+    fn assert_row(world: &World, e: Entity, i: u32) {
+        let b = bundle(i);
+        assert_eq!(world.get::<S1>(e), Some(&b.0), "S1 of {i}");
+        assert_eq!(world.get::<S4>(e), Some(&b.1), "S4 of {i}");
+        assert_eq!(world.get::<S8>(e), Some(&b.2), "S8 of {i}");
+        assert_eq!(world.get::<S12>(e), Some(&b.3), "S12 of {i}");
+        assert_eq!(world.get::<S16>(e), Some(&b.4), "S16 of {i}");
+        assert_eq!(world.get::<S20>(e), Some(&b.5), "S20 of {i}");
+        assert!(world.get::<Zst>(e).is_some(), "Zst of {i}");
+    }
+
+    #[test]
+    fn a_move_keeps_every_byte_and_both_ticks() {
+        let mut world = World::new();
+        let es: Vec<Entity> = (0..600).map(|i| world.spawn(bundle(i))).collect();
+        let spawned_at = world.current_tick();
+        world.tick();
+        // Rewrite a stripe so the moved rows carry two different change ticks.
+        for &e in es.iter().step_by(5) {
+            world.get_mut::<S12>(e).unwrap().0[0] ^= 0;
+        }
+        let written_at = world.current_tick();
+        world.tick();
+        for round in 0..4u32 {
+            for (i, &e) in es.iter().enumerate() {
+                if !(i as u32 + round).is_multiple_of(3) {
+                    world.insert(e, Moved(i as u32));
+                }
+            }
+            for (i, &e) in es.iter().enumerate() {
+                if (i as u32 + round).is_multiple_of(2) {
+                    world.remove::<Moved>(e);
+                }
+            }
+        }
+        let s12 = world.component_id::<S12>().unwrap();
+        let s20 = world.component_id::<S20>().unwrap();
+        for (i, &e) in es.iter().enumerate() {
+            assert_row(&world, e, i as u32);
+            let want = if i % 5 == 0 { written_at } else { spawned_at };
+            assert_eq!(world.component_tick(e, s12), Some(want), "change tick of {i} moved");
+            assert_eq!(world.component_tick(e, s20), Some(spawned_at), "change tick of {i}");
+            let loc = world.entities.get_location(e).unwrap();
+            let arch = &world.archetypes[loc.archetype_id.0 as usize];
+            let col = &arch.columns[arch.column_index(s12).unwrap()];
+            assert_eq!(col.get_added_tick(loc.row as usize), spawned_at, "added tick of {i} moved");
+        }
     }
 }
