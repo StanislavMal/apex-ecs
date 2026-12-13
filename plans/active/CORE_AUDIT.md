@@ -1968,6 +1968,17 @@ propagate 0,99. Три инъекции в ленивую эпоху (правк
 отдаётся как эпоха) — пойманы (7 / 8 / 21 тест). Ядро 729 / 0, clippy net-neutral, движок
 `check --all-targets` зелёный, фильтрованный рендер 119 / 0.
 
+**Эталон — bevy 0.20.1 (`c8c442b`), снимок переснят.** Стенд собрался на 0.20 без правок, тесты
+честности 8 / 0. Снимок — второй из двух полных прогонов (первый держал выброс `propagate/apex`
+287 мкс; перепроверка 250–256). Стоянка против bevy 0.20 (× = во сколько раз мы быстрее):
+changed_iter_static ×237, changed_iter_frag ×10,1, events_frame_loop ×2,78, despawn_recursive
+×2,25, events ×2,24, despawn ×2,21, commands_spawn ×2,13, add_remove ×1,39, changed_iter ×1,23,
+heavy_compute ×1,14, schedule ×1,12, get_component ×1,09, spawn_wide ×1,07, relations ×1,02;
+паритет — simple_iter / wide_iter 0,99; позади — simple_insert 0,97, commands_insert 0,96,
+events_frame_idle 0,75, fragmented_iter 0,63 (TECH_DEBT STANDING-BEVY020). Сдвиг самого bevy при
+переходе 0.18 → 0.20 (legion как контроль машины ±5 %): вставка −11…−16 % (simple_insert,
+add_remove), despawn +9 %, events_frame_loop +24 %, changed_iter +12 %.
+
 ## Приложение: верификация утверждений памяти агента (код ↔ память)
 
 | Утверждение памяти | Вердикт |

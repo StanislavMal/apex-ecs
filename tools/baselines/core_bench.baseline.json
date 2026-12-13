@@ -1,9 +1,9 @@
 ﻿{
     "schema":  "apex-core-bench-baseline-v1",
-    "recorded":  "2026-08-30T18:10:04.5269533Z",
-    "git_commit":  "274b09bb728014ba412d1568dfce577bff25bc4d",
+    "recorded":  "2026-12-13T17:47:30.2084258Z",
+    "git_commit":  "c8c442b228d9eb8bd5bb210da8f0c40a942910a7",
     "host":  {
-                 "os":  "Microsoft Windows NT 10.0.26200.0",
+                 "os":  "Microsoft Windows NT 10.0.26300.0",
                  "cpu_logical":  12
              },
     "unit":  "nanoseconds (criterion median point estimate)",
@@ -19,104 +19,104 @@
     "targets_note":  "sh_final 2026-07-04; RECOVERED 2026-08-27 (BENCH-REGRESS-0824 closed): the baseline below is the state AFTER the fix, so a slide back to the regression is a regression again",
     "groups":  {
                    "add_remove_component":  {
-                                                "apex":  514637.989,
-                                                "bevy":  795391.486,
-                                                "legion":  2447276.19
+                                                "apex":  483378.163,
+                                                "bevy":  672121.419,
+                                                "legion":  2461740.476
                                             },
                    "changed_iter":  {
-                                        "apex":  8030.526,
-                                        "bevy":  6854.963
+                                        "apex":  6222.618,
+                                        "bevy":  7683.34
                                     },
                    "changed_iter_frag":  {
-                                             "apex":  432.164,
-                                             "bevy":  4137.168
+                                             "apex":  444.096,
+                                             "bevy":  4496.723
                                          },
                    "changed_iter_static":  {
-                                               "apex":  14.11,
-                                               "bevy":  3391.675
+                                               "apex":  14.219,
+                                               "bevy":  3371.971
                                            },
                    "commands_insert":  {
-                                           "apex":  437980.313,
-                                           "bevy":  459601.371
+                                           "apex":  443274.028,
+                                           "bevy":  425577.02
                                        },
                    "commands_spawn":  {
-                                          "apex":  223204.058,
-                                          "bevy":  447408.205
+                                          "apex":  194809.722,
+                                          "bevy":  415900.53
                                       },
                    "despawn":  {
-                                   "apex":  270822.358,
-                                   "bevy":  272913.219,
-                                   "legion":  443200.34
+                                   "apex":  134176.366,
+                                   "bevy":  297173.589,
+                                   "legion":  441747.423
                                },
                    "despawn_recursive":  {
-                                             "apex":  21704.974,
-                                             "bevy":  49834.876
+                                             "apex":  21118.994,
+                                             "bevy":  47425.24
                                          },
                    "events":  {
-                                  "apex":  12492.407,
-                                  "bevy":  26503.395
+                                  "apex":  12244.221,
+                                  "bevy":  27481.664
                               },
                    "events_frame_idle":  {
-                                             "apex":  46540.103,
-                                             "bevy":  34775.158
+                                             "apex":  45625.94,
+                                             "bevy":  34303.921
                                          },
                    "events_frame_loop":  {
-                                             "apex":  283814.281,
-                                             "bevy":  618817.662
+                                             "apex":  277157.282,
+                                             "bevy":  769344.25
                                          },
                    "fragmented_iter":  {
-                                           "apex":  177.009,
-                                           "bevy":  126.757,
-                                           "legion":  168.013
+                                           "apex":  194.585,
+                                           "bevy":  123.262,
+                                           "legion":  167.61
                                        },
                    "get_component":  {
-                                         "apex":  32300.788,
-                                         "bevy":  34379.778,
-                                         "legion":  47505.517
+                                         "apex":  30551.213,
+                                         "bevy":  33421.974,
+                                         "legion":  46741.543
                                      },
                    "heavy_compute":  {
-                                         "apex":  545389.68,
-                                         "bevy":  492272.056,
-                                         "legion":  406204.493
+                                         "apex":  402897.512,
+                                         "bevy":  458490.614,
+                                         "legion":  388498.364
                                      },
                    "par_split":  {
-                                     "skew":  1194984.979,
-                                     "uniform":  1191463.043
+                                     "skew":  1150541.113,
+                                     "uniform":  1132128.012
                                  },
                    "propagate":  {
-                                     "apex":  256504.315
+                                     "apex":  263021.387
                                  },
                    "propagate_static":  {
-                                            "apex":  99.624
+                                            "apex":  101.401
                                         },
                    "relations":  {
-                                     "apex":  565686.25,
-                                     "bevy":  607894.978
+                                     "apex":  559681.345,
+                                     "bevy":  571568.687
                                  },
                    "schedule":  {
-                                    "apex":  30655.727,
-                                    "bevy":  39301.169,
-                                    "legion":  30371.614
+                                    "apex":  30318.039,
+                                    "bevy":  34075.577,
+                                    "legion":  29623.273
                                 },
                    "simple_insert":  {
-                                         "apex":  385569.165,
-                                         "bevy":  306096.416,
-                                         "legion":  211168.64
+                                         "apex":  279430.267,
+                                         "bevy":  271456.61,
+                                         "legion":  218676.93
                                      },
                    "simple_iter":  {
-                                       "apex":  8483.131,
-                                       "apex_chunked":  6093.107,
-                                       "bevy":  8509.643,
-                                       "legion":  5572.814
+                                       "apex":  8662.43,
+                                       "apex_chunked":  6148.858,
+                                       "bevy":  8549.783,
+                                       "legion":  5660.466
                                    },
                    "spawn_wide":  {
-                                      "apex":  621181.91,
-                                      "bevy":  628684.398
+                                      "apex":  558571.984,
+                                      "bevy":  599363.67
                                   },
                    "wide_iter":  {
-                                     "apex":  3443.6,
-                                     "bevy":  3352.291,
-                                     "legion":  2122.713
+                                     "apex":  3505.075,
+                                     "bevy":  3459.037,
+                                     "legion":  2006.538
                                  }
                }
 }
