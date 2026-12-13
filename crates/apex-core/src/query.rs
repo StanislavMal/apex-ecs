@@ -1794,6 +1794,30 @@ impl<'s> StateSrc<'s> {
     }
 }
 
+/// Source of the component ids of a [`Query`]: computed for an ad-hoc query, borrowed from the
+/// [`QueryState`] that already holds them.
+///
+/// Borrowed rather than copied because a copy is not free even at one id: the copy is written
+/// id by id into a buffer, the buffer travels inside the returned `Query` as wide moves, and the
+/// first archetype of the iteration reads `ids[0]` back at once. A narrow load of what a wide
+/// move just wrote, which was itself read from narrow writes, waits for those writes to retire.
+/// Measured on `frag_profile`: building the query 7.8 -> 3.2 ns (bevy 3.0), a one-row read
+/// 16.8 -> 4.2 ns (bevy 4.6) - the copy cost more than the whole iteration of that archetype.
+enum IdSrc<'s> {
+    Owned(IdBuf),
+    Borrowed(&'s [ComponentId]),
+}
+
+impl<'s> IdSrc<'s> {
+    #[inline(always)]
+    fn as_slice(&self) -> &[ComponentId] {
+        match self {
+            IdSrc::Owned(v) => v,
+            IdSrc::Borrowed(s) => s,
+        }
+    }
+}
+
 /// C2: reject a query shape that borrows the same component's data mutably
 /// more than once (`(&mut T, &mut T)`) or both mutably and immutably
 /// (`(&T, &mut T)`, `(&T, &mut T)`). Such a shape would hand out
@@ -1841,9 +1865,9 @@ pub(crate) fn assert_no_self_alias<S: WorldQuery>(world: &World) {
 pub struct Query<'w, 's, D: WorldQuery, F: WorldQuery = ()> {
     world: &'w World,
     arch: StateSrc<'s>,
-    /// Component ids of the shape `(D, F)` in `fill_ids` order — inline up to 8,
-    /// no heap.
-    ids: smallvec::SmallVec<[ComponentId; 8]>,
+    /// Component ids of the shape `(D, F)` in `fill_ids` order: inline up to 8 for an ad-hoc
+    /// query, borrowed from its [`QueryState`] otherwise (see [`IdSrc`]).
+    ids: IdSrc<'s>,
     last_run: Tick,
     /// Row restrictions (SubWorld row-level splits): `(arch_idx, start, end)`.
     row_ranges: &'s [(usize, usize, usize)],
@@ -1983,7 +2007,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
         Self {
             world,
             arch: StateSrc::Owned(indices),
-            ids,
+            ids: IdSrc::Owned(ids),
             last_run,
             row_ranges: &[],
             match_verified: true,
@@ -2018,7 +2042,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
         Self {
             world,
             arch: StateSrc::Shared(arch_indices),
-            ids,
+            ids: IdSrc::Owned(ids),
             last_run,
             row_ranges: &[],
             match_verified: true, // get_or_compute filtered by matches_archetype
@@ -2044,7 +2068,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
         Self {
             world: sub.world(),
             arch: StateSrc::Borrowed(sub.archetype_indices()),
-            ids,
+            ids: IdSrc::Owned(ids),
             last_run,
             row_ranges: sub.row_ranges(),
             match_verified: false, // scheduler indices are a superset
@@ -2057,13 +2081,13 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
     pub(crate) fn from_state_parts(
         world: &'w World,
         arch_indices: &'s [usize],
-        ids: &[ComponentId],
+        ids: &'s [ComponentId],
         last_run: Tick,
     ) -> Self {
         Self {
             world,
             arch: StateSrc::Borrowed(arch_indices),
-            ids: ids.iter().copied().collect(),
+            ids: IdSrc::Borrowed(ids),
             last_run,
             row_ranges: &[],
             match_verified: true, // QueryState.update filtered by matches_archetype
@@ -2090,7 +2114,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
         QueryIter {
             world: self.world,
             arch_indices: self.arch.as_slice(),
-            ids: &self.ids,
+            ids: self.ids.as_slice(),
             last_run: self.last_run,
             row_ranges: self.row_ranges,
             match_verified: self.match_verified,
@@ -2134,7 +2158,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             return None;
         }
         let arch = &self.world.archetypes[arch_idx];
-        if !self.match_verified && !<(D, F)>::matches_archetype(arch, &self.ids) {
+        if !self.match_verified && !<(D, F)>::matches_archetype(arch, self.ids.as_slice()) {
             return None;
         }
         let row = loc.row as usize;
@@ -2143,7 +2167,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             return None;
         }
         let mut state =
-            unsafe { <(D, F)>::fetch_state(arch, &self.ids, self.last_run, self.world.current_tick()) };
+            unsafe { <(D, F)>::fetch_state(arch, self.ids.as_slice(), self.last_run, self.world.current_tick()) };
         unsafe { <(D, F)>::fetch_item::<false>(&mut state, row) }.map(|(item, _)| item)
     }
 
@@ -2200,7 +2224,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
     /// parameter, which stores the extracted item in a field that outlives the
     /// local query.
     pub fn single_inner(self) -> Result<(Entity, D::Item<'w>), QuerySingleError> {
-        let ids = &self.ids;
+        let ids = self.ids.as_slice();
         let this_run = self.world.current_tick();
         let mut found: Option<(Entity, D::Item<'w>)> = None;
         for &arch_idx in self.arch.as_slice() {
@@ -2237,7 +2261,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
 
     #[inline]
     fn for_each_raw<Func: FnMut(Entity, D::Item<'_>)>(&self, mut f: Func) {
-        let ids = &self.ids;
+        let ids = self.ids.as_slice();
         debug_assert_eq!(ids.len(), <(D, F)>::component_count(), "fill_ids invariant violated");
         let this_run = self.world.current_tick();
         for &arch_idx in self.arch.as_slice() {
@@ -2281,10 +2305,17 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
                 };
             } else {
                 // Archetype-level shape: dense loop without the Option branch (§3.1A).
-                for offset in 0..len {
+                //
+                // The entity comes from iterating the slice, not from indexing it. An index the
+                // compiler cannot prove in bounds is a panic edge inside the row loop, and a panic
+                // edge makes the unwind path of the `ScopedState` guard live: the state has to sit
+                // in memory for it, written on every archetype. Measured on `frag_profile`: 26 x 20
+                // rows 194 -> 170 ns, with the tick advanced 215 -> 195 ns - what removing the
+                // guard outright saved, while the guard keeps its settle on unwind.
+                for (offset, &entity) in entities.iter().enumerate() {
                     let (item, _) =
                         unsafe { <(D, F)>::fetch_item_unchecked::<true>(state, row_start + offset) };
-                    f(entities[offset], item);
+                    f(entity, item);
                 }
             }
         }
@@ -2314,7 +2345,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
         F: Send,
         Func: Fn(Entity, D::Item<'_>) + Send + Sync,
     {
-        let ids = self.ids.clone();
+        let ids = self.ids.as_slice();
         let world = self.world;
         let last_run = self.last_run;
         let this_run = world.current_tick();
@@ -2334,17 +2365,17 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             .iter()
             .copied()
             .filter(|&a| !world.archetypes[a].is_empty())
-            .filter(|&a| match_verified || <(D, F)>::matches_archetype(&world.archetypes[a], &ids))
+            .filter(|&a| match_verified || <(D, F)>::matches_archetype(&world.archetypes[a], ids))
             // PE-C2: the tick aggregates prove no row can pass — skip wholesale.
             .filter(|&a| {
                 !<(D, F)>::has_row_filter()
-                    || !<(D, F)>::skip_archetype(&world.archetypes[a], &ids, last_run)
+                    || !<(D, F)>::skip_archetype(&world.archetypes[a], ids, last_run)
             })
             // The block bounds are caught up HERE, on this thread, before the split: a leaf that
             // did it would read row ticks a neighbouring leaf of a write shape is writing.
             .inspect(|&a| {
                 if <(D, F)>::has_row_filter() {
-                    <(D, F)>::prepare_block_bounds(&world.archetypes[a], &ids);
+                    <(D, F)>::prepare_block_bounds(&world.archetypes[a], ids);
                 }
             })
             .filter_map(|a| {
@@ -2368,7 +2399,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             // SCOPED, per leaf: the memo lives in this thread's own state, so
             // the parallel split shares nothing (see `Mut::stamp`).
             let mut guard = unsafe {
-                ScopedState::<(D, F)>::new(<(D, F)>::fetch_state(arch, &ids, last_run, this_run))
+                ScopedState::<(D, F)>::new(<(D, F)>::fetch_state(arch, ids, last_run, this_run))
             };
             let state = &mut guard.state;
             // The guard settles this leaf's rows only: a settle over the whole column would read

@@ -5010,6 +5010,54 @@ mod tests {
     }
 
     #[test]
+    fn query_state_hands_every_element_of_a_shape_its_own_column() {
+        // A `Query` made from a `QueryState` borrows the state's component ids rather than copying
+        // them. Every element of the shape must still read the column of its own id - writing and
+        // reading, in either order of the shape, through `get`, and after a component of the shape
+        // is registered late (the state then replaces its ids, and the borrow must see the new
+        // ones). Equal-sized components, so a crossed id reads a wrong value, not a wrong size.
+        use crate::query::With;
+
+        struct A(u32);
+        impl crate::component::Component for A {}
+        struct B(u32);
+        impl crate::component::Component for B {}
+        struct Mark;
+        impl crate::component::Component for Mark {}
+        struct Late(u32);
+        impl crate::component::Component for Late {}
+
+        let mut world = World::new();
+        let marked: Vec<Entity> = (0..4u32).map(|i| world.spawn((A(i), B(100 + i), Mark))).collect();
+        world.spawn((A(50), B(150)));
+
+        let mut write = QueryState::<(&A, &mut B), With<Mark>>::new();
+        let mut visited = Vec::new();
+        write.query_mut(&mut world).for_each_mut(|entity, (a, mut b)| {
+            assert_eq!(b.0, 100 + a.0, "B is read from the row of A");
+            assert_eq!(entity, marked[a.0 as usize], "the entity is the row's own");
+            b.0 += 1000;
+            visited.push(a.0);
+        });
+        visited.sort_unstable();
+        assert_eq!(visited, vec![0, 1, 2, 3], "With<Mark> keeps the unmarked row out");
+
+        let mut read = QueryState::<(&B, &A)>::new();
+        let mut pairs: Vec<(u32, u32)> = read.query(&world).iter().map(|(b, a)| (b.0, a.0)).collect();
+        pairs.sort_unstable();
+        assert_eq!(pairs, vec![(150, 50), (1100, 0), (1101, 1), (1102, 2), (1103, 3)]);
+        let q = read.query(&world);
+        let (b, a) = q.get(marked[2]).expect("a matching entity");
+        assert_eq!((b.0, a.0), (1102, 2));
+
+        let mut late = QueryState::<(&A, &Late)>::new();
+        assert_eq!(late.query(&world).iter().count(), 0, "Late is not registered yet");
+        world.spawn((A(7), Late(70)));
+        let got: Vec<(u32, u32)> = late.query(&world).iter().map(|(a, l)| (a.0, l.0)).collect();
+        assert_eq!(got, vec![(7, 70)], "the ids replaced after registration are the ones read");
+    }
+
+    #[test]
     fn query_state_changed_with_explicit_tick() {
         use crate::query::Changed;
 

@@ -7,6 +7,11 @@
 //! entity to the closure) and `iter_mut` (item only, as bevy's `iter_mut`). From the ladder:
 //! per row = (1 x 520 - 1 x 1) / 519, per archetype = (128 x 1 - 1 x 1) / 127.
 //!
+//! The criterion cell never advances the world's tick, so every write after the first finds its
+//! change bounds already at the current tick. A schedule advances the clock between stages, so a
+//! real write pass finds them older and has to raise them: the `w-tick` column is the write
+//! `for_each` with the tick advanced before every call, the case a game frame pays.
+//!
 //! Run: `cargo run --release -p apex-bench --features bevy --bin frag_profile`
 
 use std::hint::black_box;
@@ -84,7 +89,7 @@ mod apex_side {
         world
     }
 
-    pub fn row(archs: usize, rows: usize) -> [f64; 4] {
+    pub fn row(archs: usize, rows: usize) -> [f64; 5] {
         let iters = iters_for(archs * rows);
         let mut world = world(archs, rows);
         let mut w: QueryState<&'static mut Data> = QueryState::new();
@@ -124,8 +129,18 @@ mod apex_side {
             20_000,
             31,
         );
+        let write_ticked = time_ns(
+            || {
+                world.tick();
+                w.query_mut(&mut world).for_each_mut(|_, mut d| {
+                    d.0 *= 2.0;
+                })
+            },
+            iters,
+            31,
+        );
         black_box(acc);
-        [write_each, write_iter, read_each, empty_call]
+        [write_each, write_iter, read_each, empty_call, write_ticked]
     }
 }
 
@@ -174,7 +189,7 @@ mod bevy_side {
         world
     }
 
-    pub fn row(archs: usize, rows: usize) -> [f64; 4] {
+    pub fn row(archs: usize, rows: usize) -> [f64; 5] {
         let iters = iters_for(archs * rows);
         let mut world = world(archs, rows);
         let mut w = world.query::<&mut Data>();
@@ -214,15 +229,25 @@ mod bevy_side {
             20_000,
             31,
         );
+        let write_ticked = time_ns(
+            || {
+                world.increment_change_tick();
+                w.iter_mut(&mut world).for_each(|mut d| {
+                    d.0 *= 2.0;
+                })
+            },
+            iters,
+            31,
+        );
         black_box(acc);
-        [write_each, write_iter, read_each, empty_call]
+        [write_each, write_iter, read_each, empty_call, write_ticked]
     }
 }
 
 fn main() {
     println!(
-        "{:>10} | {:>32} | {:>32}",
-        "shape", "apex: w-each w-iter read call", "bevy: w-each w-iter read call"
+        "{:>10} | {:>40} | {:>40}",
+        "shape", "apex: w-each w-iter read call w-tick", "bevy: w-each w-iter read call w-tick"
     );
     let mut apex_rows = Vec::new();
     #[cfg(feature = "bevy")]
@@ -232,23 +257,26 @@ fn main() {
         #[cfg(feature = "bevy")]
         let bv = bevy_side::row(a, r);
         #[cfg(not(feature = "bevy"))]
-        let bv = [f64::NAN; 4];
+        let bv = [f64::NAN; 5];
         println!(
-            "{:>10} | {:>7.1} {:>7.1} {:>7.1} {:>7.1} | {:>7.1} {:>7.1} {:>7.1} {:>7.1}",
+            "{:>10} | {:>7.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1} | {:>7.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1}",
             format!("{a}x{r}"),
-            ap[0], ap[1], ap[2], ap[3], bv[0], bv[1], bv[2], bv[3]
+            ap[0], ap[1], ap[2], ap[3], ap[4], bv[0], bv[1], bv[2], bv[3], bv[4]
         );
         apex_rows.push(ap);
         #[cfg(feature = "bevy")]
         bevy_rows.push(bv);
     }
-    let split = |rows: &[[f64; 4]], k: usize| {
+    let split = |rows: &[[f64; 5]], k: usize| {
         let per_row = (rows[1][k] - rows[0][k]) / 519.0;
         let per_arch = (rows[5][k] - rows[0][k]) / 127.0;
         (rows[0][k], per_arch, per_row)
     };
     println!("\nsplit (ns): one-row call, per extra archetype, per extra row");
-    for (k, name) in ["write for_each", "write iter", "read for_each"].iter().enumerate() {
+    for (k, name) in ["write for_each", "write iter", "read for_each", "", "write ticked"].iter().enumerate() {
+        if name.is_empty() {
+            continue;
+        }
         let (c, pa, pr) = split(&apex_rows, k);
         print!("{name:>15}: apex {c:6.1} {pa:6.2} {pr:6.3}");
         #[cfg(feature = "bevy")]
