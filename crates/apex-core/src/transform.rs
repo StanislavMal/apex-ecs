@@ -581,6 +581,54 @@ pub struct TransformScratch {
 /// a pathological/corrupt cycle from hanging the frame.
 const MAX_PROPAGATE_DEPTH: usize = 1 << 20;
 
+/// A node without a `LocalTransform` stops the cascade, and nothing below it is recomputed from
+/// it. But an entity below it whose own `LocalTransform` changed this frame was classified by the
+/// seed step as "covered by a dirty ancestor" (the ancestor walk does not know the cascade will
+/// stop), so it is in no seed and no descent reaches it: its `GlobalTransform` would silently keep
+/// last frame's value.
+///
+/// This walks the subtree under `blocked` and pushes every FIRST-reached changed entity onto `out`
+/// as a seed, paired with its parent's stored world matrix - exactly the pair the seed step builds
+/// for a changed entity under a clean parent (a missing `GlobalTransform` reads as identity there
+/// too). That parent is valid: the walk only goes through unchanged nodes below a stopped cascade,
+/// none of which this run recomputes. The rescued entity's own descent covers everything under it,
+/// so the walk does not go past it. The subtree belongs to the descent that met `blocked`, so on
+/// the parallel road it is read and pushed by one task only.
+///
+/// Runs only when a descent actually meets a node without a transform: a regular hierarchy pays
+/// nothing.
+#[cold]
+#[inline(never)]
+fn rescue_below_blocked(
+    world: &World,
+    child_of_idx: Option<u32>,
+    gt_id: Option<crate::component::ComponentId>,
+    dirty: &IndexStamp,
+    blocked: Entity,
+    out: &mut Vec<(Entity, GlobalTransform)>,
+) {
+    let Some(kind_idx) = child_of_idx else {
+        return;
+    };
+    let mut scan: Vec<Entity> = vec![blocked];
+    while let Some(parent) = scan.pop() {
+        let mut parent_global: Option<GlobalTransform> = None;
+        for &child in world.target_index.subjects(kind_idx, parent.index) {
+            if dirty.contains(child.index) {
+                let global = *parent_global.get_or_insert_with(|| {
+                    gt_id
+                        .and_then(|id| world.get_by_id::<GlobalTransform>(parent, id))
+                        .copied()
+                        .unwrap_or(GlobalTransform::IDENTITY)
+                });
+                out.push((child, global));
+            } else {
+                scan.push(child);
+            }
+        }
+    }
+}
+
 pub fn propagate_transforms(world: &mut World) {
     // Take the scratch buffer out of the resources (or create a new one on the first call).
     // remove_resource moves the value into a local variable, releasing
@@ -853,10 +901,21 @@ pub fn propagate_transforms(world: &mut World) {
             if !world.is_alive(entity) {
                 continue;
             }
-            // An entity without a LocalTransform stops the descent (the cascade goes only through nodes with a transform).
+            // An entity without a LocalTransform stops the descent (the cascade goes only through
+            // nodes with a transform); the changed entities below it become seeds of their own.
             let local = match world.get::<LocalTransform>(entity) {
                 Some(l) => *l,
-                None => continue,
+                None => {
+                    rescue_below_blocked(
+                        world,
+                        child_of_idx,
+                        gt_id,
+                        &scratch.dirty,
+                        entity,
+                        &mut next,
+                    );
+                    continue;
+                }
             };
             let global = pg.mul_local(&local);
             visits += 1;
@@ -1016,6 +1075,7 @@ pub fn propagate_transforms(world: &mut World) {
         // contract as parallel Write-queries (a row is written by exactly one thread): subtrees are
         // disjoint, an entity is visited once; there are no structural changes in this phase (missing is deferred).
         let roots = frontier;
+        let dirty_ref: &IndexStamp = &scratch.dirty;
         let missing_par: std::sync::Mutex<Vec<(Entity, GlobalTransform)>> =
             std::sync::Mutex::new(Vec::new());
         let world_ref: &World = world;
@@ -1042,7 +1102,17 @@ pub fn propagate_transforms(world: &mut World) {
                             .and_then(|id| world_ref.get_by_id::<LocalTransform>(entity, id))
                         {
                             Some(l) => *l,
-                            None => continue,
+                            None => {
+                                rescue_below_blocked(
+                                    world_ref,
+                                    child_of_idx,
+                                    gt_id,
+                                    dirty_ref,
+                                    entity,
+                                    stack,
+                                );
+                                continue;
+                            }
                         };
                         let global = pg.mul_local(&local);
                         n += 1;
@@ -1073,7 +1143,17 @@ pub fn propagate_transforms(world: &mut World) {
             }
             let local = match world.get::<LocalTransform>(entity) {
                 Some(l) => *l,
-                None => continue,
+                None => {
+                    rescue_below_blocked(
+                        world,
+                        child_of_idx,
+                        gt_id,
+                        &scratch.dirty,
+                        entity,
+                        &mut stack,
+                    );
+                    continue;
+                }
             };
             let global = parent_global.mul_local(&local);
             visits += 1;
@@ -1820,5 +1900,150 @@ mod tests {
             (rt - ht).length() < 1e-5,
             "the f64 translation must match the f32 reference within f32 rounding"
         );
+    }
+}
+
+/// PROPAGATE-BLOCKED: a node without a `LocalTransform` stops the cascade, and an entity below it
+/// that changed in the same frame as an ancestor above it must still be recomputed. The descent
+/// meets the stopping node on one of three roads, and each road has its own test: the widening of
+/// a narrow frontier, the parallel descent of a wide one, and the sequential descent of the rest.
+/// Which road a test takes follows from the shape of its world (the widening runs while the
+/// frontier grows and stays under 1024 roots, the parallel descent starts at 64 roots).
+#[cfg(test)]
+mod blocked_cascade {
+    use super::*;
+    use crate::world::World;
+
+    fn node(world: &mut World, x: f64) -> Entity {
+        world.spawn((LocalTransform::from_translation(DVec3::new(x, 0.0, 0.0)),))
+    }
+
+    fn frames(world: &mut World, n: usize) {
+        for _ in 0..n {
+            world.tick();
+            propagate_transforms(world);
+        }
+    }
+
+    fn global_x(world: &World, entity: Entity) -> f64 {
+        world.get::<GlobalTransform>(entity).unwrap().translation.x
+    }
+
+    fn set_x(world: &mut World, entity: Entity, x: f64) {
+        world.get_mut::<LocalTransform>(entity).unwrap().translation.x = x;
+    }
+
+    /// R -> M -> X -> C with M's transform taken away. Returns `[r, m, x, c]`, settled: X's world
+    /// matrix is the one computed while M still had its transform (1 + 10 + 100 = 111).
+    fn chain_with_a_blocked_link(world: &mut World) -> [Entity; 4] {
+        let r = node(world, 1.0);
+        let m = node(world, 10.0);
+        let x = node(world, 100.0);
+        let c = node(world, 1000.0);
+        world.add_relation(m, ChildOf, r);
+        world.add_relation(x, ChildOf, m);
+        world.add_relation(c, ChildOf, x);
+        frames(world, 2);
+        world.remove::<LocalTransform>(m);
+        frames(world, 2);
+        assert_eq!(global_x(world, x), 111.0);
+        [r, m, x, c]
+    }
+
+    #[test]
+    fn the_sequential_descent_hands_a_changed_entity_below_a_stop_back_as_a_seed() {
+        let mut world = World::new();
+        let [r, _m, x, c] = chain_with_a_blocked_link(&mut world);
+
+        world.tick();
+        set_x(&mut world, r, 2.0);
+        set_x(&mut world, c, 2000.0);
+        propagate_transforms(&mut world);
+
+        assert_eq!(global_x(&world, r), 2.0);
+        // The cascade from R stops at M: X keeps its stored matrix, and C is composed onto it.
+        assert_eq!(global_x(&world, x), 111.0);
+        assert_eq!(global_x(&world, c), 2111.0, "C's own change was lost under the stop");
+    }
+
+    #[test]
+    fn the_widening_hands_a_changed_entity_below_a_stop_back_as_a_seed() {
+        let mut world = World::new();
+        let [r, _m, _x, c] = chain_with_a_blocked_link(&mut world);
+        // A second child of R makes the first level grow, so the widening goes on to the next
+        // level and meets M there.
+        let n = node(&mut world, 5.0);
+        world.add_relation(n, ChildOf, r);
+        frames(&mut world, 2);
+
+        world.tick();
+        set_x(&mut world, r, 2.0);
+        set_x(&mut world, c, 2000.0);
+        propagate_transforms(&mut world);
+
+        assert_eq!(global_x(&world, n), 7.0);
+        assert_eq!(global_x(&world, c), 2111.0, "C's own change was lost under the stop");
+    }
+
+    #[test]
+    fn the_parallel_descent_hands_a_changed_entity_below_a_stop_back_as_a_seed() {
+        let mut world = World::new();
+        // 64 chains: the widening turns 64 roots into 64 stopping nodes without growing and hands
+        // them to the parallel descent, which meets every stop on its first node.
+        let chains: Vec<[Entity; 4]> = (0..64)
+            .map(|_| chain_with_a_blocked_link(&mut world))
+            .collect();
+
+        world.tick();
+        for (i, &[r, _, _, c]) in chains.iter().enumerate() {
+            set_x(&mut world, r, 2.0);
+            set_x(&mut world, c, 2000.0 + i as f64);
+        }
+        propagate_transforms(&mut world);
+
+        for (i, &[r, _, x, c]) in chains.iter().enumerate() {
+            assert_eq!(global_x(&world, r), 2.0);
+            assert_eq!(global_x(&world, x), 111.0);
+            assert_eq!(
+                global_x(&world, c),
+                2111.0 + i as f64,
+                "chain {i}: C's own change was lost under the stop"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rescued_seed_that_meets_a_second_stop_rescues_below_it_too() {
+        let mut world = World::new();
+        // R -> M1 -> X -> M2 -> Y -> C, both M without a transform; R, X and C change together.
+        let r = node(&mut world, 1.0);
+        let m1 = node(&mut world, 10.0);
+        let x = node(&mut world, 100.0);
+        let m2 = node(&mut world, 1000.0);
+        let y = node(&mut world, 10000.0);
+        let c = node(&mut world, 100000.0);
+        world.add_relation(m1, ChildOf, r);
+        world.add_relation(x, ChildOf, m1);
+        world.add_relation(m2, ChildOf, x);
+        world.add_relation(y, ChildOf, m2);
+        world.add_relation(c, ChildOf, y);
+        frames(&mut world, 2);
+        world.remove::<LocalTransform>(m1);
+        world.remove::<LocalTransform>(m2);
+        frames(&mut world, 2);
+        assert_eq!(global_x(&world, m1), 11.0);
+        assert_eq!(global_x(&world, y), 11111.0);
+
+        world.tick();
+        set_x(&mut world, r, 2.0);
+        set_x(&mut world, x, 200.0);
+        set_x(&mut world, c, 200000.0);
+        propagate_transforms(&mut world);
+
+        // X sits right under the first stop: composed onto M1's stored matrix.
+        assert_eq!(global_x(&world, x), 211.0);
+        // Y is unchanged and below the second stop: it keeps its matrix, and C is composed onto it.
+        assert_eq!(global_x(&world, y), 11111.0);
+        assert_eq!(global_x(&world, c), 211111.0, "C's own change was lost under the second stop");
     }
 }
