@@ -341,15 +341,36 @@ unsafe fn spawn_apply_batch<B: Bundle>(
     items: &[(Entity, u32)],
     arena: &CommandArena,
 ) {
-    let mut bundles: Vec<B> = Vec::with_capacity(items.len());
-    let mut entities: Vec<Entity> = Vec::with_capacity(items.len());
-    for &(entity, offset) in items {
-        // SAFETY: offset points to a valid `B` (written in spawn/spawn_batch); we read
-        // (move) ownership — the arena will no longer drop it (like the single spawn_apply).
-        bundles.push(std::ptr::read(arena.get_ptr(offset) as *const B));
-        entities.push(entity);
+    /// The bundles of `items` not yet moved out of the arena. The arena only frees its memory and
+    /// never drops a payload, so when the bulk spawn unwinds part-way (a panicking
+    /// `Bundle::write_data_into_batch`) these are dropped HERE - as the intermediate `Vec<B>`
+    /// this path used to collect them into dropped its unconsumed tail.
+    struct Unmoved<'a, B> {
+        items: &'a [(Entity, u32)],
+        arena: &'a CommandArena,
+        moved: usize,
+        _bundle: std::marker::PhantomData<B>,
     }
-    world.spawn_bundles_bulk(entities, bundles);
+    impl<B> Drop for Unmoved<'_, B> {
+        fn drop(&mut self) {
+            for &(_, offset) in &self.items[self.moved..] {
+                // SAFETY: each offset holds a valid `B` that nobody has moved out yet.
+                unsafe { std::ptr::drop_in_place(self.arena.get_ptr(offset) as *mut B) };
+            }
+        }
+    }
+
+    let entities: Vec<Entity> = items.iter().map(|&(entity, _)| entity).collect();
+    let mut unmoved = Unmoved::<B> { items, arena, moved: 0, _bundle: std::marker::PhantomData };
+    // Each bundle goes straight from the arena into its columns - no intermediate `Vec<B>`, which
+    // was one more pass over the payload bytes and one more allocation per batch.
+    world.spawn_bundles_bulk(entities, items.len(), |i| {
+        debug_assert_eq!(i, unmoved.moved, "spawn_bundles_bulk takes the bundles once each, in order");
+        unmoved.moved += 1;
+        // SAFETY: offset points to a valid `B` (written in spawn/spawn_batch); we read (move)
+        // ownership, and `moved` now excludes it from the unwind drop above.
+        std::ptr::read(arena.get_ptr(items[i].1) as *const B)
+    });
 }
 
 /// The entity target of an insert-like command — the grouping criterion for bursts (W2-1).
@@ -1874,5 +1895,81 @@ mod tests {
         cmds.insert(e2, Aligned16([5.0, 6.0, 7.0, 8.0]));
         cmds.apply(&mut world);
         assert_eq!(world.get::<Aligned16>(e2), Some(&Aligned16([5.0, 6.0, 7.0, 8.0])));
+    }
+}
+
+#[cfg(test)]
+mod batch_spawn_unwind {
+    //! The batch apply of spawn commands moves each bundle straight from the arena into its
+    //! columns. The arena never drops a payload, so a panic part-way must leave every bundle not
+    //! yet taken dropped by the batch itself - exactly once, none leaked, none dropped twice.
+    use super::*;
+    use crate::component::ComponentRegistry;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct Tracked(Arc<AtomicUsize>);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    impl Component for Tracked {
+        fn register_requires(reg: &mut ComponentRegistry) {
+            reg.register_required::<Tracked, Bomb>();
+        }
+    }
+
+    thread_local! {
+        static BOMB_DEFAULTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Required by `Tracked`: its default is written per row of the batch, after the row's own
+    /// bundle - and the third one panics, inside the write loop. Not a ZST: a zero-sized
+    /// requirement is never constructed (its column has no bytes to write).
+    struct Bomb(#[allow(dead_code)] u8);
+    impl Component for Bomb {}
+    impl Default for Bomb {
+        fn default() -> Self {
+            let n = BOMB_DEFAULTS.with(|c| {
+                c.set(c.get() + 1);
+                c.get()
+            });
+            assert!(n != 3, "bomb: the third required default panics");
+            Bomb(0)
+        }
+    }
+
+    #[test]
+    fn a_panic_mid_batch_drops_each_untaken_bundle_once() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut world = World::new();
+        let mut cmds = Commands::new();
+        for _ in 0..6 {
+            cmds.spawn(Tracked(drops.clone()));
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cmds.apply(&mut world)));
+        assert!(res.is_err(), "the required default must panic inside the batch");
+        // Rows 0..=2 were written into the columns before the panic (the rollback leaks their bytes,
+        // as it always has - A6); bundles 3, 4, 5 were never taken from the arena and must be
+        // dropped by the batch: three drops, not zero (a leak) and not more (a double drop).
+        assert_eq!(drops.load(Ordering::Relaxed), 3, "each untaken bundle dropped exactly once");
+    }
+
+    #[test]
+    fn a_whole_batch_moves_every_bundle_without_dropping_it() {
+        BOMB_DEFAULTS.with(|c| c.set(100)); // past the bomb: no panic in this test
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut world = World::new();
+        let mut cmds = Commands::new();
+        for _ in 0..6 {
+            cmds.spawn(Tracked(drops.clone()));
+        }
+        cmds.apply(&mut world);
+        assert_eq!(drops.load(Ordering::Relaxed), 0, "a moved bundle is owned by its column, not dropped");
+        assert_eq!(world.entity_count(), 6);
+        drop(world);
+        assert_eq!(drops.load(Ordering::Relaxed), 6, "the columns drop what they own");
     }
 }

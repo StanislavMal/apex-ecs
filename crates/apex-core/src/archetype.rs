@@ -132,6 +132,9 @@ pub struct Column {
     pub(crate) item_size: usize,
     item_align: usize,
     drop_fn: unsafe fn(*mut u8),
+    /// The type has drop glue (`ComponentInfo::needs_drop`); `false` skips the per-row
+    /// `drop_fn` loop of the destructor, whose calls would do nothing.
+    needs_drop: bool,
     pub(crate) len: usize,
     pub(crate) capacity: usize,
     /// Per-row tick of the last change (for change detection).
@@ -183,6 +186,7 @@ impl Column {
             item_size: info.size,
             item_align: info.align,
             drop_fn: info.drop_fn,
+            needs_drop: info.needs_drop,
             len: 0,
             capacity: 0,
             change_ticks: Vec::new(),
@@ -589,9 +593,11 @@ impl Column {
 
 impl Drop for Column {
     fn drop(&mut self) {
-        for i in 0..self.len {
-            unsafe {
-                (self.drop_fn)(self.get_ptr(i));
+        if self.needs_drop {
+            for i in 0..self.len {
+                unsafe {
+                    (self.drop_fn)(self.get_ptr(i));
+                }
             }
         }
         if self.capacity > 0 && !self.data.is_null() && self.item_size > 0 {
@@ -870,6 +876,7 @@ mod tests {
             size: std::mem::size_of::<f32>(),
             align: std::mem::align_of::<f32>(),
             drop_fn: noop_drop,
+            needs_drop: true,
             serde: None,
             serde_alt: [None, None],
             map_entities: None,
@@ -1009,6 +1016,7 @@ mod tests {
             size: std::mem::size_of::<u32>(),
             align: std::mem::align_of::<u32>(),
             drop_fn: counting_panic_drop,
+            needs_drop: true,
             serde: None,
             serde_alt: [None, None],
             map_entities: None,
@@ -1060,6 +1068,7 @@ mod tests {
             size: usize::MAX / 2,
             align: 1,
             drop_fn: noop_drop,
+            needs_drop: true,
             serde: None,
             serde_alt: [None, None],
             map_entities: None,
@@ -1169,6 +1178,7 @@ mod tests {
             size: 0,
             align: 1,
             drop_fn: noop_drop,
+            needs_drop: true,
             serde: None,
             serde_alt: [None, None],
             map_entities: None,

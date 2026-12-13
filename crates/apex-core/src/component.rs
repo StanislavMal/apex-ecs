@@ -237,7 +237,8 @@ pub(crate) type RequiredDefaultFn = unsafe fn(&mut crate::archetype::Column, usi
 
 /// The [`RequiredDefaultFn`] of `R`.
 unsafe fn write_required_default<R: Component + Default>(column: &mut crate::archetype::Column, row: usize) {
-    if column.item_size == 0 {
+    debug_assert_eq!(column.item_size, std::mem::size_of::<R>());
+    if std::mem::size_of::<R>() == 0 {
         return;
     }
     while row >= column.capacity {
@@ -247,7 +248,8 @@ unsafe fn write_required_default<R: Component + Default>(column: &mut crate::arc
     // SAFETY: the caller's contract - `column` stores `R`, `row` is within capacity (grown above); the value's
     // ownership moves into the column (`ManuallyDrop` keeps the source from being dropped).
     unsafe {
-        std::ptr::copy_nonoverlapping(&*value as *const R as *const u8, column.get_ptr(row), column.item_size);
+        // The size of `R`, known at compile time (a few moves, not a `memcpy` call).
+        std::ptr::copy_nonoverlapping(&*value as *const R as *const u8, column.get_ptr(row), std::mem::size_of::<R>());
     }
 }
 
@@ -267,6 +269,10 @@ pub struct ComponentInfo {
     pub size: usize,
     pub align: usize,
     pub drop_fn: unsafe fn(*mut u8),
+    /// `std::mem::needs_drop::<T>()`: `false` lets a column skip its per-row `drop_fn` calls on
+    /// destruction, which for plain data are calls that do nothing. A registration that cannot
+    /// know the type answers `true` - the safe value.
+    pub needs_drop: bool,
     /// Serialization functions — `None` if the component is not marked as Serializable.
     /// Populated by a call to `register_component_serde::<T>()`.
     pub serde: Option<ComponentSerdeFns>,
@@ -635,6 +641,7 @@ impl ComponentRegistry {
             size: std::mem::size_of::<T>(),
             align: std::mem::align_of::<T>(),
             drop_fn: drop_ptr::<T>,
+            needs_drop: std::mem::needs_drop::<T>(),
             serde: None,
             serde_alt: [None, None],
             map_entities: None,

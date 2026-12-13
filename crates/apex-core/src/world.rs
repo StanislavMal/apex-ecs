@@ -1492,8 +1492,17 @@ impl World {
     /// their records were materialized by a preceding `flush_reserved`), or all
     /// `PLACEHOLDER` (standalone `Commands` — then the ids are allocated here with
     /// a single `allocate_batch`).
-    pub(crate) fn spawn_bundles_bulk<B: Bundle>(&mut self, entities: Vec<Entity>, bundles: Vec<B>) {
-        let count = bundles.len();
+    ///
+    /// The bundles come from `next(i)`, called exactly once per item, in order, each just before
+    /// its row is written: the caller moves every bundle straight from its own storage (the
+    /// command arena) into the columns. A panic part-way leaves the rest uncalled - the caller
+    /// owns them and drops them.
+    pub(crate) fn spawn_bundles_bulk<B: Bundle>(
+        &mut self,
+        entities: Vec<Entity>,
+        count: usize,
+        mut next: impl FnMut(usize) -> B,
+    ) {
         if count == 0 {
             return;
         }
@@ -1524,8 +1533,8 @@ impl World {
         let ids = self.bundles.infos[slot].sorted_ids.clone();
         if ids.is_empty() {
             // Empty bundle (`spawn(())`) — into the EMPTY archetype.
-            for (i, _bundle) in bundles.into_iter().enumerate() {
-                let entity = entities[i];
+            for (i, &entity) in entities.iter().enumerate() {
+                let _bundle = next(i);
                 let row = unsafe { self.archetypes[0].allocate_row(entity) } as u32;
                 self.entities.set_location(
                     entity,
@@ -1564,8 +1573,8 @@ impl World {
             };
             {
                 let world = &mut *guard.world;
-                for (i, bundle) in bundles.into_iter().enumerate() {
-                    let entity = entities[i];
+                for (i, &entity) in entities.iter().enumerate() {
+                    let bundle = next(i);
                     let row = start_row + i;
                     world.archetypes[arch_idx].entities.push(entity);
                     bundle.write_data_into_batch(world, archetype_id, row, tick, &col_indices);
@@ -3855,15 +3864,18 @@ impl<T: Component> Bundle for T {
         if let Some(ci) = world.archetypes[archetype_id.0 as usize].column_index(cid) {
             unsafe {
                 let col = &mut world.archetypes[archetype_id.0 as usize].columns[ci];
-                if col.item_size > 0 {
+                debug_assert_eq!(col.item_size, std::mem::size_of::<T>());
+                if std::mem::size_of::<T>() > 0 {
                     if col.len >= col.capacity {
                         col.grow();
                     }
                     let dst = col.get_ptr(row);
+                    // The size of `T`, not the column's runtime `item_size`: a length known at
+                    // compile time lets the copy fold into a few moves instead of a `memcpy` call.
                     std::ptr::copy_nonoverlapping(
                         &self as *const T as *const u8,
                         dst,
-                        col.item_size,
+                        std::mem::size_of::<T>(),
                     );
                 }
                 col.change_ticks.push(TickCell::new(tick));
@@ -3888,12 +3900,14 @@ impl<T: Component> Bundle for T {
         let col_idx = col_indices[0];
         unsafe {
             let col = &mut world.archetypes[archetype_id.0 as usize].columns[col_idx];
-            if col.item_size > 0 {
+            debug_assert_eq!(col.item_size, std::mem::size_of::<T>());
+            if std::mem::size_of::<T>() > 0 {
                 if col.len >= col.capacity {
                     col.grow();
                 }
                 let dst = col.get_ptr(row);
-                std::ptr::copy_nonoverlapping(&self as *const T as *const u8, dst, col.item_size);
+                // Static size: see `write_into`.
+                std::ptr::copy_nonoverlapping(&self as *const T as *const u8, dst, std::mem::size_of::<T>());
             }
             col.change_ticks.push(TickCell::new(tick));
             col.added_ticks.push(TickCell::new(tick));
@@ -3919,9 +3933,11 @@ impl<T: Component> Bundle for T {
         // the data of all rows (data-only).
         unsafe {
             let col = &mut world.archetypes[archetype_id.0 as usize].columns[col_idx];
-            if col.item_size > 0 {
+            debug_assert_eq!(col.item_size, std::mem::size_of::<T>());
+            if std::mem::size_of::<T>() > 0 {
                 let dst = col.get_ptr(row);
-                std::ptr::copy_nonoverlapping(&self as *const T as *const u8, dst, col.item_size);
+                // Static size: see `write_into`.
+                std::ptr::copy_nonoverlapping(&self as *const T as *const u8, dst, std::mem::size_of::<T>());
             }
         }
         std::mem::forget(self);
@@ -6494,5 +6510,58 @@ mod wave6_bundle {
         );
         world.register_map_entities::<Link>();
         assert!(world.registry().any_map_entities());
+    }
+}
+
+#[cfg(test)]
+mod column_drop_glue {
+    //! A column skips its per-row destructor calls for a type without drop glue
+    //! (`ComponentInfo::needs_drop`) - and ONLY for such a type: a type with drop glue is dropped
+    //! once per row on every road that ends a row (despawn, remove, the world's destruction).
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Clone, Copy)]
+    struct Plain(#[allow(dead_code)] [f32; 3]);
+    impl Component for Plain {}
+
+    struct Glue(Arc<AtomicUsize>);
+    impl Drop for Glue {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    impl Component for Glue {}
+
+    #[test]
+    fn needs_drop_is_the_types_drop_glue() {
+        let mut world = World::new();
+        let plain = world.registry.get_or_register::<Plain>();
+        let glue = world.registry.get_or_register::<Glue>();
+        let string = world.registry.get_or_register::<Named>();
+        assert!(!world.registry.get_info(plain).unwrap().needs_drop);
+        assert!(world.registry.get_info(glue).unwrap().needs_drop);
+        assert!(world.registry.get_info(string).unwrap().needs_drop, "a field with drop glue gives the type drop glue");
+    }
+
+    struct Named(#[allow(dead_code)] String);
+    impl Component for Named {}
+
+    #[test]
+    fn every_road_that_ends_a_row_drops_it_once() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut world = World::new();
+        let ents = world.spawn_many(100, |i| (Glue(drops.clone()), Plain([i as f32; 3])));
+        for &e in &ents[..10] {
+            world.despawn(e);
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 10, "despawn");
+        for &e in &ents[10..20] {
+            world.remove::<Glue>(e);
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 20, "remove");
+        drop(world);
+        assert_eq!(drops.load(Ordering::Relaxed), 100, "the world's destruction drops the 80 left");
     }
 }
