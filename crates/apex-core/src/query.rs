@@ -2390,14 +2390,30 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             }
         };
         let policy = crate::par_utils::leaf_policy();
+        let config = world.chunk_config();
+        let min_work = config.par_wake_ns_per_worker.saturating_mul(num_threads as u64);
+        // Once the probe has found few rows heavy enough for the pool, they are worth small leaves.
+        let leaf_config = crate::world::ChunkConfig { auto_serial_fallback: false, dynamic_min_chunk: 1, ..config.clone() };
+        let run = |p: &(dyn Fn(usize, usize, usize) + Sync)| {
+            // Only a row count that would run inline is timed; above it the pool is taken as before.
+            if min_work == 0 || num_threads <= 1 || total > threshold {
+                crate::par_utils::run_leaves(&items, threshold, num_threads, policy, &p);
+            } else {
+                crate::par_utils::probe_few_rows(&items, min_work, &p, |rest| {
+                    let rest_total: usize = rest.iter().map(|&(_, s, e)| e - s).sum();
+                    let t = crate::world::adaptive_chunk_size(rest_total, num_threads, &leaf_config);
+                    crate::par_utils::run_leaves(rest, t, num_threads, policy, &p);
+                });
+            }
+        };
         // `APEX_IDLE_PROBE=1`: each leaf's span, folded into how long workers stood idle.
         match crate::idle_probe::IdleProbe::start(|| "par_for_each".to_string()) {
             Some(probe) => {
                 let probed = |a: usize, s: usize, e: usize| probe.task(|| process(a, s, e));
-                crate::par_utils::run_leaves(&items, threshold, num_threads, policy, &probed);
+                run(&probed);
                 probe.finish();
             }
-            None => crate::par_utils::run_leaves(&items, threshold, num_threads, policy, &process),
+            None => run(&process),
         }
     }
 
@@ -6159,5 +6175,62 @@ mod par_leaves {
             }
         }
         set_leaf_policy(LeafPolicy::Guided);
+    }
+
+    /// Row index, so a row knows whether the probe (the first 16 rows) may be running it.
+    #[derive(Clone, Copy, Debug)]
+    struct Row(u32);
+    impl Component for Row {}
+
+    /// How many threads ran rows of one `par_for_each_mut` on a 4-thread pool. Every row costs
+    /// 20 us (heavy enough for the probe to go parallel after one row); a row past the probe's 16
+    /// waits (up to 0.5 s, once per run) for a second thread to show up - so a parallel run reports
+    /// two or more and a serial one exactly one, without a race on timing.
+    fn threads_that_ran(rows: usize, wake_ns_per_worker: u64) -> usize {
+        let mut world = World::new();
+        world.set_chunk_config(crate::world::ChunkConfig {
+            par_wake_ns_per_worker: wake_ns_per_worker,
+            ..crate::world::ChunkConfig::default()
+        });
+        world.spawn_many(rows, |i| (Hits(0), Row(i as u32)));
+        let seen = std::sync::Mutex::new(std::collections::HashSet::new());
+        let gave_up = std::sync::atomic::AtomicBool::new(false);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        pool.install(|| {
+            world.query_mut::<(&mut Hits, &Row)>().par_for_each_mut(|_, (mut h, row)| {
+                seen.lock().unwrap().insert(std::thread::current().id());
+                let t0 = std::time::Instant::now();
+                while t0.elapsed().as_micros() < 20 {
+                    std::hint::spin_loop();
+                }
+                while row.0 >= 16
+                    && seen.lock().unwrap().len() < 2
+                    && !gave_up.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    if t0.elapsed().as_millis() >= 500 {
+                        gave_up.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    std::thread::yield_now();
+                }
+                h.0 += 1;
+            });
+        });
+        world.query::<(&Hits,)>().for_each(|_, (h,)| assert_eq!(h.0, 1, "every row once"));
+        seen.into_inner().unwrap().len()
+    }
+
+    /// 40 rows would run inline by their count (under 16 per worker); the probe finds each row
+    /// heavy (it waits) and sends the rest to the pool in small leaves. With the probe off
+    /// (`par_wake_ns_per_worker = 0`) the count decides, as before.
+    #[test]
+    fn few_heavy_rows_go_to_the_pool_and_the_probe_can_be_switched_off() {
+        assert!(threads_that_ran(40, 1) >= 2, "few heavy rows stayed on one thread");
+        assert_eq!(threads_that_ran(40, 0), 1, "with the probe off, 40 rows run inline");
+    }
+
+    /// A row count past one chunk goes to the pool untimed, whatever the probe's threshold says.
+    #[test]
+    fn a_row_count_past_one_chunk_is_not_probed() {
+        assert!(threads_that_ran(4000, u64::MAX / 64) >= 2, "a large query was probed into serial");
     }
 }

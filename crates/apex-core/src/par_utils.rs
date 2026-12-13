@@ -126,6 +126,80 @@ fn takes_guided(policy: LeafPolicy, workers: usize, total: usize, threshold: usi
     policy == LeafPolicy::Guided && workers > 2 && total > threshold
 }
 
+/// Rows of the probe's second batch (the first is one row).
+const PROBE_BATCH: usize = 15;
+
+/// **A row count that looks serial is timed before it is trusted.** Rows that fit in one adaptive
+/// chunk (fewer than `min_entities_per_thread` per worker, or the 64-row floor) run inline - right
+/// for a light closure, wrong for a heavy one: 100 rows of 30 us each are 3 ms of serial work on a
+/// 12-thread pool. So the calling thread runs the first row, then a batch of [`PROBE_BATCH`], and
+/// hands the rest to `par_rest` once the work - one row alone, or the remaining rows at the
+/// batch's rate - reaches `min_work_ns`; otherwise it finishes the rows itself, as before. The
+/// probe adds one call and three clock reads to a serial run; it never delays a query the row count
+/// already sends to the pool (the probe runs only below that count).
+///
+/// `process` must accept any sub-range of an item (the contract of the parallel leaves).
+pub(crate) fn probe_few_rows<P, R>(items: &[(usize, usize, usize)], min_work_ns: u64, process: &P, par_rest: R)
+where
+    P: Fn(usize, usize, usize),
+    R: FnOnce(&[(usize, usize, usize)]),
+{
+    let total: usize = items.iter().map(|&(_, s, e)| e - s).sum();
+    if total == 0 {
+        return;
+    }
+    let (mut idx, mut pos) = (0usize, items[0].1);
+    // Run up to `n` rows from the cursor; returns how many ran.
+    let mut run = |n: usize| {
+        let mut left = n;
+        while left > 0 && idx < items.len() {
+            let (a, _, e) = items[idx];
+            let take = left.min(e - pos);
+            if take > 0 {
+                process(a, pos, pos + take);
+            }
+            pos += take;
+            left -= take;
+            if pos == e {
+                idx += 1;
+                if idx < items.len() {
+                    pos = items[idx].1;
+                }
+            }
+        }
+        n - left
+    };
+    let clock = crate::clock::Instant::now();
+    let mut done = run(1);
+    let first = clock.elapsed().as_nanos();
+    let parallel = if done == total {
+        return;
+    } else if first >= min_work_ns as u128 {
+        // One row already costs what waking the pool does.
+        true
+    } else {
+        let ran = run(PROBE_BATCH);
+        done += ran;
+        if done == total {
+            return;
+        }
+        let batch_ns = clock.elapsed().as_nanos() - first;
+        batch_ns * (total - done) as u128 / ran.max(1) as u128 >= min_work_ns as u128
+    };
+    let mut rest: SmallVec<[(usize, usize, usize); 32]> = SmallVec::new();
+    rest.push((items[idx].0, pos, items[idx].2));
+    rest.extend_from_slice(&items[idx + 1..]);
+    if parallel {
+        par_rest(&rest);
+    } else {
+        for &(a, s, e) in &rest {
+            if s < e {
+                process(a, s, e);
+            }
+        }
+    }
+}
+
 /// How `par_for_each` cuts its rows into leaves: `APEX_PAR_LEAVES=split` or [`set_leaf_policy`]
 /// selects the halving split for an A/B against the default.
 #[doc(hidden)]
@@ -264,6 +338,72 @@ fn fan_out<B: Fn() + Sync>(n: usize, body: &B) {
     }
     let left = n / 2;
     rayon::join(|| fan_out(left, body), || fan_out(n - left, body));
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    /// Every row of every item runs exactly once, whichever way the probe decides: finished inside
+    /// the probe, serial after it, or parallel for the rest.
+    #[test]
+    fn every_row_runs_once_whichever_way_the_probe_decides() {
+        let layouts: Vec<Vec<(usize, usize, usize)>> = vec![
+            vec![(0, 0, 1)],
+            vec![(0, 0, 16)],
+            vec![(0, 0, 17)],
+            vec![(0, 0, 190)],
+            vec![(0, 3, 7), (1, 0, 1), (2, 10, 60), (3, 0, 2)],
+            (0..60).map(|a| (a, 0, 1 + a % 3)).collect(),
+        ];
+        for items in &layouts {
+            for &min_work in &[1u64, 200, 20_000, u64::MAX / 8] {
+                let hits: Vec<Vec<AtomicU8>> = (0..60).map(|_| (0..200).map(|_| AtomicU8::new(0)).collect()).collect();
+                let process = |a: usize, s: usize, e: usize| {
+                    for r in s..e {
+                        std::hint::black_box(r);
+                        hits[a][r].fetch_add(1, Ordering::Relaxed);
+                    }
+                };
+                probe_few_rows(items, min_work, &process, |rest| par_split_run_ranges(rest, 8, &process));
+                for &(a, s, e) in items {
+                    for r in 0..200 {
+                        let want = (r >= s && r < e) as u8;
+                        assert_eq!(hits[a][r].load(Ordering::Relaxed), want, "arch {a} row {r} min_work {min_work}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The verdict follows the work: one heavy row sends the rest to the pool at once, a light
+    /// batch keeps it on the calling thread, and a medium batch decides by its rate.
+    #[test]
+    fn heavy_rows_go_parallel_and_light_rows_stay() {
+        let items = [(0usize, 0usize, 150usize)];
+        let verdict = |min_work: u64, row_ns: u64| {
+            let mut par = None;
+            let rows_run = std::cell::Cell::new(0usize);
+            probe_few_rows(
+                &items,
+                min_work,
+                &|_, s, e| {
+                    rows_run.set(rows_run.get() + (e - s));
+                    let t = std::time::Instant::now();
+                    while (t.elapsed().as_nanos() as u64) < row_ns * (e - s) as u64 {
+                        std::hint::spin_loop();
+                    }
+                },
+                |rest| par = Some(rest.iter().map(|&(_, s, e)| e - s).sum::<usize>()),
+            );
+            (par, rows_run.get())
+        };
+        assert_eq!(verdict(50_000, 100_000), (Some(149), 1), "a 100 us row goes parallel after itself");
+        // A 10 ms threshold: only a preemption of over 1 ms inside the 15-row batch could misjudge.
+        assert_eq!(verdict(10_000_000, 0), (None, 150), "150 empty rows stay serial");
+        assert_eq!(verdict(50_000, 2_000), (Some(134), 16), "2 us rows decide by the batch: 268 us of work");
+    }
 }
 
 #[cfg(test)]

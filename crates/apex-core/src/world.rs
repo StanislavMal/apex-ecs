@@ -2869,7 +2869,22 @@ pub struct ChunkConfig {
     ///
     /// Default: `true`.
     pub auto_disable_stage_parallel: bool,
+
+    /// What waking one worker of the pool costs, in nanoseconds. A `par_for_each` whose rows fit in
+    /// one adaptive chunk (and so would run inline) first times its first rows on the calling
+    /// thread, and goes parallel when their work reaches this times the pool's worker count -
+    /// waking twelve workers costs more than waking two (`par_utils::probe_few_rows`): 100 rows of
+    /// 30 us each are parallel work, whatever their count says. `0` = no probe, the row count
+    /// decides as before. Environment: `APEX_PAR_WAKE_NS`.
+    ///
+    /// Default: [`DEFAULT_PAR_WAKE_NS_PER_WORKER`].
+    pub par_wake_ns_per_worker: u64,
 }
+
+/// Default of [`ChunkConfig::par_wake_ns_per_worker`]: the break-even of `par_probe_ab` on a
+/// 12-thread desktop - a light query pays for its pool from about 0.6 us of work per worker
+/// (1.5 us on two workers, 8 us on twelve).
+pub const DEFAULT_PAR_WAKE_NS_PER_WORKER: u64 = 600;
 
 impl Default for ChunkConfig {
     fn default() -> Self {
@@ -2881,6 +2896,7 @@ impl Default for ChunkConfig {
             task_multiplier: 2.0,
             stage_parallel_min_entities: 0,
             auto_disable_stage_parallel: true,
+            par_wake_ns_per_worker: DEFAULT_PAR_WAKE_NS_PER_WORKER,
         }
     }
 }
@@ -2898,6 +2914,11 @@ impl ChunkConfig {
                 if n > 0 {
                     cfg.max_chunk_size = n;
                 }
+            }
+        }
+        if let Ok(val) = std::env::var("APEX_PAR_WAKE_NS") {
+            if let Ok(n) = val.trim().parse::<u64>() {
+                cfg.par_wake_ns_per_worker = n;
             }
         }
         cfg
