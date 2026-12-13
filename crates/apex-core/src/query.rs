@@ -1249,6 +1249,8 @@ pub struct Added<T: Component>(std::marker::PhantomData<T>);
 #[derive(Clone, Copy)]
 pub struct AddedState {
     added: *const Tick,
+    blocks: *const crate::archetype::TickAggregate,
+    exact_blocks: usize,
     last_run: Tick,
 }
 
@@ -1305,8 +1307,25 @@ unsafe impl<T: Component> WorldQuery for Added<T> {
         let col = &arch.columns[col_idx];
         AddedState {
             added: col.added_ticks_ptr(),
+            blocks: col.added_blocks_ptr(),
+            exact_blocks: col.exact_added_block_count(),
             last_run,
         }
+    }
+
+    /// The column's block bounds fold in the rows appended or moved since the last reader (one
+    /// catch-up serves `Changed<T>` and `Added<T>`: they share the watermark).
+    #[inline]
+    fn prepare_block_bounds(arch: &Archetype, ids: &[ComponentId]) {
+        if let Some(col_idx) = ids.first().and_then(|&id| arch.column_index(id)) {
+            arch.columns[col_idx].catch_up_blocks();
+        }
+    }
+
+    /// A block bound not newer than `last_run` proves no row of the block was added since.
+    #[inline(always)]
+    unsafe fn block_may_pass(state: &Self::State, block: usize) -> bool {
+        block >= state.exact_blocks || (*state.blocks.add(block)).get().is_newer_than(state.last_run)
     }
 
     #[inline(always)]
@@ -5840,6 +5859,186 @@ mod block_ticks {
                 assert_every_bound(&world);
             }
         }
+    }
+
+    /// The reference for `Added<Val>`: the entities whose added tick is newer than `last_run`.
+    fn added_by_rows(world: &World, last_run: Tick) -> Vec<Entity> {
+        let id = world.component_id::<Val>().unwrap();
+        let mut out = Vec::new();
+        for arch in &world.archetypes {
+            let Some(c) = arch.column_index(id) else { continue };
+            let col = &arch.columns[c];
+            for (row, &entity) in arch.entities.iter().enumerate() {
+                if col.get_added_tick(row).is_newer_than(last_run) {
+                    out.push(entity);
+                }
+            }
+        }
+        out.sort_by_key(|e| (e.index, e.generation));
+        out
+    }
+
+    fn added_by_query(world: &World, last_run: Tick) -> Vec<Entity> {
+        let mut out = Vec::new();
+        Query::<Entity, Added<Val>>::new_with_tick(world, last_run).for_each(|e, _| out.push(e));
+        out.sort_by_key(|e| (e.index, e.generation));
+        out
+    }
+
+    fn added_by_par_query(world: &World, last_run: Tick) -> Vec<Entity> {
+        let out = Mutex::new(Vec::new());
+        Query::<Entity, Added<Val>>::new_with_tick(world, last_run)
+            .par_for_each(|e, _| out.lock().unwrap().push(e));
+        let mut out = out.into_inner().unwrap();
+        out.sort_by_key(|e| (e.index, e.generation));
+        out
+    }
+
+    /// `Added<T>` skips blocks by the added-tick bounds, which share the watermark and the
+    /// catch-up with the change-tick bounds. Every road that appends a row (spawn, insert of a new
+    /// component, an archetype move-in) or moves one (despawn, remove) runs here; so do the
+    /// writes, which must not disturb the added bounds, the component leaving and coming back (a
+    /// new added tick), and the parallel `(&mut T, Added<T>)` form, whose catch-up must run in the
+    /// driver, before the leaves write.
+    #[test]
+    fn an_added_scan_answers_what_the_row_ticks_answer() {
+        let mut world = World::new();
+        small_leaves(&mut world);
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let mut alive: Vec<Entity> = (0..3000).map(|i| world.spawn((Val(i),))).collect();
+        let mut history: Vec<Tick> = Vec::new();
+
+        for round in 0..80 {
+            history.push(world.current_tick());
+            world.tick();
+            if rng.one_in(3) {
+                for _ in 0..rng.below(40) {
+                    let i = rng.below(alive.len());
+                    world.despawn(alive.swap_remove(i));
+                }
+            }
+            if rng.one_in(3) {
+                for _ in 0..rng.below(300) {
+                    alive.push(world.spawn((Val(7),)));
+                }
+            }
+            if rng.one_in(3) {
+                for _ in 0..rng.below(60) {
+                    let e = alive[rng.below(alive.len())];
+                    if rng.one_in(2) {
+                        world.insert(e, Mark);
+                    } else {
+                        world.remove::<Mark>(e);
+                    }
+                }
+            }
+            if rng.one_in(2) {
+                for _ in 0..rng.below(80) {
+                    let e = alive[rng.below(alive.len())];
+                    if world.get::<Val>(e).is_some() {
+                        world.remove::<Val>(e);
+                    } else {
+                        world.insert(e, Val(3));
+                    }
+                }
+            }
+            if rng.one_in(2) {
+                let stride = 50 + rng.below(700);
+                Query::<(Entity, &mut Val)>::new_mut(&mut world).par_for_each_mut(|e, (_, mut v)| {
+                    if (e.index as usize) % stride == 1 {
+                        v.0 += 1;
+                    }
+                });
+            }
+            if rng.one_in(2) && history.len() > 2 {
+                let since = history[history.len() - 2];
+                Query::<&mut Val, Added<Val>>::new_mut_with_tick(&mut world, since)
+                    .par_for_each_mut(|_, mut v| v.0 = v.0.wrapping_add(1));
+            }
+            if rng.one_in(10) {
+                world.check_change_ticks();
+            }
+
+            assert_every_bound(&world);
+            for &since in history.iter().rev().take(4) {
+                let expected = added_by_rows(&world, since);
+                assert_eq!(added_by_query(&world, since), expected, "round {round}: for_each since {since:?}");
+                assert_eq!(
+                    added_by_par_query(&world, since),
+                    expected,
+                    "round {round}: par_for_each since {since:?}"
+                );
+                assert_every_bound(&world);
+            }
+        }
+    }
+
+    /// The W2-3 age clamp pulls old row ticks up into the window; it must pull the block bounds of
+    /// both arrays up alike, or a clamped row would be newer than its block's bound.
+    #[test]
+    fn the_age_clamp_keeps_both_bounds_above_their_rows() {
+        let mut world = World::new();
+        world.spawn_many(700, |i| (Val(i as u32),));
+        let since = world.current_tick();
+        world.tick();
+        let id = world.component_id::<Val>().unwrap();
+        // Caught up by hand: a query with nothing new skips the archetype by its aggregate and
+        // never reaches the bounds.
+        for arch in &world.archetypes {
+            if let Some(c) = arch.column_index(id) {
+                arch.columns[c].catch_up_blocks();
+                assert!(arch.columns[c].exact_block_count() > 0);
+            }
+        }
+        let far = Tick(Tick::MAX_CHANGE_AGE.wrapping_mul(2));
+        for arch in &mut world.archetypes {
+            if let Some(c) = arch.column_index(id) {
+                arch.columns[c].check_change_ticks(far);
+            }
+        }
+        assert_every_bound(&world);
+        let _ = since;
+    }
+
+    /// A block above the watermark (rows appended since the last catch-up) has no exact bound yet:
+    /// `Added<T>` must let it pass whatever its stale bound says. The drivers always catch up first,
+    /// so this is asked of the state directly, before any catch-up.
+    #[test]
+    fn a_block_above_the_watermark_always_may_pass() {
+        let mut world = World::new();
+        world.spawn_many(300, |i| (Val(i as u32),));
+        let id = world.component_id::<Val>().unwrap();
+        let find = |w: &World| w.archetypes.iter().position(|a| a.column_index(id).is_some() && !a.is_empty()).unwrap();
+        let a = find(&world);
+        world.archetypes[a].columns[world.archetypes[a].column_index(id).unwrap()].catch_up_blocks();
+        let since = world.current_tick();
+        world.tick();
+        world.spawn_many(500, |i| (Val(i as u32),));
+        let arch = &world.archetypes[a];
+        let ids = [id];
+        let state = unsafe { <Added<Val> as WorldQuery>::fetch_state(arch, &ids, since, world.current_tick()) };
+        // Block 2 (rows 512..767) lies wholly above the watermark (300), and its bound was never
+        // folded.
+        assert!(unsafe { <Added<Val> as WorldQuery>::block_may_pass(&state, 2) });
+    }
+
+    /// The skip is taken: a frame that added one row among many leaves every other block
+    /// provably empty, and the query still finds the row.
+    #[test]
+    fn one_added_row_leaves_every_other_block_skippable() {
+        let mut world = World::new();
+        world.spawn_many(4096, |i| (Val(i as u32),));
+        let since = world.current_tick();
+        world.tick();
+        let new = world.spawn((Val(9),));
+        assert_eq!(added_by_query(&world, since), vec![new]);
+        let id = world.component_id::<Val>().unwrap();
+        let arch = world.archetypes.iter().find(|a| a.column_index(id).is_some() && !a.is_empty()).unwrap();
+        let col = &arch.columns[arch.column_index(id).unwrap()];
+        let exact = col.exact_added_block_count();
+        assert_eq!(exact, crate::archetype::blocks_for(arch.len()), "the query caught every block up");
+        let passing = (0..exact).filter(|&b| col.block_added_ticks[b].get().is_newer_than(since)).count();
+        assert_eq!(passing, 1, "only the block of the new row may pass");
     }
 
     #[test]
