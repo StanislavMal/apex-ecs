@@ -2370,7 +2370,15 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
                 }
             }
         };
-        crate::par_utils::par_split_run_ranges(&items, threshold, &process);
+        // `APEX_IDLE_PROBE=1`: each leaf's span, folded into how long workers stood idle.
+        match crate::idle_probe::IdleProbe::start(|| "par_for_each".to_string()) {
+            Some(probe) => {
+                let probed = |a: usize, s: usize, e: usize| probe.task(|| process(a, s, e));
+                crate::par_utils::par_split_run_ranges(&items, threshold, &probed);
+                probe.finish();
+            }
+            None => crate::par_utils::par_split_run_ranges(&items, threshold, &process),
+        }
     }
 
     /// Parallel iteration via an adaptive split (recursive `rayon::join` across

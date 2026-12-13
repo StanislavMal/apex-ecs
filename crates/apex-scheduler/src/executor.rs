@@ -351,6 +351,8 @@ impl Scheduler {
     /// unique slot; row-split (query-only) tasks use an inline buffer (D8b).
     fn run_stage_parallel(
         &mut self,
+        stage_label: &StageLabel,
+        stage_pos: usize,
         stage_ids: &[SystemId],
         world: &World,
         cmds_base: usize,
@@ -643,9 +645,13 @@ impl Scheduler {
         //    the spawned worker tasks run in parallel. `task.cmds`
         //    (Option<SendPtr<Commands>>) is Copy+Send — each single-task system carries
         //    the pointer to its own per-system slot; row-split tasks carry `None`.
+        // `APEX_IDLE_PROBE=1`: each task's span, folded into how long workers stood idle.
+        let probe = apex_core::idle_probe::IdleProbe::start(|| format!("stage {stage_label} #{stage_pos}"));
+        let probe_ref = probe.as_ref();
         rayon::in_place_scope(|s| {
             for task in &tasks {
                 s.spawn(move |_| {
+                    let _span = probe_ref.map(|p| p.task_guard());
                     // SAFETY (W3-4 + D3): multiple tasks of one system exist
                     // ONLY for stateless systems (`stateful`/`has_events`/
                     // `uses_par_for_each`/`needs_whole_world` get a single
@@ -698,6 +704,7 @@ impl Scheduler {
                 // SubWorld read + this system's private per-system command slot are
                 // disjoint from every concurrent worker task (stage conflict-freedom).
                 // `!Send` is sound: `in_place_scope` runs this op on the main thread.
+                let _span = probe_ref.map(|p| p.task_guard());
                 unsafe {
                     let sys: &mut dyn NonSendSystem = &mut *ptr;
                     let sub = apex_core::SubWorld::from_raw(
@@ -715,6 +722,10 @@ impl Scheduler {
                 }
             }
         });
+
+        if let Some(p) = probe {
+            p.finish();
+        }
 
         // Sh1: return pooled buffers to the Scheduler to retain capacity next frame.
         // `sys_infos` holds raw `SendPtr`s into `self.systems`; they are cleared and
@@ -1112,6 +1123,8 @@ impl Scheduler {
                 // No reset needed here: `reset_for_reuse` runs at the top of each stage (PE-C4).
             } else {
                 self.run_stage_parallel(
+                    &stage.label,
+                    stage_pos,
                     stage_ids,
                     unsafe { &*const_ptr },
                     cmds_base as usize,

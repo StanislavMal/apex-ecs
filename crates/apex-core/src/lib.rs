@@ -85,6 +85,7 @@ pub mod entity;
 pub mod error;
 pub mod events;
 pub mod fn_system;
+pub mod idle_probe;
 pub mod par_utils;
 pub mod query;
 pub mod registrar;
