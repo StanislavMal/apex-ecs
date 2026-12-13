@@ -1,0 +1,8 @@
+[book]
+title = "The ApexForge_ECS Book"
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/StanislavMal/apex-ecs"
+edit-url-template = "https://github.com/StanislavMal/apex-ecs/edit/main/book/{path}"

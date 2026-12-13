@@ -1,0 +1,137 @@
+//! The book's guard (ADR-026): a chapter shows only code that `cargo test` compiles and runs.
+//!
+//! Every chapter in `book/src` is read, and the test fails when
+//! - a fenced Rust block holds anything but `{{#include ...}}` / `{{#rustdoc_include ...}}` lines
+//!   (hand-written code is what rotted in the old guide: 134 blocks nothing compiled);
+//! - an include points at a file outside `book/code` (only that crate's tests are run for the book),
+//!   at a file that does not exist, or at an anchor the file does not open and close;
+//! - a `SUMMARY.md` link names a chapter file that does not exist (draft entries `()` are fine).
+//!
+//! It also refuses to pass on an empty book: no chapter or no include means it checked nothing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn book_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().expect("book root")
+}
+
+/// A chapter's path as a reader of the failure wants it: `book/src/...`.
+fn show(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    match text.rsplit_once("/book/src/") {
+        Some((_, rest)) => format!("book/src/{rest}"),
+        None => text,
+    }
+}
+
+fn chapters(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read book/src") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            chapters(&path, out);
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// The argument of an include directive on this line, if it is one.
+fn include_target(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let rest = line
+        .strip_prefix("{{#include ")
+        .or_else(|| line.strip_prefix("{{#rustdoc_include "))?;
+    rest.strip_suffix("}}").map(str::trim)
+}
+
+/// Checks one include argument (`path` or `path:anchor`) of the chapter at `chapter`.
+fn check_include(chapter: &Path, arg: &str, code_root: &Path, problems: &mut Vec<String>) {
+    let (path, anchor) = match arg.split_once(':') {
+        Some((p, a)) => (p, Some(a)),
+        None => (arg, None),
+    };
+    let base = chapter.parent().expect("chapter dir");
+    let Ok(file) = base.join(path).canonicalize() else {
+        problems.push(format!("{}: include `{arg}` - no such file", show(chapter)));
+        return;
+    };
+    if !file.starts_with(code_root) {
+        problems.push(format!(
+            "{}: include `{arg}` - outside book/code, so no test compiles it",
+            show(chapter)
+        ));
+        return;
+    }
+    // A line range (`10:20`) or a bare number is not an anchor: mdBook allows it, the guard does
+    // not - a range silently shifts when the file changes.
+    let Some(anchor) = anchor else { return };
+    if anchor.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        problems.push(format!(
+            "{}: include `{arg}` - a line range, use an `ANCHOR:` region instead",
+            show(chapter)
+        ));
+        return;
+    }
+    let text = fs::read_to_string(&file).expect("read included file");
+    let opens = text.lines().any(|l| l.trim() == format!("// ANCHOR: {anchor}"));
+    let closes = text.lines().any(|l| l.trim() == format!("// ANCHOR_END: {anchor}"));
+    if !(opens && closes) {
+        problems.push(format!(
+            "{}: include `{arg}` - the file does not open and close anchor `{anchor}`",
+            show(chapter)
+        ));
+    }
+}
+
+#[test]
+fn every_chapter_shows_only_code_the_tests_compile() {
+    let root = book_root();
+    let src = root.join("src");
+    let code_root = root.join("code");
+    let mut files = Vec::new();
+    chapters(&src, &mut files);
+    let mut problems = Vec::new();
+    let mut includes = 0usize;
+
+    for chapter in &files {
+        let text = fs::read_to_string(chapter).expect("read chapter");
+        let mut in_rust = false;
+        let mut in_other = false;
+        for line in text.lines() {
+            let fence = line.trim_start().starts_with("```");
+            if fence {
+                if in_rust || in_other {
+                    in_rust = false;
+                    in_other = false;
+                } else {
+                    let info = line.trim_start().trim_start_matches('`').trim();
+                    in_rust = info.split(',').next().is_some_and(|lang| lang.trim() == "rust");
+                    in_other = !in_rust;
+                }
+                continue;
+            }
+            if let Some(arg) = include_target(line) {
+                includes += 1;
+                check_include(chapter, arg, &code_root, &mut problems);
+            } else if in_rust && !line.trim().is_empty() {
+                problems.push(format!(
+                    "{}: hand-written Rust `{}` - put it in a test under book/code and include it",
+                    show(chapter),
+                    line.trim()
+                ));
+            }
+        }
+    }
+
+    let summary = fs::read_to_string(src.join("SUMMARY.md")).expect("book/src/SUMMARY.md");
+    for link in summary.split("](").skip(1) {
+        let target = link.split(')').next().unwrap_or("");
+        if !target.is_empty() && !src.join(target).is_file() {
+            problems.push(format!("SUMMARY.md: chapter `{target}` does not exist"));
+        }
+    }
+
+    assert!(files.len() >= 2 && includes > 0, "the book is empty: {} files, {includes} includes", files.len());
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}

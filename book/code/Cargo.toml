@@ -1,0 +1,13 @@
+[package]
+name = "apex-book-code"
+publish = false
+version.workspace = true
+edition.workspace = true
+description = "The code of the ApexForge_ECS book: every snippet a chapter shows is a region of a test here, compiled and run by `cargo test`, so the book cannot drift from the API (ADR-026)."
+
+[dependencies]
+
+[dev-dependencies]
+apex-core      = { path = "../../crates/apex-core" }
+apex-macros    = { path = "../../crates/apex-macros" }
+apex-scheduler = { path = "../../crates/apex-scheduler" }

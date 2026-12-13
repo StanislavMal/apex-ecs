@@ -13,6 +13,7 @@ members = [
     "crates/apex-scripting",
     "crates/apex-test-dir",
     "crates/apex-wasm-smoke",
+    "book/code",
 ]
 
 [workspace.package]

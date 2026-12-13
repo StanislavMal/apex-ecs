@@ -83,6 +83,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "apex-book-code"
+version = "0.1.0"
+dependencies = [
+ "apex-core",
+ "apex-macros",
+ "apex-scheduler",
+]
+
+[[package]]
 name = "apex-core"
 version = "0.1.0"
 dependencies = [
