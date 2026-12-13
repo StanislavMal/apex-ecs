@@ -2020,6 +2020,24 @@ impl World {
         if !self.entities.is_alive(entity) {
             return false;
         }
+        // Direct road - the common case: no relation touches the entity (neither as target nor as
+        // subject) and no component listens for its removal. The cascade below would then do
+        // nothing but pay for its stack and index probes; this is the same row removal without them.
+        if !self.registry.any_flags()
+            && !self.target_index.has_target(entity.index)
+            && self.subject_index.has_none(entity.index)
+        {
+            if let Some(location) = self.entities.get_location(entity) {
+                let arch = &mut self.archetypes[location.archetype_id.0 as usize];
+                // SAFETY: `location` is the live entity's row in that archetype.
+                if let Some(displaced) = unsafe { arch.remove_row(location.row as usize) } {
+                    self.entities.set_location(displaced, location);
+                }
+            }
+            self.entities.free(entity);
+            self.flush_hooks();
+            return true;
+        }
         let mut stack: SmallVec<[Entity; 8]> = SmallVec::new();
         stack.push(entity);
 
@@ -6658,5 +6676,77 @@ mod archetype_move {
             let col = &arch.columns[arch.column_index(s12).unwrap()];
             assert_eq!(col.get_added_tick(loc.row as usize), spawned_at, "added tick of {i} moved");
         }
+    }
+}
+
+#[cfg(test)]
+mod despawn_direct_road {
+    //! Despawn of an entity no relation touches takes a direct road; rows, locations, drops and
+    //! relations must end exactly as the cascade road leaves them.
+    use super::*;
+    use crate::relations::{ChildOf, Owns};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Plain(u32);
+    impl Component for Plain {}
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Tag;
+    impl Component for Tag {}
+
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Debug)]
+    struct Counted(u32);
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    impl Component for Counted {}
+
+    #[test]
+    fn plain_zero_sized_and_drop_columns_stay_consistent() {
+        let mut world = World::new();
+        let es: Vec<Entity> = (0..300).map(|i| world.spawn((Plain(i), Tag, Counted(i)))).collect();
+        DROPS.store(0, Ordering::Relaxed);
+        for &e in es.iter().step_by(3) {
+            assert!(world.despawn(e));
+            assert!(!world.despawn(e), "a second despawn is a no-op");
+        }
+        let removed = es.iter().step_by(3).count();
+        assert_eq!(DROPS.load(Ordering::Relaxed), removed, "each despawned Drop value dropped once");
+        for (i, &e) in es.iter().enumerate() {
+            if i % 3 == 0 {
+                assert!(!world.is_alive(e));
+            } else {
+                assert_eq!(world.get::<Plain>(e), Some(&Plain(i as u32)), "a displaced row keeps its data");
+                assert_eq!(world.get::<Counted>(e).map(|c| c.0), Some(i as u32));
+                assert!(world.get::<Tag>(e).is_some());
+            }
+        }
+        assert_eq!(world.entity_count(), 300 - removed);
+    }
+
+    #[test]
+    fn an_entity_a_relation_touches_still_takes_the_cascade_road() {
+        let mut world = World::new();
+        // A subject: despawning it must clear its target's subject list.
+        let parent = world.spawn((Plain(0),));
+        let child = world.spawn((Plain(1),));
+        world.add_relation(child, ChildOf, parent);
+        assert!(world.despawn(child));
+        assert_eq!(world.targets_of(ChildOf, parent).count(), 0);
+        // A target of a non-cascading kind: despawning it must clear the subject's pair.
+        let owner = world.spawn((Plain(2),));
+        let item = world.spawn((Plain(3),));
+        world.add_relation(item, Owns, owner);
+        assert!(world.despawn(owner));
+        assert!(world.is_alive(item), "Owns does not cascade");
+        assert_eq!(world.target_of(item, Owns), None, "no relation outlives its target");
+        // Touched by nothing now: the direct road.
+        assert!(world.despawn(parent));
+        assert!(world.despawn(item));
+        assert_eq!(world.entity_count(), 0);
     }
 }

@@ -645,6 +645,19 @@ impl Column {
     pub unsafe fn swap_remove_and_drop(&mut self, row: usize) {
         debug_assert!(row < self.len);
         let last = self.len - 1;
+        if !self.needs_drop {
+            // Plain data: nothing to drop, so no panic-safety order is needed - the last row's
+            // bytes simply fill the hole (a small inline copy instead of a runtime-size byte swap
+            // and an indirect call to a no-op drop).
+            if row != last && self.item_size > 0 {
+                copy_small(self.get_ptr(last), self.get_ptr(row), self.item_size);
+            }
+            self.change_ticks.swap_remove(row);
+            self.added_ticks.swap_remove(row);
+            self.lower_block_watermark(row);
+            self.len -= 1;
+            return;
+        }
         // Panic-safety (A8): move the value being removed into the LAST slot and
         // shrink `len`/ticks BEFORE dropping it, so the value lives outside the
         // live range `[0, len)` when its `Drop` runs. If that `Drop` panics

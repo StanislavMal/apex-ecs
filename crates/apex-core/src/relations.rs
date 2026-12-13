@@ -302,6 +302,14 @@ impl SubjectIndex {
         entry.storage.first_with_kind(kind_idx)
     }
 
+    /// `true` if the entity is the subject of no relation (the gate of despawn's direct road).
+    #[inline]
+    pub fn has_none(&self, entity_index: u32) -> bool {
+        self.entries
+            .get(entity_index as usize)
+            .is_none_or(|e| e.storage.is_empty())
+    }
+
     /// Take all pairs of an entity (for despawn).
     #[inline]
     pub fn take_all(&mut self, entity_index: u32) -> SmallVec<[RelationPair; 4]> {
