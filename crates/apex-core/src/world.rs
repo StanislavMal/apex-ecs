@@ -629,6 +629,7 @@ impl World {
                 if let Some(cell) = col.change_ticks.get_mut(row) {
                     *cell.get_mut() = this_run;
                     col.max_change_tick.raise(this_run);
+                    col.raise_block(row, this_run);
                 }
             }
         }
@@ -2375,11 +2376,13 @@ impl World {
         debug_assert!(row < col.change_ticks.len());
         let change_tick = unsafe { (col.change_ticks.as_ptr() as *mut Tick).add(row) };
         let max_change_tick = &col.max_change_tick as *const crate::archetype::TickAggregate;
+        let block_tick = col.block_ptr_for_row(row);
         let value = unsafe { col.get_mut::<T>(row) };
         Some(crate::query::Mut {
             value,
             change_tick,
             max_change_tick,
+            block_tick,
             // One-shot access: this `Mut` outlives no iteration state, so the
             // aggregate is raised on the stamp itself (BENCH-REGRESS-0824).
             defer_agg: false,
@@ -2664,12 +2667,13 @@ impl World {
             if let Some(to_col_idx) = self.archetypes[to_idx].column_index(cid) {
                 // Component present in both archetypes — copy
                 unsafe {
+                    // Grown for a zero-sized type too: its capacity sizes the tick blocks.
+                    if self.archetypes[to_idx].columns[to_col_idx].len
+                        >= self.archetypes[to_idx].columns[to_col_idx].capacity
+                    {
+                        self.archetypes[to_idx].columns[to_col_idx].grow();
+                    }
                     if item_size > 0 {
-                        if self.archetypes[to_idx].columns[to_col_idx].len
-                            >= self.archetypes[to_idx].columns[to_col_idx].capacity
-                        {
-                            self.archetypes[to_idx].columns[to_col_idx].grow();
-                        }
                         let src = self.archetypes[from_idx].columns[i].get_ptr(from_row);
                         let dst = self.archetypes[to_idx].columns[to_col_idx].get_ptr(to_row);
                         std::ptr::copy_nonoverlapping(src, dst, item_size);
@@ -3865,10 +3869,12 @@ impl<T: Component> Bundle for T {
             unsafe {
                 let col = &mut world.archetypes[archetype_id.0 as usize].columns[ci];
                 debug_assert_eq!(col.item_size, std::mem::size_of::<T>());
+                // Grown for a zero-sized type too: its capacity holds no bytes, but it sizes the
+                // tick blocks every row needs (`Column::size_blocks`).
+                if col.len >= col.capacity {
+                    col.grow();
+                }
                 if std::mem::size_of::<T>() > 0 {
-                    if col.len >= col.capacity {
-                        col.grow();
-                    }
                     let dst = col.get_ptr(row);
                     // The size of `T`, not the column's runtime `item_size`: a length known at
                     // compile time lets the copy fold into a few moves instead of a `memcpy` call.
@@ -3901,10 +3907,11 @@ impl<T: Component> Bundle for T {
         unsafe {
             let col = &mut world.archetypes[archetype_id.0 as usize].columns[col_idx];
             debug_assert_eq!(col.item_size, std::mem::size_of::<T>());
+            // Grown for a zero-sized type too (the tick blocks, see `write_into`).
+            if col.len >= col.capacity {
+                col.grow();
+            }
             if std::mem::size_of::<T>() > 0 {
-                if col.len >= col.capacity {
-                    col.grow();
-                }
                 let dst = col.get_ptr(row);
                 // Static size: see `write_into`.
                 std::ptr::copy_nonoverlapping(&self as *const T as *const u8, dst, std::mem::size_of::<T>());

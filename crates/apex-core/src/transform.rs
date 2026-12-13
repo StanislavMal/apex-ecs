@@ -677,11 +677,27 @@ pub fn propagate_transforms(world: &mut World) {
                 if !col.max_change_tick().is_newer_than(last_run) {
                     continue;
                 }
-                for (tick, &entity) in col.change_ticks.iter().zip(arch.entities.iter()) {
-                    if tick.get().is_newer_than(last_run) {
-                        dirty_entities.push(entity);
-                        dirty.mark(entity.index);
+                // The block bounds (256 rows each) rule out the untouched stretches of a column
+                // that changed only in part: a frame that moved a handful of nodes reads the
+                // bounds and a handful of blocks, not every transform's tick.
+                col.catch_up_blocks();
+                let rows = arch.entities.len();
+                let mut row = 0;
+                while row < rows {
+                    let block = row >> crate::archetype::TICK_BLOCK_SHIFT;
+                    let block_end = ((block + 1) << crate::archetype::TICK_BLOCK_SHIFT).min(rows);
+                    if col.block_may_pass(block, last_run) {
+                        for (tick, &entity) in col.change_ticks[row..block_end]
+                            .iter()
+                            .zip(&arch.entities[row..block_end])
+                        {
+                            if tick.get().is_newer_than(last_run) {
+                                dirty_entities.push(entity);
+                                dirty.mark(entity.index);
+                            }
+                        }
                     }
+                    row = block_end;
                 }
             }
         }

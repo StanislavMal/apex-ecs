@@ -184,6 +184,36 @@ pub unsafe trait WorldQuery: Sized {
         false
     }
 
+    /// Bring the per-block tick bounds this shape reads up to date for `arch`
+    /// ([`Column::catch_up_blocks`](crate::archetype::Column::catch_up_blocks)). A driver
+    /// that skips blocks calls it once per archetype BEFORE fetching any state - a parallel
+    /// driver before it splits, never inside a leaf, where the catch-up's tick reads would race
+    /// with a neighbouring leaf's writes. Purely a perf step: without it the bounds of rows
+    /// appended or moved since the last catch-up answer "may pass". Default: nothing to do.
+    #[inline(always)]
+    fn prepare_block_bounds(_arch: &Archetype, _ids: &[ComponentId]) {}
+
+    /// Block-level early-out inside a matched archetype: `false` proves no row of the 256-row
+    /// block `block` can pass this shape's row filter, so a driver may skip the block. Purely a
+    /// perf hook resting on the block bounds' upper-bound invariant: `true` is always correct.
+    /// `Changed<T>` compares its block bound against `last_run`; a tuple passes only where every
+    /// element may pass; `Or` where any matching branch may pass; everything else answers `true`.
+    ///
+    /// # Safety
+    /// `state` must come from [`fetch_state`](Self::fetch_state) on the archetype being
+    /// iterated, and `block` must hold a row of it.
+    #[inline(always)]
+    unsafe fn block_may_pass(_state: &Self::State, _block: usize) -> bool {
+        true
+    }
+
+    /// Narrow the rows [`flush_scoped`](Self::flush_scoped) examines to `[lo, hi)`: a driver
+    /// that hands out only part of an archetype (a row range, a parallel leaf) settles only the
+    /// rows it could have stamped. Required of a parallel leaf - a settle over the whole column
+    /// would read the ticks a neighbouring leaf is writing. Default: nothing to narrow.
+    #[inline(always)]
+    fn set_scope(_state: &mut Self::State, _lo: usize, _hi: usize) {}
+
     /// Infallible variant of [`fetch_item`](Self::fetch_item) for
     /// archetype-level shapes. Call ONLY when [`has_row_filter`](Self::has_row_filter)
     /// is false — otherwise UB (`unwrap_unchecked` on a per-row-filtered row).
@@ -210,43 +240,70 @@ pub unsafe trait WorldQuery: Sized {
     }
 }
 
-/// Settle a write column's PE-C2 tick aggregate after a `SCOPED` iteration of it
-/// (see [`WorldQuery::flush_scoped`] and `Mut::stamp`).
+/// Settle the tick bounds of the rows `[lo, hi)` a `SCOPED` write iteration handed out: every
+/// 256-row block holding a row stamped `this_run` has its bound raised, and then the column
+/// aggregate (PE-C2) (see [`WorldQuery::flush_scoped`] and `Mut::stamp`).
 ///
-/// The row loop deliberately records NOTHING: a per-row memo of "somebody
-/// stamped" is a store to a loop-invariant address, and that alone cost 15-18 %
-/// of the write path (measured, BENCH-REGRESS-0824) because it forbids
-/// vectorising the loop. So the question is answered here instead, and answered
-/// EXACTLY - a stamp writes `this_run` into its row tick, so "was anything
-/// stamped" is "does any row tick equal `this_run`".
+/// The row loop deliberately records NOTHING: a per-row memo of "somebody stamped" is a store to
+/// a loop-invariant address, and that alone cost 15-18 % of the write path (measured,
+/// BENCH-REGRESS-0824) because it forbids vectorising the loop. So the question is answered here
+/// instead, and answered EXACTLY - a stamp writes `this_run` into its row tick, so "was this block
+/// stamped" is "does any of its row ticks equal `this_run`".
 ///
-/// Cost is O(1) in every case that matters: if anything at all stamped this
-/// column this run - this query or an earlier system - the aggregate is already
-/// current and the first line returns. The scan runs only when the column is
-/// untouched this run, and then it is a vectorisable `u32` compare that stops at
-/// the first stamped row. That is the precise trade PE-C2 was written to buy:
-/// an iteration that writes nothing (`set_if_neq`, a guard that rejects every
-/// row) still leaves `Changed<T>` consumers able to skip the archetype.
+/// Per block: a bound already at `this_run` needs nothing (a block written whole, by this query,
+/// an earlier system of the run or a neighbouring leaf); a stamped first row answers in one
+/// compare (the dense-write case); otherwise the block is folded 32 rows at a time with a
+/// branch-free `|`, which vectorises, up to the first run that holds a stamp. An iteration that writes nothing (`set_if_neq`, a guard that rejects every row)
+/// still leaves `Changed<T>` consumers able to skip the archetype and every block of it.
+///
+/// The trade against the aggregate-only settle: that one returned at once when the aggregate was
+/// already current and otherwise stopped at the first stamped row; per-block bounds need an answer
+/// for every block, so an iteration that stamps a few early rows of an otherwise untouched column
+/// now reads the rest of its range (vectorised). That is the price of skipping unchanged blocks on
+/// the reading side, measured on the `changed_blocks_ab` stand.
+///
+/// Only `[lo, hi)` is read: a parallel leaf settles its own rows and never reads the ticks a
+/// neighbouring leaf is writing.
 ///
 /// # Safety
-/// `agg` and `ticks` must point into the same live column, and `len` must be its
-/// row count.
+/// `agg`, `blocks` and `ticks` must point into the same live column, `[lo, hi)` must lie within
+/// its rows, and its blocks must cover them.
 #[inline]
 unsafe fn settle_column_aggregate(
     agg: *const crate::archetype::TickAggregate,
+    blocks: *const crate::archetype::TickAggregate,
     ticks: *const Tick,
-    len: usize,
+    lo: usize,
+    hi: usize,
     this_run: Tick,
 ) {
-    let agg = &*agg;
-    if !this_run.is_newer_than(agg.get()) {
+    use crate::archetype::TICK_BLOCK_SHIFT;
+    if lo >= hi {
         return;
     }
-    for i in 0..len {
-        if *ticks.add(i) == this_run {
-            agg.raise(this_run);
-            return;
+    let mut any = false;
+    for block in (lo >> TICK_BLOCK_SHIFT)..=((hi - 1) >> TICK_BLOCK_SHIFT) {
+        let bound = &*blocks.add(block);
+        if bound.get() == this_run {
+            any = true;
+            continue;
         }
+        let row_lo = (block << TICK_BLOCK_SHIFT).max(lo);
+        let row_hi = ((block + 1) << TICK_BLOCK_SHIFT).min(hi);
+        let rows = std::slice::from_raw_parts(ticks.add(row_lo), row_hi - row_lo);
+        // Folded 32 rows at a time: a run is branch-free and vectorises, and a stamped run ends
+        // the block - a block with a few stamps is read up to its first one, not to its end.
+        let stamped = rows[0] == this_run
+            || rows
+                .chunks(32)
+                .any(|run| run.iter().fold(false, |hit, t| hit | (*t == this_run)));
+        if stamped {
+            bound.raise(this_run);
+            any = true;
+        }
+    }
+    if any {
+        (*agg).raise(this_run);
     }
 }
 
@@ -283,6 +340,59 @@ impl<Q: WorldQuery> Drop for ScopedState<Q> {
 
 // ── Mut<T> — smart-pointer for &mut T (change detection) ──────
 
+/// Row loop of a per-row-filtered shape over the rows `[start, end)` of one archetype: hands `f`
+/// every row that passes, with its item.
+///
+/// Whole 256-row blocks whose tick bounds prove that no row can pass are skipped
+/// ([`WorldQuery::block_may_pass`]) - the reading side of the block bounds: a `Changed<T>` scan
+/// of a column where few rows changed reads the bounds and the blocks that hold a change, not
+/// every row. Adaptive: when three blocks in four may pass (changes scattered over the whole
+/// range, or a shape with no block semantics, whose every block answers `true`), the block walk
+/// only adds work and the flat loop runs instead - the loop the drivers always ran.
+///
+/// # Safety
+/// `state` must come from [`WorldQuery::fetch_state`] on the archetype holding the rows, fetched
+/// for a `SCOPED` driver (see [`WorldQuery::fetch_item`]), and `start < end <= len`.
+#[inline(always)]
+unsafe fn for_each_passing_row<'w, Q: WorldQuery>(
+    state: &mut Q::State,
+    start: usize,
+    end: usize,
+    mut f: impl FnMut(usize, Q::Item<'w>),
+) {
+    use crate::archetype::TICK_BLOCK_SHIFT;
+    let first = start >> TICK_BLOCK_SHIFT;
+    let last = (end - 1) >> TICK_BLOCK_SHIFT;
+    let mut passing = 0usize;
+    for block in first..=last {
+        passing += Q::block_may_pass(state, block) as usize;
+    }
+    if passing * 4 >= (last - first + 1) * 3 {
+        for row in start..end {
+            if let Some(item) = Q::fetch_item::<true>(state, row) {
+                f(row, item);
+            }
+        }
+        return;
+    }
+    if passing == 0 {
+        return;
+    }
+    let mut row = start;
+    while row < end {
+        let block = row >> TICK_BLOCK_SHIFT;
+        let block_end = ((block + 1) << TICK_BLOCK_SHIFT).min(end);
+        if Q::block_may_pass(state, block) {
+            for r in row..block_end {
+                if let Some(item) = Q::fetch_item::<true>(state, r) {
+                    f(r, item);
+                }
+            }
+        }
+        row = block_end;
+    }
+}
+
 /// Mutable access to a component with automatic change-detection.
 ///
 /// Returned from `Query<&mut T>`. On `DerefMut` it stamps the current world
@@ -298,6 +408,9 @@ pub struct Mut<'w, T: 'static> {
     /// the column upper bound, so `Changed<T>` consumers can skip untouched
     /// archetypes wholesale. Lives in `Column`, valid for `'w`.
     pub(crate) max_change_tick: *const crate::archetype::TickAggregate,
+    /// Pointer to the bound of this row's 256-row block (`Column::block_change_ticks`), raised
+    /// together with the column aggregate - on the stamp, or by the scoped settle.
+    pub(crate) block_tick: *const crate::archetype::TickAggregate,
     /// `true` — the column aggregate is settled by
     /// [`WorldQuery::flush_scoped`] once this archetype is done, so a row stamp
     /// touches nothing but its own tick (BENCH-REGRESS-0824). `false` — this
@@ -339,6 +452,7 @@ impl<T: 'static> Mut<'_, T> {
             *self.change_tick = self.this_run;
             if !self.defer_agg {
                 (*self.max_change_tick).raise(self.this_run);
+                (*self.block_tick).raise(self.this_run);
             }
         }
     }
@@ -404,9 +518,12 @@ pub struct WriteState<T> {
     data: *mut T,
     ticks: *mut Tick,
     agg: *const crate::archetype::TickAggregate,
-    /// Rows of the column — the range [`WorldQuery::flush_scoped`] proves its
-    /// answer over. See `Mut::stamp`.
-    len: usize,
+    /// Block bounds of the column (`Column::block_change_ticks`), covering every row.
+    blocks: *const crate::archetype::TickAggregate,
+    /// Rows `[lo, hi)` [`WorldQuery::flush_scoped`] settles: the whole column unless the driver
+    /// narrowed them with [`WorldQuery::set_scope`]. See `Mut::stamp`.
+    lo: usize,
+    hi: usize,
     this_run: Tick,
 }
 
@@ -537,20 +654,40 @@ unsafe impl<'a, T: Component> WorldQuery for &'a mut T {
     ) -> Self::State {
         let col_idx = arch.column_index(ids[0]).unwrap_unchecked();
         let col = &arch.columns[col_idx];
+        // Every item carries a pointer to its row's block bound: a real check, once per state.
+        assert!(col.blocks_cover_len(), "a write column without a tick block for every row");
         WriteState {
             data: col.get_ptr(0) as *mut T,
             ticks: col.ticks_ptr() as *mut Tick,
             agg: &col.max_change_tick,
-            len: col.len,
+            blocks: col.blocks_ptr(),
+            lo: 0,
+            hi: col.len,
             this_run,
         }
     }
 
     #[inline(always)]
     fn flush_scoped(state: &mut Self::State) {
-        // SAFETY: `agg`/`ticks` point into the column this state was fetched
-        // from, alive for the whole world borrow; `len` is its row count.
-        unsafe { settle_column_aggregate(state.agg, state.ticks, state.len, state.this_run) };
+        // SAFETY: `agg`/`blocks`/`ticks` point into the column this state was fetched from,
+        // alive for the whole world borrow; `[lo, hi)` lies within its rows, all of which have
+        // a block (asserted at fetch).
+        unsafe {
+            settle_column_aggregate(
+                state.agg,
+                state.blocks,
+                state.ticks,
+                state.lo,
+                state.hi,
+                state.this_run,
+            )
+        };
+    }
+
+    #[inline(always)]
+    fn set_scope(state: &mut Self::State, lo: usize, hi: usize) {
+        state.lo = lo;
+        state.hi = hi;
     }
 
     #[inline(always)]
@@ -559,6 +696,13 @@ unsafe impl<'a, T: Component> WorldQuery for &'a mut T {
             value: &mut *state.data.add(row),
             change_tick: state.ticks.add(row),
             max_change_tick: state.agg,
+            // A deferred stamp never touches its block (the settle raises it): no pointer to
+            // compute per row of a scoped loop.
+            block_tick: if SCOPED {
+                std::ptr::null()
+            } else {
+                state.blocks.add(row >> crate::archetype::TICK_BLOCK_SHIFT)
+            },
             defer_agg: SCOPED,
             this_run: state.this_run,
         })
@@ -839,10 +983,12 @@ pub struct MaybeMutState {
     data: *mut u8,
     ticks: *mut Tick,
     agg: *const crate::archetype::TickAggregate,
+    blocks: *const crate::archetype::TickAggregate,
     item_size: usize,
     present: bool,
-    /// See [`WriteState`] — the range the flush proves its answer over.
-    len: usize,
+    /// See [`WriteState`] — the rows the flush settles.
+    lo: usize,
+    hi: usize,
     this_run: Tick,
 }
 
@@ -855,9 +1001,11 @@ impl MaybeMutState {
             data: std::ptr::null_mut(),
             ticks: std::ptr::null_mut(),
             agg: std::ptr::null(),
+            blocks: std::ptr::null(),
             item_size: 0,
             present: false,
-            len: 0,
+            lo: 0,
+            hi: 0,
             this_run: Tick::ZERO,
         }
     }
@@ -910,13 +1058,16 @@ unsafe impl<T: Component> WorldQuery for MaybeWrite<T> {
         }
         let col_idx = arch.column_index(ids[0]).unwrap_unchecked();
         let col = &arch.columns[col_idx];
+        assert!(col.blocks_cover_len(), "a write column without a tick block for every row");
         MaybeMutState {
             data: col.data,
             ticks: col.ticks_ptr() as *mut Tick,
             agg: &col.max_change_tick,
+            blocks: col.blocks_ptr(),
             item_size: col.item_size,
             present: true,
-            len: col.len,
+            lo: 0,
+            hi: col.len,
             this_run,
         }
     }
@@ -926,8 +1077,24 @@ unsafe impl<T: Component> WorldQuery for MaybeWrite<T> {
         if !state.present {
             return;
         }
-        // SAFETY: `present` implies `agg`/`ticks` point into a live column.
-        unsafe { settle_column_aggregate(state.agg, state.ticks, state.len, state.this_run) };
+        // SAFETY: `present` implies `agg`/`blocks`/`ticks` point into a live column whose
+        // blocks cover its rows (asserted at fetch); `[lo, hi)` lies within them.
+        unsafe {
+            settle_column_aggregate(
+                state.agg,
+                state.blocks,
+                state.ticks,
+                state.lo,
+                state.hi,
+                state.this_run,
+            )
+        };
+    }
+
+    #[inline(always)]
+    fn set_scope(state: &mut Self::State, lo: usize, hi: usize) {
+        state.lo = lo;
+        state.hi = hi;
     }
 
     #[inline(always)]
@@ -942,6 +1109,11 @@ unsafe impl<T: Component> WorldQuery for MaybeWrite<T> {
                 value,
                 change_tick: state.ticks.add(row),
                 max_change_tick: state.agg,
+                block_tick: if SCOPED {
+                    std::ptr::null()
+                } else {
+                    state.blocks.add(row >> crate::archetype::TICK_BLOCK_SHIFT)
+                },
                 defer_agg: SCOPED,
                 this_run: state.this_run,
             }))
@@ -964,6 +1136,9 @@ pub struct Changed<T: Component>(std::marker::PhantomData<T>);
 #[derive(Clone, Copy)]
 pub struct ChangedState {
     ticks: *const Tick,
+    /// Block bounds of the column and how many of them are exact (as of the fetch).
+    blocks: *const crate::archetype::TickAggregate,
+    exact_blocks: usize,
     last_run: Tick,
 }
 
@@ -1021,8 +1196,24 @@ unsafe impl<T: Component> WorldQuery for Changed<T> {
         let col = &arch.columns[col_idx];
         ChangedState {
             ticks: col.ticks_ptr(),
+            blocks: col.blocks_ptr(),
+            exact_blocks: col.exact_block_count(),
             last_run,
         }
+    }
+
+    /// The column's block bounds fold in the rows appended or moved since the last reader.
+    #[inline]
+    fn prepare_block_bounds(arch: &Archetype, ids: &[ComponentId]) {
+        if let Some(col_idx) = ids.first().and_then(|&id| arch.column_index(id)) {
+            arch.columns[col_idx].catch_up_blocks();
+        }
+    }
+
+    /// A block bound not newer than `last_run` proves no row of the block changed since.
+    #[inline(always)]
+    unsafe fn block_may_pass(state: &Self::State, block: usize) -> bool {
+        block >= state.exact_blocks || (*state.blocks.add(block)).get().is_newer_than(state.last_run)
     }
 
     #[inline(always)]
@@ -1251,6 +1442,33 @@ macro_rules! impl_or_query {
                 $( if let Some(s) = state.$idx.as_mut() { $F::flush_scoped(s); } )+
             }
 
+            fn prepare_block_bounds(arch: &Archetype, ids: &[ComponentId]) {
+                let mut offset = 0;
+                $(
+                    let n = $F::component_count();
+                    let slice = if offset + n <= ids.len() { &ids[offset..offset + n] } else { &[] };
+                    if $F::matches_archetype(arch, slice) { $F::prepare_block_bounds(arch, slice); }
+                    #[allow(unused_assignments)] { offset += n; }
+                )+
+            }
+
+            /// A row passes `Or` via any matching branch, so a block may be skipped only when
+            /// every matching branch rules it out; a dead branch rules out everything.
+            #[inline(always)]
+            unsafe fn block_may_pass(state: &Self::State, block: usize) -> bool {
+                $(
+                    if let Some(s) = state.$idx.as_ref() {
+                        if $F::block_may_pass(s, block) { return true; }
+                    }
+                )+
+                false
+            }
+
+            #[inline(always)]
+            fn set_scope(state: &mut Self::State, lo: usize, hi: usize) {
+                $( if let Some(s) = state.$idx.as_mut() { $F::set_scope(s, lo, hi); } )+
+            }
+
             #[inline(always)]
             unsafe fn fetch_item<'w, const SCOPED: bool>(state: &mut Self::State, row: usize) -> Option<Self::Item<'w>> {
                 $(
@@ -1376,6 +1594,27 @@ macro_rules! impl_world_query_tuple {
             #[inline(always)]
             fn flush_scoped(state: &mut Self::State) {
                 $( $Q::flush_scoped(&mut state.$idx); )+
+            }
+
+            fn prepare_block_bounds(arch: &Archetype, ids: &[ComponentId]) {
+                let mut offset = 0;
+                $(
+                    let n = $Q::component_count();
+                    let slice = if offset + n <= ids.len() { &ids[offset..offset + n] } else { &[] };
+                    $Q::prepare_block_bounds(arch, slice);
+                    #[allow(unused_assignments)] { offset += n; }
+                )+
+            }
+
+            /// Elements are conjunctive: a block passes only where every element may pass.
+            #[inline(always)]
+            unsafe fn block_may_pass(state: &Self::State, block: usize) -> bool {
+                true $( && $Q::block_may_pass(&state.$idx, block) )+
+            }
+
+            #[inline(always)]
+            fn set_scope(state: &mut Self::State, lo: usize, hi: usize) {
+                $( $Q::set_scope(&mut state.$idx, lo, hi); )+
             }
 
             #[inline(always)]
@@ -1994,6 +2233,9 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             if <(D, F)>::has_row_filter() && <(D, F)>::skip_archetype(arch, ids, self.last_run) {
                 continue;
             }
+            if <(D, F)>::has_row_filter() {
+                <(D, F)>::prepare_block_bounds(arch, ids);
+            }
             // SCOPED: the closure takes `D::Item<'_>` (late-bound), so no item
             // outlives its call — the PE-C2 aggregate is raised once, by the
             // guard's destructor, instead of on every row.
@@ -2003,19 +2245,21 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
             let state = &mut guard.state;
             let (row_start, row_end) = self.row_range(arch_idx);
             let end = row_end.min(arch.len());
+            // The guard settles only the rows this driver hands out (none, if the range is empty).
+            <(D, F)>::set_scope(state, row_start, end.max(row_start));
             let len = end.saturating_sub(row_start);
             if len == 0 {
                 continue;
             }
             let entities = &arch.entities[row_start..end];
             if <(D, F)>::has_row_filter() {
-                // Row-level filter: load the entity LAZILY — only for passing rows.
-                for offset in 0..len {
-                    let row = row_start + offset;
-                    if let Some((item, _)) = unsafe { <(D, F)>::fetch_item::<true>(state, row) } {
-                        f(entities[offset], item);
-                    }
-                }
+                // Row-level filter: load the entity LAZILY — only for passing rows — and skip
+                // the blocks whose tick bounds rule every row out.
+                unsafe {
+                    for_each_passing_row::<(D, F)>(state, row_start, end, |row, (item, _)| {
+                        f(entities[row - row_start], item)
+                    })
+                };
             } else {
                 // Archetype-level shape: dense loop without the Option branch (§3.1A).
                 for offset in 0..len {
@@ -2077,6 +2321,13 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
                 !<(D, F)>::has_row_filter()
                     || !<(D, F)>::skip_archetype(&world.archetypes[a], &ids, last_run)
             })
+            // The block bounds are caught up HERE, on this thread, before the split: a leaf that
+            // did it would read row ticks a neighbouring leaf of a write shape is writing.
+            .inspect(|&a| {
+                if <(D, F)>::has_row_filter() {
+                    <(D, F)>::prepare_block_bounds(&world.archetypes[a], &ids);
+                }
+            })
             .filter_map(|a| {
                 let (s, e) = rr(a);
                 let start = s;
@@ -2101,15 +2352,16 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
                 ScopedState::<(D, F)>::new(<(D, F)>::fetch_state(arch, &ids, last_run, this_run))
             };
             let state = &mut guard.state;
+            // The guard settles this leaf's rows only: a settle over the whole column would read
+            // the row ticks the neighbouring leaves are writing.
+            <(D, F)>::set_scope(state, start, end);
             let entities = &arch.entities[start..end];
             if <(D, F)>::has_row_filter() {
-                for (offset, &entity) in entities.iter().enumerate() {
-                    if let Some((item, _)) =
-                        unsafe { <(D, F)>::fetch_item::<true>(state, start + offset) }
-                    {
-                        f(entity, item);
-                    }
-                }
+                unsafe {
+                    for_each_passing_row::<(D, F)>(state, start, end, |row, (item, _)| {
+                        f(entities[row - start], item)
+                    })
+                };
             } else {
                 for (offset, &entity) in entities.iter().enumerate() {
                     let (item, _) =
@@ -5368,5 +5620,281 @@ mod dyn_query_tests {
         let mut via_for_each = 0u32;
         Query::<&Hp>::new(&world).for_each(|_, hp| via_for_each += hp.0);
         assert_eq!(via_for_each, sum);
+    }
+}
+
+/// Per-block change-tick bounds: a `Changed<T>` scan skips 256-row blocks whose bound proves no
+/// row changed. The bounds may only ever err on the high side, so the test of the whole mechanism
+/// is that the scan answers EXACTLY what a row-by-row reading of the ticks answers, under every
+/// road that writes a row tick or moves a row.
+#[cfg(test)]
+mod block_ticks {
+    use super::*;
+    use crate::component::Component;
+    use crate::world::{ChunkConfig, World};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Val(u32);
+    impl Component for Val {}
+
+    /// Zero-sized: inserting and removing it moves rows between archetypes.
+    #[derive(Clone, Copy, Debug)]
+    struct Mark;
+    impl Component for Mark {}
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        fn one_in(&mut self, n: u64) -> bool {
+            self.next().is_multiple_of(n)
+        }
+    }
+
+    /// The reference: the entities whose `Val` tick is newer than `last_run`, read row by row.
+    fn changed_by_rows(world: &World, last_run: Tick) -> Vec<Entity> {
+        let id = world.component_id::<Val>().unwrap();
+        let mut out = Vec::new();
+        for arch in &world.archetypes {
+            let Some(c) = arch.column_index(id) else { continue };
+            let col = &arch.columns[c];
+            for (row, &entity) in arch.entities.iter().enumerate() {
+                if col.get_tick(row).is_newer_than(last_run) {
+                    out.push(entity);
+                }
+            }
+        }
+        out.sort_by_key(|e| (e.index, e.generation));
+        out
+    }
+
+    fn changed_by_query(world: &World, last_run: Tick) -> Vec<Entity> {
+        let mut out = Vec::new();
+        Query::<Entity, Changed<Val>>::new_with_tick(world, last_run).for_each(|e, _| out.push(e));
+        out.sort_by_key(|e| (e.index, e.generation));
+        out
+    }
+
+    fn changed_by_par_query(world: &World, last_run: Tick) -> Vec<Entity> {
+        let out = Mutex::new(Vec::new());
+        Query::<Entity, Changed<Val>>::new_with_tick(world, last_run)
+            .par_for_each(|e, _| out.lock().unwrap().push(e));
+        let mut out = out.into_inner().unwrap();
+        out.sort_by_key(|e| (e.index, e.generation));
+        out
+    }
+
+    fn assert_every_bound(world: &World) {
+        let id = world.component_id::<Val>().unwrap();
+        for arch in &world.archetypes {
+            if let Some(c) = arch.column_index(id) {
+                arch.columns[c].assert_block_bounds();
+            }
+        }
+    }
+
+    /// Parallel leaves of 37..100 rows: they straddle block boundaries, so two leaves settle one
+    /// block, and every leaf is smaller than a block.
+    fn small_leaves(world: &mut World) {
+        world.set_chunk_config(ChunkConfig {
+            min_entities_per_thread: 1,
+            dynamic_min_chunk: 37,
+            max_chunk_size: 100,
+            auto_serial_fallback: false,
+            ..ChunkConfig::default()
+        });
+    }
+
+    #[test]
+    fn a_changed_scan_answers_what_the_row_ticks_answer_under_every_write_road() {
+        let mut world = World::new();
+        small_leaves(&mut world);
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut alive: Vec<Entity> = (0..3000).map(|i| world.spawn((Val(i),))).collect();
+        let mut history: Vec<Tick> = Vec::new();
+
+        for round in 0..80 {
+            history.push(world.current_tick());
+            world.tick();
+            // A handful of the roads below per round, each with its own odds, so rounds differ
+            // in which rows moved and which were written.
+            if rng.one_in(3) {
+                for _ in 0..rng.below(40) {
+                    let i = rng.below(alive.len());
+                    world.despawn(alive.swap_remove(i));
+                }
+            }
+            if rng.one_in(3) {
+                for _ in 0..rng.below(300) {
+                    alive.push(world.spawn((Val(7),)));
+                }
+            }
+            if rng.one_in(3) {
+                for _ in 0..rng.below(60) {
+                    let e = alive[rng.below(alive.len())];
+                    if rng.one_in(2) {
+                        world.insert(e, Mark);
+                    } else {
+                        world.remove::<Mark>(e);
+                    }
+                }
+            }
+            if rng.one_in(2) {
+                for _ in 0..rng.below(20) {
+                    let e = alive[rng.below(alive.len())];
+                    world.get_mut::<Val>(e).unwrap().0 += 1;
+                }
+            }
+            // Sequential scoped writes, sparse: most blocks stay untouched.
+            if rng.one_in(2) {
+                let stride = 50 + rng.below(700);
+                Query::<(Entity, &mut Val)>::new_mut(&mut world).for_each_mut(|e, (_, mut v)| {
+                    if (e.index as usize).is_multiple_of(stride) {
+                        v.0 += 1;
+                    }
+                });
+            }
+            // Parallel scoped writes, sparse, in leaves that straddle blocks.
+            if rng.one_in(2) {
+                let stride = 50 + rng.below(700);
+                Query::<(Entity, &mut Val)>::new_mut(&mut world).par_for_each_mut(|e, (_, mut v)| {
+                    if (e.index as usize) % stride == 1 {
+                        v.0 += 1;
+                    }
+                });
+            }
+            // The form the parallel catch-up exists for: a write shape filtered by `Changed` of
+            // the very column it writes, in parallel leaves.
+            if rng.one_in(2) && history.len() > 2 {
+                let since = history[history.len() - 2];
+                Query::<&mut Val, Changed<Val>>::new_mut_with_tick(&mut world, since)
+                    .par_for_each_mut(|_, mut v| v.0 = v.0.wrapping_add(1));
+            }
+            // Unscoped writes: items that outlive their state raise their block on the stamp.
+            if rng.one_in(3) {
+                let skip = rng.below(500);
+                for mut v in Query::<&mut Val>::new_mut(&mut world).iter_mut().skip(skip).step_by(997) {
+                    v.0 += 1;
+                }
+            }
+            // A re-insert over a live component replaces it in place (`Column::write_at`).
+            if rng.one_in(3) {
+                for _ in 0..rng.below(20) {
+                    let e = alive[rng.below(alive.len())];
+                    world.insert(e, Val(99));
+                }
+            }
+            // Dynamic writes stamp through `Column::set_change_tick` (scripting, the editor).
+            if rng.one_in(3) {
+                let id = world.component_id::<Val>().unwrap();
+                let stride = 200 + rng.below(900);
+                let mut q = world.query_builder_mut().write::<Val>().build().unwrap();
+                q.for_each_mut(|mut item| {
+                    if item.entity().index as usize % stride == 2 {
+                        item.get_mut::<Val>(id).unwrap().0 += 1;
+                    }
+                });
+            }
+            // Dense write slices stamp the whole handed-out range (`Column::stamp_range`).
+            if rng.one_in(8) {
+                Query::<&mut Val>::new_mut(&mut world).for_each_chunk_mut(|_, vals| {
+                    if let Some(v) = vals.first_mut() {
+                        v.0 += 1;
+                    }
+                });
+            }
+            if rng.one_in(10) {
+                world.check_change_ticks();
+            }
+
+            assert_every_bound(&world);
+            for &since in history.iter().rev().take(4) {
+                let expected = changed_by_rows(&world, since);
+                assert_eq!(
+                    changed_by_query(&world, since),
+                    expected,
+                    "round {round}: for_each since {since:?}"
+                );
+                assert_eq!(
+                    changed_by_par_query(&world, since),
+                    expected,
+                    "round {round}: par_for_each since {since:?}"
+                );
+                assert_every_bound(&world);
+            }
+        }
+    }
+
+    #[test]
+    fn an_iteration_that_writes_nothing_leaves_every_block_skippable() {
+        let mut world = World::new();
+        small_leaves(&mut world);
+        for i in 0..2000 {
+            world.spawn((Val(i),));
+        }
+        world.tick();
+        let before = world.current_tick();
+        world.tick();
+        Query::<&mut Val>::new_mut(&mut world).for_each_mut(|_, v| {
+            let _ = v.0;
+        });
+        Query::<&mut Val>::new_mut(&mut world).par_for_each_mut(|_, v| {
+            let _ = v.0;
+        });
+        assert!(changed_by_query(&world, before).is_empty());
+
+        let id = world.component_id::<Val>().unwrap();
+        let arch = world
+            .archetypes
+            .iter()
+            .find(|a| a.column_index(id).is_some() && !a.is_empty())
+            .unwrap();
+        let col = &arch.columns[arch.column_index(id).unwrap()];
+        // The column aggregate already rules the archetype out (the scan above never reached
+        // the blocks); the blocks must say the same once they are caught up.
+        assert!(!col.max_change_tick().is_newer_than(before), "the aggregate was raised by a read");
+        col.catch_up_blocks();
+        assert_eq!(col.exact_block_count(), crate::archetype::blocks_for(col.len));
+        for block in 0..col.exact_block_count() {
+            assert!(!col.block_may_pass(block, before), "block {block} was raised by a read");
+        }
+    }
+
+    #[test]
+    fn a_write_raises_only_the_block_of_its_row() {
+        let mut world = World::new();
+        small_leaves(&mut world);
+        let all: Vec<Entity> = (0..2000).map(|i| world.spawn((Val(i),))).collect();
+        world.tick();
+        let before = world.current_tick();
+        world.tick();
+        let target = all[1300];
+        Query::<(Entity, &mut Val)>::new_mut(&mut world).par_for_each_mut(|e, (_, mut v)| {
+            if e == target {
+                v.0 += 1;
+            }
+        });
+        assert_eq!(changed_by_query(&world, before), vec![target]);
+
+        let id = world.component_id::<Val>().unwrap();
+        let loc = world.entities.get_location(target).unwrap();
+        let arch = &world.archetypes[loc.archetype_id.0 as usize];
+        let col = &arch.columns[arch.column_index(id).unwrap()];
+        let target_block = loc.row as usize >> crate::archetype::TICK_BLOCK_SHIFT;
+        for block in 0..col.exact_block_count() {
+            assert_eq!(
+                col.block_may_pass(block, before),
+                block == target_block,
+                "block {block} (the write is in block {target_block})"
+            );
+        }
     }
 }

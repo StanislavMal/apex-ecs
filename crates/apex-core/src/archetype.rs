@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::alloc::{alloc, dealloc, realloc, Layout};
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::{
     component::{ComponentId, ComponentInfo, Tick},
@@ -81,6 +81,18 @@ impl TickCell {
 #[repr(transparent)]
 pub(crate) struct TickAggregate(AtomicU32);
 
+/// Rows per change-tick block, as a shift: `Column::block_change_ticks[row >> TICK_BLOCK_SHIFT]`
+/// bounds the change ticks of the 256 rows it covers, so a `Changed<T>` scan may skip a whole
+/// stretch of a column that only partly changed (the column aggregate skips only a column where
+/// nothing changed at all).
+pub(crate) const TICK_BLOCK_SHIFT: usize = 8;
+
+/// Number of blocks that cover `rows` rows.
+#[inline]
+pub(crate) const fn blocks_for(rows: usize) -> usize {
+    (rows + (1 << TICK_BLOCK_SHIFT) - 1) >> TICK_BLOCK_SHIFT
+}
+
 impl TickAggregate {
     #[inline]
     pub(crate) fn new(tick: Tick) -> Self {
@@ -102,6 +114,13 @@ impl TickAggregate {
         if tick.is_newer_than(self.get()) {
             self.0.store(tick.0, Ordering::Relaxed);
         }
+    }
+
+    /// Overwrite the bound — only for a block bound being rebuilt from all of its rows
+    /// ([`Column::catch_up_blocks`]), where the old value bounds nothing that still exists.
+    #[inline]
+    pub(crate) fn set(&self, tick: Tick) {
+        self.0.store(tick.0, Ordering::Relaxed);
     }
 
     /// Clamp into the `MAX_CHANGE_AGE` window (the same W2-3 pass as row ticks).
@@ -141,6 +160,23 @@ pub struct Column {
     /// `TickCell` so the change-detection hot path may write through a shared
     /// `&Column` soundly (A2).
     pub(crate) change_ticks: Vec<TickCell>,
+    /// Per-block upper bound of `change_ticks`, one entry per 256 rows of CAPACITY (sized where
+    /// the capacity grows, so an appended row always has its block and a `Mut` may hold a raw
+    /// pointer to it).
+    ///
+    /// Invariant: for every row `r < blocks_exact`, `block_change_ticks[r >> TICK_BLOCK_SHIFT]`
+    /// is not older than `change_ticks[r]`. A too-new bound costs a scan of its block; a too-old
+    /// one would hide a change, so every write of a row tick below the watermark raises its block
+    /// (`set_change_tick`, `stamp_range`, `write_at`, a non-deferred `Mut`, the scoped settle).
+    pub(crate) block_change_ticks: Vec<TickAggregate>,
+    /// Watermark: the block bounds are exact for rows `[0, blocks_exact)`. Structural changes
+    /// never pay for the bounds - an append lands above the mark, a removal lowers the mark to
+    /// its hole - and the rows above the mark are folded in by
+    /// [`catch_up_blocks`](Self::catch_up_blocks), which a `Changed<T>` driver runs before it
+    /// reads the bounds. Maintenance is O(rows appended or moved), not a cost per structural op.
+    /// Atomic because the catch-up runs through `&Column` (readers of one column may run it
+    /// concurrently; writers of the column never run beside a reader - access sets).
+    blocks_exact: AtomicUsize,
     /// Per-row tick of the component's ADDITION to the entity (W3-1, `Added<T>`
     /// filter).
     ///
@@ -190,6 +226,8 @@ impl Column {
             len: 0,
             capacity: 0,
             change_ticks: Vec::new(),
+            block_change_ticks: Vec::new(),
+            blocks_exact: AtomicUsize::new(0),
             added_ticks: Vec::new(),
             max_change_tick: TickAggregate::new(Tick::ZERO),
             max_added_tick: TickAggregate::new(Tick::ZERO),
@@ -216,6 +254,142 @@ impl Column {
         self.component_id
     }
 
+    /// Size the block bounds to cover the column's CAPACITY. Called where the capacity grows
+    /// (`grow`, `reserve`), so appending a row never touches the bounds and every row below `len`
+    /// has a block. New blocks start at `ZERO`: they lie above the watermark, where nothing reads
+    /// them before the catch-up rebuilds them.
+    fn size_blocks(&mut self) {
+        let need = blocks_for(self.capacity);
+        let have = self.block_change_ticks.len();
+        if have < need {
+            self.block_change_ticks.reserve_exact(need - have);
+            self.block_change_ticks
+                .resize_with(need, || TickAggregate::new(Tick::ZERO));
+        }
+    }
+
+    /// Raise the bound of the block holding `row` (an older tick leaves it as it is).
+    #[inline]
+    pub(crate) fn raise_block(&self, row: usize, tick: Tick) {
+        if let Some(block) = self.block_change_ticks.get(row >> TICK_BLOCK_SHIFT) {
+            block.raise(tick);
+        }
+    }
+
+    /// Base of the block bounds, for iteration states and one-shot `Mut`s.
+    #[inline]
+    pub(crate) fn blocks_ptr(&self) -> *const TickAggregate {
+        self.block_change_ticks.as_ptr()
+    }
+
+    /// Pointer to the bound of the block holding `row`, for a `Mut` that raises it on its stamp.
+    ///
+    /// A real check, not a debug one: the pointer is written through, and the capacity rule that
+    /// keeps it in bounds (`size_blocks`) lives far from here. One compare per handed-out state.
+    #[inline]
+    pub(crate) fn block_ptr_for_row(&self, row: usize) -> *const TickAggregate {
+        assert!(
+            row >> TICK_BLOCK_SHIFT < self.block_change_ticks.len(),
+            "row {row} of a column of {} rows has no tick block ({} blocks)",
+            self.len,
+            self.block_change_ticks.len()
+        );
+        // SAFETY: in bounds by the assert above.
+        unsafe { self.blocks_ptr().add(row >> TICK_BLOCK_SHIFT) }
+    }
+
+    /// `true` when every row below `len` has a block - the precondition of handing out block
+    /// pointers for any row of the column.
+    #[inline]
+    pub(crate) fn blocks_cover_len(&self) -> bool {
+        blocks_for(self.len) <= self.block_change_ticks.len()
+    }
+
+    /// Fold the rows above the watermark into their block bounds, then move the mark to `len`.
+    ///
+    /// A block lying wholly above the mark holds no row whose bound is known, so it is rebuilt
+    /// from its rows; the block the mark falls inside keeps its old bound (still exact for its
+    /// rows below the mark) and is raised. Cost O(rows above the mark), i.e. of the rows appended
+    /// or moved since the last catch-up.
+    ///
+    /// Through `&self`: it reads row ticks and stores to atomics. Readers of one column may run
+    /// it at the same time - they compute the same bounds from the same ticks - and no writer of
+    /// the column runs beside a reader (a `Changed<T>` filter declares read access to `T`). A
+    /// parallel driver runs it ONCE before splitting, never in its leaves, whose writes would
+    /// race with the tick reads here.
+    pub(crate) fn catch_up_blocks(&self) {
+        let len = self.len;
+        let mark = self.blocks_exact.load(Ordering::Relaxed);
+        if mark >= len {
+            return;
+        }
+        let mut row = mark;
+        while row < len {
+            let b = row >> TICK_BLOCK_SHIFT;
+            let end = ((b + 1) << TICK_BLOCK_SHIFT).min(len);
+            let mut newest = self.change_ticks[row].get();
+            for cell in &self.change_ticks[row + 1..end] {
+                let t = cell.get();
+                if t.is_newer_than(newest) {
+                    newest = t;
+                }
+            }
+            if let Some(block) = self.block_change_ticks.get(b) {
+                if b << TICK_BLOCK_SHIFT >= mark {
+                    block.set(newest);
+                } else {
+                    block.raise(newest);
+                }
+            }
+            row = end;
+        }
+        self.blocks_exact.store(len, Ordering::Relaxed);
+    }
+
+    /// Number of leading blocks whose bounds are exact for every row they hold.
+    #[inline]
+    pub(crate) fn exact_block_count(&self) -> usize {
+        let mark = self.blocks_exact.load(Ordering::Relaxed);
+        let exact = if mark >= self.len {
+            blocks_for(self.len)
+        } else {
+            mark >> TICK_BLOCK_SHIFT
+        };
+        exact.min(self.block_change_ticks.len())
+    }
+
+    /// `false` proves no row of `block` changed after `last_run`. A block past the exact ones
+    /// answers `true`, so without a catch-up this is merely slower, never wrong.
+    #[inline]
+    pub(crate) fn block_may_pass(&self, block: usize, last_run: Tick) -> bool {
+        block >= self.exact_block_count()
+            || self.block_change_ticks[block].get().is_newer_than(last_run)
+    }
+
+    /// A removal moved another row into `row` (or shrank the column past it): the rows from
+    /// `row` up are no longer folded into their bounds.
+    #[inline]
+    fn lower_block_watermark(&mut self, row: usize) {
+        let mark = self.blocks_exact.get_mut();
+        if row < *mark {
+            *mark = row;
+        }
+    }
+
+    /// Test oracle: every row below the watermark is bounded by its block.
+    #[cfg(test)]
+    pub(crate) fn assert_block_bounds(&self) {
+        let mark = self.blocks_exact.load(Ordering::Relaxed).min(self.len);
+        for row in 0..mark {
+            let tick = self.change_ticks[row].get();
+            let bound = self.block_change_ticks[row >> TICK_BLOCK_SHIFT].get();
+            assert!(
+                !tick.is_newer_than(bound),
+                "row {row}: tick {tick:?} is newer than its block bound {bound:?}"
+            );
+        }
+    }
+
     fn layout_for(&self, capacity: usize) -> Layout {
         if self.item_size == 0 {
             Layout::from_size_align(0, 1).unwrap()
@@ -239,6 +413,7 @@ impl Column {
         let ptr = self.change_ticks.as_ptr() as *mut Tick;
         *ptr.add(row) = tick;
         self.max_change_tick.raise(tick);
+        self.raise_block(row, tick);
     }
 
     /// Stamp the change-tick over a RANGE of rows `[start, end)` (W2-0.5).
@@ -260,6 +435,11 @@ impl Column {
         }
         if start < end {
             self.max_change_tick.raise(tick);
+            for block in (start >> TICK_BLOCK_SHIFT)..=((end - 1) >> TICK_BLOCK_SHIFT) {
+                if let Some(bound) = self.block_change_ticks.get(block) {
+                    bound.raise(tick);
+                }
+            }
         }
     }
 
@@ -381,6 +561,7 @@ impl Column {
         if row < self.change_ticks.len() {
             self.change_ticks[row] = TickCell::new(tick);
             self.max_change_tick.raise(tick);
+            self.raise_block(row, tick);
         }
     }
 
@@ -409,6 +590,11 @@ impl Column {
         }
         self.max_change_tick.check_against(current);
         self.max_added_tick.check_against(current);
+        // The same clamp keeps a block bound not older than its rows: a row old enough to be
+        // clamped is clamped to the same floor its (newer or equal) bound is.
+        for bound in &mut self.block_change_ticks {
+            bound.check_against(current);
+        }
     }
 
     /// # Safety
@@ -431,6 +617,7 @@ impl Column {
         self.added_ticks.swap(row, last);
         self.change_ticks.pop();
         self.added_ticks.pop();
+        self.lower_block_watermark(row);
         self.len -= 1;
         // `last == old len - 1 == new len`, i.e. outside the live range now.
         (self.drop_fn)(self.get_ptr(last));
@@ -452,10 +639,16 @@ impl Column {
         }
         self.change_ticks.pop();
         self.added_ticks.pop();
+        self.lower_block_watermark(row);
         self.len -= 1;
     }
 
     pub(crate) fn grow(&mut self) {
+        self.grow_storage();
+        self.size_blocks();
+    }
+
+    fn grow_storage(&mut self) {
         let new_cap = if self.capacity == 0 {
             // Target size of the first allocation: ~256 bytes minimum, but no more
             // than 64 elements. For large components (Mat4=64B, Transform=~48B) — 4
@@ -500,6 +693,11 @@ impl Column {
     /// Pre-allocate memory for `additional` elements.
     /// Avoids multiple grow() calls during bulk spawns.
     pub(crate) fn reserve(&mut self, additional: usize) {
+        self.reserve_storage(additional);
+        self.size_blocks();
+    }
+
+    fn reserve_storage(&mut self, additional: usize) {
         let needed = self.len + additional;
         if needed <= self.capacity {
             self.change_ticks.reserve(additional);
@@ -585,7 +783,9 @@ impl Column {
         } else {
             self.capacity * self.item_size
         };
-        let ticks = (self.change_ticks.capacity() + self.added_ticks.capacity())
+        let ticks = (self.change_ticks.capacity()
+            + self.added_ticks.capacity()
+            + self.block_change_ticks.capacity())
             * std::mem::size_of::<Tick>();
         (data, ticks)
     }

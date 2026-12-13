@@ -238,11 +238,13 @@ pub(crate) type RequiredDefaultFn = unsafe fn(&mut crate::archetype::Column, usi
 /// The [`RequiredDefaultFn`] of `R`.
 unsafe fn write_required_default<R: Component + Default>(column: &mut crate::archetype::Column, row: usize) {
     debug_assert_eq!(column.item_size, std::mem::size_of::<R>());
-    if std::mem::size_of::<R>() == 0 {
-        return;
-    }
+    // Grown for a zero-sized type too: its capacity holds no bytes, but it sizes the tick blocks
+    // every row needs (`Column::size_blocks`).
     while row >= column.capacity {
         column.grow();
+    }
+    if std::mem::size_of::<R>() == 0 {
+        return;
     }
     let value = std::mem::ManuallyDrop::new(R::default());
     // SAFETY: the caller's contract - `column` stores `R`, `row` is within capacity (grown above); the value's
