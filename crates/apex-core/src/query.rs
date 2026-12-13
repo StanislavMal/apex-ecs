@@ -2370,14 +2370,15 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
                 }
             }
         };
+        let policy = crate::par_utils::leaf_policy();
         // `APEX_IDLE_PROBE=1`: each leaf's span, folded into how long workers stood idle.
         match crate::idle_probe::IdleProbe::start(|| "par_for_each".to_string()) {
             Some(probe) => {
                 let probed = |a: usize, s: usize, e: usize| probe.task(|| process(a, s, e));
-                crate::par_utils::par_split_run_ranges(&items, threshold, &probed);
+                crate::par_utils::run_leaves(&items, threshold, num_threads, policy, &probed);
                 probe.finish();
             }
-            None => crate::par_utils::par_split_run_ranges(&items, threshold, &process),
+            None => crate::par_utils::run_leaves(&items, threshold, num_threads, policy, &process),
         }
     }
 
@@ -5904,5 +5905,60 @@ mod block_ticks {
                 "block {block} (the write is in block {target_block})"
             );
         }
+    }
+}
+
+/// `par_for_each` cuts its rows by a policy (guided self-scheduling on three workers or more, the
+/// halving split on two or under `APEX_PAR_LEAVES=split`): on every pool and every policy each row
+/// of a write shape is reached exactly once, and a `Changed` reader after it sees every row.
+#[cfg(test)]
+mod par_leaves {
+    use super::*;
+    use crate::component::Component;
+    use crate::par_utils::{set_leaf_policy, LeafPolicy};
+    use crate::world::World;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Hits(u32);
+    impl Component for Hits {}
+    #[derive(Clone, Copy, Debug)]
+    struct A;
+    impl Component for A {}
+    #[derive(Clone, Copy, Debug)]
+    struct B;
+    impl Component for B {}
+
+    #[test]
+    fn every_row_is_reached_once_on_every_pool_and_policy() {
+        let mut world = World::new();
+        world.spawn_many(5, |_| (Hits(0),));
+        world.spawn_many(3001, |_| (Hits(0), A));
+        world.spawn_many(700, |_| (Hits(0), B));
+        world.spawn_many(1, |_| (Hits(0), A, B));
+        let rows = 5 + 3001 + 700 + 1;
+        let mut rounds = 0u32;
+        for policy in [LeafPolicy::Split, LeafPolicy::Guided] {
+            for threads in [2, 3, 5, 12] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                set_leaf_policy(policy);
+                world.tick();
+                let before = world.current_tick();
+                pool.install(|| {
+                    world.query_mut::<(&mut Hits,)>().par_for_each_mut(|_, (mut h,)| h.0 += 1);
+                });
+                rounds += 1;
+                let mut seen = 0usize;
+                world.query::<(&Hits,)>().for_each(|_, (h,)| {
+                    assert_eq!(h.0, rounds, "{policy:?} x{threads}: a row was missed or run twice");
+                    seen += 1;
+                });
+                assert_eq!(seen, rows);
+                let mut changed = 0usize;
+                Query::<Entity, Changed<Hits>>::new_with_tick(&world, Tick(before.0 - 1))
+                    .for_each(|_, _| changed += 1);
+                assert_eq!(changed, rows, "{policy:?} x{threads}: a written row is not Changed");
+            }
+        }
+        set_leaf_policy(LeafPolicy::Guided);
     }
 }
