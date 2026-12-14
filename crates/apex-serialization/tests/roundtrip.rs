@@ -500,8 +500,10 @@ fn snapshot_entities_matches_the_filter_path_over_the_same_set() {
     let outsider = world.spawn((Name("outsider".into()), Position { x: 9.0, y: 9.0 }));
     let out_child = world.spawn((Name("out_child".into()),));
     world.add_relation(out_child, ChildOf, outsider);
-    // An edge CROSSING the boundary is dropped by both paths (it cannot restore).
+    // Edges CROSSING the boundary, one each way, are dropped by both paths (they cannot
+    // restore) and reported by both.
     world.add_relation(out_child, Follows, a);
+    world.add_relation(root, Follows, outsider);
 
     let subtree = [root, a, b];
     let set: HashSet<Entity> = subtree.iter().copied().collect();
@@ -542,6 +544,17 @@ fn snapshot_entities_matches_the_filter_path_over_the_same_set() {
         3,
         "exactly the subtree's edges (two ChildOf + one Follows), nothing from outside"
     );
+
+    // The crossing edges are named, the same by both roads; the edge with neither end in the
+    // set (out_child ChildOf outsider) never belonged to the capture and is not.
+    let follows = std::any::type_name::<Follows>().to_string();
+    let mut crossing = vec![
+        apex_serialization::DroppedRelation { subject: out_child, target: a, kind_name: follows.clone() },
+        apex_serialization::DroppedRelation { subject: root, target: outsider, kind_name: follows },
+    ];
+    crossing.sort_by_key(|d| (d.target.index(), d.subject.index()));
+    assert_eq!(filtered.dropped_relations, crossing, "the filter road names what it left out");
+    assert_eq!(scoped.dropped_relations, crossing, "the scoped road names the same");
 
     // And the scoped snapshot restores into an equivalent subtree.
     let mut restored = World::new();

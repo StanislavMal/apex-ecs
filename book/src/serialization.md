@@ -118,6 +118,21 @@ Entities are written in key order and numbered 0, 1, 2 in that order, and so are
 that `MapEntities` rewrites and the ends of relations. Use it to compare a world before a save with
 the world after the load, to hash a game state, or to diff two saves.
 
+## Saving part of a world {#saving-part-of-a-world}
+
+`snapshot_with_filter` saves only the entities a closure keeps: a scene without the editor's
+camera, a level without what is rebuilt on load. A relation with one end kept and the other left
+out cannot be saved, and the end that was kept will load unattached. The snapshot lists such
+relations in `dropped_relations`, so you learn it before the save, not after the next load:
+
+```rust
+{{#include ../code/tests/serialization.rs:filter}}
+```
+
+A relation with neither end kept is not listed: it never belonged to the part you saved.
+`snapshot_entities` takes a list of entities instead of a closure, reads only them, and reports
+the same way. The list is not part of the document: a snapshot read from bytes has none.
+
 ## Numbers JSON cannot write {#numbers-json-cannot-write}
 
 JSON has no infinity and no NaN. A snapshot refuses to write them rather than produce a document
@@ -143,7 +158,9 @@ save, or to see what a step of a simulation touched:
 {{#include ../code/tests/serialization.rs:diff}}
 ```
 
-A diff also lists added and removed entities, components, relations and resources.
+A diff also lists added and removed entities, components, relations and resources. The order of
+children goes through it too: when children were swapped or one was inserted before the others,
+the diff carries that parent's children whole, in their new order.
 
 ## Prefabs {#prefabs}
 
@@ -169,9 +186,11 @@ a component of the prefab's root replaces that component's value:
 ```
 
 Parameters set the root's components only; the children keep their own. A parameter adjusts the
-prefab and never extends it: one that names a component the root does not have is skipped, with a
-warning in the log. Where a parameter and a per-copy value name the same component, the per-copy
-value wins. A prefab registered as a template takes the same parameters through
+prefab and never extends it: one that names a component the root does not have is skipped and
+reported through the world's error mode. A parameter whose value does not serialize to JSON
+cannot be applied, and `instantiate` returns an error rather than spawn the prefab as though the
+parameter were not set. Where a parameter and a per-copy value name the same component, the
+per-copy value wins. A prefab registered as a template takes the same parameters through
 `spawn_template_with`; such a template has no loader, so its children must be written inline.
 
 A prefab can also be taken from a world - an entity with its whole `ChildOf` tree, children

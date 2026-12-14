@@ -2549,12 +2549,7 @@ impl World {
     ) -> Result<Option<serde_json::Value>, String> {
         let info = self.registry.find_by_name(name)?;
         let component_id = info.id;
-        let serde_fns = info.serde.as_ref().ok_or_else(|| {
-            format!(
-                "component '{}' has no serde registration — register_component_serde_json it",
-                info.name
-            )
-        })?;
+        let serde_fns = json_fns(info)?;
         let Some(location) = self.entities.get_location(entity) else {
             return Ok(None);
         };
@@ -2569,13 +2564,8 @@ impl World {
             (serde_fns.serialize_fn)(ptr, ctx)
         }
         .map_err(|e| format!("serialize of '{}' failed: {e:?}", info.name))?;
-        let value = serde_json::from_slice(&bytes).map_err(|e| {
-            format!(
-                "component '{}' is registered with the '{}' serde format, not JSON \
-                 (register_component_serde_json for dynamic access): {e}",
-                info.name, serde_fns.format
-            )
-        })?;
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("the JSON fns of '{}' wrote what is not JSON: {e}", info.name))?;
         Ok(Some(value))
     }
 
@@ -2608,12 +2598,7 @@ impl World {
     ) -> Result<(), String> {
         let info = self.registry.find_by_name(name)?;
         let component_id = info.id;
-        let serde_fns = info.serde.as_ref().ok_or_else(|| {
-            format!(
-                "component '{}' has no serde registration — register_component_serde_json it",
-                info.name
-            )
-        })?;
+        let serde_fns = json_fns(info)?;
         if !self.is_alive(entity) {
             return Err(format!("entity {entity:?} is not alive"));
         }
@@ -3427,6 +3412,25 @@ impl DeclaredReads {
             self.check(id, name);
         }
     }
+}
+
+/// The fns the JSON doors of the world read and write a component with: the type's text pair,
+/// whichever pair it was registered with first. A plain registration gives every format, so a type
+/// registered binary for saves is still readable by name; only context-dependent fns, which exist
+/// in one format, can lack JSON.
+fn json_fns(info: &crate::component::ComponentInfo) -> Result<&crate::component::ComponentSerdeFns, String> {
+    let Some(registered) = &info.serde else {
+        return Err(format!(
+            "component '{}' has no serde registration - register_component_serde_json it",
+            info.name
+        ));
+    };
+    info.serde_as(crate::component::PayloadKind::Text).ok_or_else(|| {
+        format!(
+            "component '{}' has no JSON form: its context-dependent serde fns are '{}' only; {}",
+            info.name, registered.format, "register JSON fns for it to read and write it by name"
+        )
+    })
 }
 
 #[cold]
@@ -5410,6 +5414,26 @@ mod tests {
         assert_eq!(json.pointer("/gold").and_then(|v| v.as_u64()), Some(250));
         assert!(world.resource_changed_tick_by_name("Inventory").is_some());
         assert!(world.resource_json_by_name("Unknown").is_none());
+    }
+
+    /// A type registered with binary fns (for compact saves) is still read and written by name:
+    /// a plain registration gives every format, and the JSON doors take the text pair, not the
+    /// pair the registration named. They used to take the latter and refuse the type.
+    #[test]
+    fn a_type_registered_binary_is_read_and_written_by_name() {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Gold(u32);
+        impl crate::component::Component for Gold {}
+
+        let mut world = World::new();
+        world.register_component_serde::<Gold>();
+        let name = std::any::type_name::<Gold>();
+        let e = world.spawn((Gold(7),));
+        assert_eq!(world.component_json(e, name).unwrap(), Some(serde_json::json!(7)));
+        world.set_component_json(e, name, &serde_json::json!(9)).unwrap();
+        assert_eq!(world.get::<Gold>(e), Some(&Gold(9)));
+        world.apply_component_json(e, name, &serde_json::json!(11)).unwrap();
+        assert_eq!(world.get::<Gold>(e), Some(&Gold(11)));
     }
 
     // ── W2-3: tick-wrap clamp ──────────────────────────────────

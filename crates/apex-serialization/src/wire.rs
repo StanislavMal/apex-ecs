@@ -275,7 +275,15 @@ fn text_v4_into_snapshot(data: &[u8]) -> Result<WorldSnapshot, SerializationErro
         data,
     }));
     resources.sort_by(|a, b| a.type_name.cmp(&b.type_name));
-    Ok(WorldSnapshot { version: doc.version, tick: doc.tick, entities, relations, resources })
+    Ok(WorldSnapshot {
+        version: doc.version,
+        tick: doc.tick,
+        entities,
+        relations,
+        resources,
+        // A report about a capture, not part of the document.
+        dropped_relations: Vec::new(),
+    })
 }
 
 /// Read a text document; only the current version is read.
@@ -543,7 +551,15 @@ pub(crate) fn snapshot_from_binary(data: &[u8]) -> Result<WorldSnapshot, Seriali
     let entities = doc.entities.into_iter().map(|e| names.entity(e)).collect::<Result<_, _>>()?;
     let relations = doc.relations.into_iter().map(|r| names.relation(r)).collect::<Result<_, _>>()?;
     let resources = doc.resources.into_iter().map(|r| names.resource(r)).collect::<Result<_, _>>()?;
-    Ok(WorldSnapshot { version: doc.version, tick: doc.tick, entities, relations, resources })
+    Ok(WorldSnapshot {
+        version: doc.version,
+        tick: doc.tick,
+        entities,
+        relations,
+        resources,
+        // A report about a capture, not part of the document.
+        dropped_relations: Vec::new(),
+    })
 }
 
 pub(crate) fn diff_to_binary(diff: &WorldDiff) -> Result<Vec<u8>, SerializationError> {

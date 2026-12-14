@@ -93,6 +93,71 @@ pub struct SnapshotOptions<'a> {
     pub canonical: Option<&'a dyn Fn(Entity) -> u64>,
 }
 
+/// A relation as a set member: subject, target, kind.
+fn edge(r: &RelationSnapshot) -> (u32, u32, &str) {
+    (r.subject_index, r.target_index, r.kind_name.as_str())
+}
+
+/// The sibling group a relation belongs to (core ADR-008): its kind and target.
+fn group(r: &RelationSnapshot) -> (&str, u32) {
+    (r.kind_name.as_str(), r.target_index)
+}
+
+/// The sibling groups whose order a diff of edges alone would get wrong.
+///
+/// Applying a diff removes the removed edges and appends the added ones, so a group comes out as
+/// its old order without the removed subjects, followed by the added ones in their new order.
+/// When that is not the group's new order - siblings swapped, or a child inserted before one
+/// that was there - the diff carries the group whole: every old edge of it removed, every new
+/// one added in order. A group whose order applying gets right costs the diff nothing.
+fn reordered_groups<'a>(
+    old: &'a WorldSnapshot,
+    new: &'a WorldSnapshot,
+    old_edges: &HashSet<(u32, u32, &'a str)>,
+    new_edges: &HashSet<(u32, u32, &'a str)>,
+) -> HashSet<(&'a str, u32)> {
+    let subjects = |snap: &'a WorldSnapshot| {
+        let mut groups: HashMap<(&'a str, u32), Vec<u32>> = HashMap::new();
+        for r in &snap.relations {
+            groups.entry(group(r)).or_default().push(r.subject_index);
+        }
+        groups
+    };
+    let old_groups = subjects(old);
+    let mut reordered = HashSet::new();
+    for (key, new_order) in subjects(new) {
+        let (kind, target) = key;
+        let applied: Vec<u32> = old_groups
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&s| new_edges.contains(&(s, target, kind)))
+            .chain(new_order.iter().copied().filter(|&s| !old_edges.contains(&(s, target, kind))))
+            .collect();
+        if applied != new_order {
+            reordered.insert(key);
+        }
+    }
+    reordered
+}
+
+/// Record a relation the capture took only one end of (`WorldSnapshot::dropped_relations`).
+fn drop_relation(world: &World, snap: &mut WorldSnapshot, subject: Entity, target_index: u32, kind_name: String) {
+    // The relation index is cleaned up on despawn, so the target of a listed relation is alive.
+    let Some(target) = world.entity_allocator().get_by_index(target_index) else { return };
+    snap.dropped_relations.push(crate::snapshot::DroppedRelation { subject, target, kind_name });
+}
+
+/// The one order of `dropped_relations`, whichever road found them: kind name, target index,
+/// subject index.
+fn sort_dropped(snap: &mut WorldSnapshot) {
+    snap.dropped_relations.sort_by(|a, b| {
+        (a.kind_name.as_str(), a.target.index(), a.subject.index())
+            .cmp(&(b.kind_name.as_str(), b.target.index(), b.subject.index()))
+    });
+}
+
 /// One entity's serialized components — the SHARED body of
 /// [`WorldSerializer::snapshot_opts`] (archetype scan) and
 /// [`WorldSerializer::snapshot_entities`] (random access via `entity_location`): two copies of
@@ -418,6 +483,10 @@ impl WorldSerializer {
     /// carry its stable-id component, excluding editor infrastructure (camera/grid) that shares the
     /// scene world but is not saved content. The library has no policy of its own: `keep` comes
     /// from the host.
+    ///
+    /// A relation between a kept entity and a filtered-out one is not saved, and is listed in
+    /// [`WorldSnapshot::dropped_relations`]: the kept end will load unattached, which the caller
+    /// may want to say before the save.
     pub fn snapshot_with_filter(
         world: &World,
         ctx: &mut dyn apex_core::SerdeContext,
@@ -467,8 +536,9 @@ impl WorldSerializer {
                 Some(picked.iter().enumerate().map(|(i, p)| (p.2.index(), i as u32)).collect())
             }
         };
-        // Entity indices that made it into the snapshot — used to drop relations whose subject/target was
-        // filtered out (e.g. a scene instance's inner nodes), which would otherwise warn + skip on restore.
+        // Entity indices that made it into the snapshot. A relation with an end outside them has
+        // nothing to restore against, so it is not saved - and it is REPORTED, because the end
+        // that was saved comes back unattached (`WorldSnapshot::dropped_relations`).
         let kept: HashSet<u32> = picked.iter().map(|p| p.2.index()).collect();
 
         // ── Entities + Components ──────────────────────────────
@@ -491,15 +561,18 @@ impl WorldSerializer {
         // are cleaned up on despawn, so only relations of live entities are yielded.
         for (subject, kind_idx, target_index) in world.iter_relations_target_major() {
             let subject_index = subject.index();
-            // Only keep relations between snapshotted entities — a relation to a filtered-out entity
-            // (e.g. a scene instance's inner node) can't restore, so don't save it (avoids restore warns).
-            if !kept.contains(&subject_index) || !kept.contains(&target_index) {
+            let (subject_kept, target_kept) = (kept.contains(&subject_index), kept.contains(&target_index));
+            if !subject_kept && !target_kept {
                 continue;
             }
             let kind_name = world.relation_registry()
                 .get_name(kind_idx)
                 .unwrap_or("<unknown>")
                 .to_string();
+            if !(subject_kept && target_kept) {
+                drop_relation(world, &mut snap, subject, target_index, kind_name);
+                continue;
+            }
 
             snap.relations.push(RelationSnapshot {
                 subject_index,
@@ -518,6 +591,7 @@ impl WorldSerializer {
                 (a.kind_name.as_str(), a.target_index).cmp(&(b.kind_name.as_str(), b.target_index))
             });
         }
+        sort_dropped(&mut snap);
 
         // ── Resources (E7) ─────────────────────────────────────
         // Only resources opted in via `register_resource_serde` (a world may
@@ -557,7 +631,8 @@ impl WorldSerializer {
     /// SURVIVING parent is the CALLER's to preserve. Restoring the snapshot of a nested entity
     /// brings it back without its parent; a caller that restores into a world where those outside
     /// ends still live records them by an identity of its own next to the snapshot and links them
-    /// again after the restore.
+    /// again after the restore. The edges in question are listed in
+    /// [`WorldSnapshot::dropped_relations`], so the caller need not look for them.
     pub fn snapshot_entities(
         world: &World,
         ctx: &mut dyn apex_core::SerdeContext,
@@ -580,20 +655,35 @@ impl WorldSerializer {
             )?);
         }
 
+        let kind_name = |kind_idx: u32| {
+            world.relation_registry().get_name(kind_idx).unwrap_or("<unknown>").to_string()
+        };
         let targets: Vec<u32> = kept.iter().copied().collect();
         for (subject, kind_idx, target_index) in
             world.iter_relations_target_major_among(&targets)
         {
             if !kept.contains(&subject.index()) {
+                // An entity outside the list attached to one in it.
+                drop_relation(world, &mut snap, subject, target_index, kind_name(kind_idx));
                 continue;
             }
-            let kind_name = world
-                .relation_registry()
-                .get_name(kind_idx)
-                .unwrap_or("<unknown>")
-                .to_string();
-            snap.relations.push(RelationSnapshot { subject_index: subject.index(), target_index, kind_name });
+            snap.relations.push(RelationSnapshot {
+                subject_index: subject.index(),
+                target_index,
+                kind_name: kind_name(kind_idx),
+            });
         }
+        // An entity in the list attached to one outside it: the incoming scan above sees only
+        // targets in the list, so these are asked of each subject.
+        for &subject_index in &kept {
+            let Some(subject) = world.entity_allocator().get_by_index(subject_index) else { continue };
+            for (kind_idx, target) in world.relations_from(subject) {
+                if !kept.contains(&target.index()) {
+                    drop_relation(world, &mut snap, subject, target.index(), kind_name(kind_idx));
+                }
+            }
+        }
+        sort_dropped(&mut snap);
 
         Ok(snap)
     }
@@ -973,27 +1063,18 @@ impl WorldSerializer {
 
         // Relations — HashSet membership makes the added/removed scan O(R)
         // instead of O(R²) (`Vec::contains` was linear inside each loop).
-        //
-        // KNOWN LIMIT (loud, core TECH_DEBT): the diff is EDGE-SET based, so a pure
-        // sibling REORDER (same edges, different order — core ADR-008) produces an
-        // empty relation diff and `apply_diff` keeps the old order. Full snapshots
-        // round-trip order correctly; only the diff/patch path is order-blind.
-        let old_relations: HashSet<(u32, u32, &str)> = old.relations.iter()
-            .map(|r| (r.subject_index, r.target_index, r.kind_name.as_str()))
-            .collect();
-
-        let new_relations: HashSet<(u32, u32, &str)> = new.relations.iter()
-            .map(|r| (r.subject_index, r.target_index, r.kind_name.as_str()))
-            .collect();
+        let old_relations: HashSet<(u32, u32, &str)> = old.relations.iter().map(edge).collect();
+        let new_relations: HashSet<(u32, u32, &str)> = new.relations.iter().map(edge).collect();
+        let reordered = reordered_groups(old, new, &old_relations, &new_relations);
 
         for rel in &new.relations {
-            if !old_relations.contains(&(rel.subject_index, rel.target_index, rel.kind_name.as_str())) {
+            if !old_relations.contains(&edge(rel)) || reordered.contains(&group(rel)) {
                 diff.added_relations.push(rel.clone());
             }
         }
 
         for rel in &old.relations {
-            if !new_relations.contains(&(rel.subject_index, rel.target_index, rel.kind_name.as_str())) {
+            if !new_relations.contains(&edge(rel)) || reordered.contains(&group(rel)) {
                 diff.removed_relations.push(rel.clone());
             }
         }
@@ -2427,6 +2508,57 @@ mod tests {
         assert_eq!(diff.added_relations.len(), 1, "a->c must be added");
         assert_eq!(diff.removed_relations[0].target_index, b.index());
         assert_eq!(diff.added_relations[0].target_index, c.index());
+    }
+
+    /// Sibling order (ADR-008) goes through a diff: swapped children, and a child inserted before
+    /// the ones that were there, come out of `apply_diff_to_snapshot` + `restore` in the world's
+    /// order. The diff used to compare edges as a set, and both cases came out in the old order.
+    #[test]
+    fn a_diff_carries_sibling_order() {
+        use apex_core::relations::ChildOf;
+        let mut world = World::new();
+        world.register_component_serde_json::<Position>();
+        let p = |x: f32| Position { x, y: 0.0 };
+        let parent = world.spawn((p(0.0),));
+        let kids: Vec<Entity> = (1..=3).map(|i| world.spawn((p(i as f32),))).collect();
+        for &k in &kids {
+            world.add_relation(k, ChildOf, parent);
+        }
+        let other = world.spawn((p(9.0),));
+        let lone = world.spawn((p(10.0),));
+        world.add_relation(lone, ChildOf, other);
+        let base = WorldSerializer::snapshot(&world).unwrap();
+
+        // The order the restored world must show, read off its positions.
+        let order = |snap: &WorldSnapshot| {
+            let mut w = World::new();
+            w.register_component_serde_json::<Position>();
+            let map = WorldSerializer::restore(&mut w, snap).unwrap();
+            w.targets_of(ChildOf, map[&parent.index()]).map(|e| w.get::<Position>(e).unwrap().x).collect::<Vec<_>>()
+        };
+
+        // Swap: the last child first. Same edges, other order.
+        world.set_relation_index(kids[2], ChildOf, parent, 0);
+        let diff = WorldSerializer::diff(&base, &world).unwrap();
+        assert_eq!(order(&WorldSerializer::apply_diff_to_snapshot(&base, &diff).unwrap()), [3.0, 1.0, 2.0]);
+        // Only the reordered group is carried; the untouched one costs the diff nothing.
+        assert!(diff.added_relations.iter().all(|r| r.target_index == parent.index()));
+        assert_eq!(diff.added_relations.len(), 3);
+
+        // Insert before the others: a new child at index 0.
+        let swapped = WorldSerializer::snapshot(&world).unwrap();
+        let newcomer = world.spawn((p(4.0),));
+        world.insert_relation_at(newcomer, ChildOf, parent, 0);
+        let diff = WorldSerializer::diff(&swapped, &world).unwrap();
+        assert_eq!(order(&WorldSerializer::apply_diff_to_snapshot(&swapped, &diff).unwrap()), [4.0, 3.0, 1.0, 2.0]);
+
+        // Appending is what applying does anyway: one added edge, nothing removed.
+        let inserted = WorldSerializer::snapshot(&world).unwrap();
+        let last = world.spawn((p(5.0),));
+        world.add_relation(last, ChildOf, parent);
+        let diff = WorldSerializer::diff(&inserted, &world).unwrap();
+        assert_eq!((diff.added_relations.len(), diff.removed_relations.len()), (1, 0));
+        assert_eq!(order(&WorldSerializer::apply_diff_to_snapshot(&inserted, &diff).unwrap()), [4.0, 3.0, 1.0, 2.0, 5.0]);
     }
 
     #[test]

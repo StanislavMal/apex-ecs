@@ -55,9 +55,10 @@ pub enum BridgeOverflow {
     /// Correct when both worlds are ticking; a stalled receiver stalls the sender
     /// (visible), never silently unbounded memory growth.
     Block,
-    /// Drop the message, bump the dropped counter, and warn once — lossy but
-    /// non-blocking. For soft-real-time producers that must not stall (a render
-    /// or telemetry feed) and prefer to shed load loudly.
+    /// Drop the message and count it — lossy but non-blocking. The drops are reported to the
+    /// world of the sending end when that end next applies what it received (`apply_incoming`).
+    /// For soft-real-time producers that must not stall (a render or telemetry feed) and
+    /// prefer to shed load loudly.
     DropLoud,
 }
 
@@ -92,6 +93,20 @@ pub struct BridgeStats {
     pub dropped:    AtomicU64,
     /// Peak observed queue depth — how close the channel came to saturation.
     pub high_water: AtomicU64,
+    /// Drops by [`DropReason`], and how many of them the world has been told of.
+    by_reason:      [AtomicU64; 3],
+    reported:       [AtomicU64; 3],
+}
+
+/// Why a send was dropped.
+#[derive(Clone, Copy)]
+enum DropReason {
+    /// The channel was full under [`BridgeOverflow::DropLoud`].
+    Full = 0,
+    /// The other end is gone.
+    Closed = 1,
+    /// The event did not serialize.
+    Unserializable = 2,
 }
 
 impl BridgeStats {
@@ -110,8 +125,33 @@ impl BridgeStats {
         }
     }
 
-    fn record_dropped(&self) {
+    fn record_dropped(&self, why: DropReason) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.by_reason[why as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Report the drops not reported yet through `world`'s error handler - the world of the end
+    /// that sent them, which has no world in hand when it sends. One report per reason.
+    fn report_drops(&self, world: &World, op: &'static str) {
+        let fresh = |why: DropReason| {
+            let total = self.by_reason[why as usize].load(Ordering::Relaxed);
+            total - self.reported[why as usize].swap(total, Ordering::Relaxed)
+        };
+        let n = fresh(DropReason::Full);
+        if n > 0 {
+            apex_core::anomaly!(world, apex_core::Severity::Warn, op, None, None,
+                "{n} message(s) this end sent were dropped: the channel was full (DropLoud)");
+        }
+        let n = fresh(DropReason::Closed);
+        if n > 0 {
+            apex_core::anomaly!(world, apex_core::Severity::Warn, op, None, None,
+                "{n} message(s) this end sent were dropped: the other end is gone");
+        }
+        let n = fresh(DropReason::Unserializable);
+        if n > 0 {
+            apex_core::anomaly!(world, apex_core::Severity::Error, op, None, None,
+                "{n} event(s) this end sent were dropped: they did not serialize");
+        }
     }
 
     /// Messages successfully enqueued so far.
@@ -140,8 +180,8 @@ fn send_with_policy(
                 true
             }
             Err(_) => {
-                stats.record_dropped();
-                apex_core::warn_once!("bridge send ({what}): peer channel closed — message dropped");
+                stats.record_dropped(DropReason::Closed);
+                log::debug!("bridge send ({what}): peer channel closed - message dropped");
                 false
             }
         },
@@ -151,15 +191,13 @@ fn send_with_policy(
                 true
             }
             Err(TrySendError::Full(_)) => {
-                stats.record_dropped();
-                apex_core::warn_once!(
-                    "bridge send ({what}): channel full (capacity reached) — message dropped (DropLoud)"
-                );
+                stats.record_dropped(DropReason::Full);
+                log::debug!("bridge send ({what}): channel full - message dropped (DropLoud)");
                 false
             }
             Err(TrySendError::Disconnected(_)) => {
-                stats.record_dropped();
-                apex_core::warn_once!("bridge send ({what}): peer channel closed — message dropped");
+                stats.record_dropped(DropReason::Closed);
+                log::debug!("bridge send ({what}): peer channel closed - message dropped");
                 false
             }
         },
@@ -266,10 +304,9 @@ impl WorldBridge {
                 if let Ok(event) = apex_core::binary::from_bytes::<T>(data) {
                     world.send_event(event);
                 } else {
-                    log::warn!(
-                        "WorldBridge: failed to deserialize Event `{}`",
-                        std::any::type_name::<T>()
-                    );
+                    apex_core::anomaly!(world, apex_core::Severity::Error, "WorldBridge::apply_incoming",
+                        None, Some(std::any::type_name::<T>()),
+                        "received event dropped: its bytes do not deserialize");
                 }
             }),
         );
@@ -299,10 +336,8 @@ impl WorldBridge {
             Ok(bytes) => bytes,
             // §0.2a (E12): a serialize failure silently discarded the event.
             Err(e) => {
-                self.stats.record_dropped();
-                apex_core::warn_once!(
-                    "WorldBridge::send_event: serialize of `{type_name}` failed ({e}) — event dropped"
-                );
+                self.stats.record_dropped(DropReason::Unserializable);
+                log::debug!("WorldBridge::send_event: serialize of `{type_name}` failed ({e}) - event dropped");
                 return;
             }
         };
@@ -321,7 +356,11 @@ impl WorldBridge {
     /// - `Action(f)` — calls `f(world)`
     /// - `Event { type_name, data }` — deserializes via the registered
     ///   handler and calls `world.send_event()`
+    ///
+    /// Sends this end dropped since the last call are reported first, through `world`'s
+    /// [`ErrorHandler`](apex_core::ErrorHandler): this end sends on behalf of `world`.
     pub fn apply_incoming(&self, world: &mut World) {
+        self.stats.report_drops(world, "WorldBridge::send");
         while let Ok(event) = self.outbound.try_recv() {
             match event {
                 BridgeEvent::Action(f) => {
@@ -332,10 +371,9 @@ impl WorldBridge {
                     if let Some(handler) = handlers.get(&type_name) {
                         handler(&data, world);
                     } else {
-                        log::warn!(
-                            "WorldBridge: received serialized Event `{type_name}` — \
-                             no handler registered. Call bridge.register_event::<{type_name}>() first."
-                        );
+                        apex_core::anomaly!(world, apex_core::Severity::Warn, "WorldBridge::apply_incoming",
+                            None, Some(type_name.as_str()),
+                            "received event dropped: no handler is registered - call register_event::<T>() for it");
                     }
                 }
             }
@@ -622,10 +660,9 @@ impl CloneableBridge {
                 if let Ok(event) = apex_core::binary::from_bytes::<T>(data) {
                     world.send_event(event);
                 } else {
-                    log::warn!(
-                        "CloneableBridge: failed to deserialize Event `{}`",
-                        std::any::type_name::<T>()
-                    );
+                    apex_core::anomaly!(world, apex_core::Severity::Error, "CloneableBridge::apply_incoming",
+                        None, Some(std::any::type_name::<T>()),
+                        "received event dropped: its bytes do not deserialize");
                 }
             }),
         );
@@ -654,10 +691,8 @@ impl CloneableBridge {
             Ok(bytes) => bytes,
             // §0.2a (E12): a serialize failure silently discarded the event.
             Err(e) => {
-                self.stats.record_dropped();
-                apex_core::warn_once!(
-                    "CloneableBridge::send_event: serialize of `{type_name}` failed ({e}) — event dropped"
-                );
+                self.stats.record_dropped(DropReason::Unserializable);
+                log::debug!("CloneableBridge::send_event: serialize of `{type_name}` failed ({e}) - event dropped");
                 return;
             }
         };
@@ -681,7 +716,11 @@ impl CloneableBridge {
     }
 
     /// Apply everything the other end has sent to `world`, in the order it was sent.
+    ///
+    /// Sends this end dropped since the last call are reported first, through `world`'s
+    /// [`ErrorHandler`](apex_core::ErrorHandler): this end sends on behalf of `world`.
     pub fn apply_incoming(&self, world: &mut World) {
+        self.stats.report_drops(world, "CloneableBridge::send");
         while let Ok(event) = self.incoming.try_recv() {
             match event {
                 BridgeEvent::Action(f) => {
@@ -692,10 +731,9 @@ impl CloneableBridge {
                     if let Some(handler) = handlers.get(&type_name) {
                         handler(&data, world);
                     } else {
-                        log::warn!(
-                            "CloneableBridge: received serialized Event `{type_name}` — \
-                             no handler registered."
-                        );
+                        apex_core::anomaly!(world, apex_core::Severity::Warn, "CloneableBridge::apply_incoming",
+                            None, Some(type_name.as_str()),
+                            "received event dropped: no handler is registered - call register_event::<T>() for it");
                     }
                 }
             }
@@ -743,7 +781,7 @@ mod tests {
     // -----------------------------------------------------------------------
     // §0.2a (E12): bridge send paths surface dropped events/actions instead of
     // swallowing them silently. Behaviour is a graceful no-op (no panic); the
-    // loudness itself (warn_once) is covered by the apex-core macro test.
+    // drops are counted, and reported to the sending end's world on its next apply.
     // -----------------------------------------------------------------------
 
     #[test]
@@ -755,6 +793,50 @@ mod tests {
         // The drop is counted, not swallowed silently (B4 telemetry).
         assert_eq!(main.stats().dropped(), 2);
         assert_eq!(main.stats().sent(), 0);
+    }
+
+    /// A bridge end sends with no world in hand, so its drops reach the world it applies to:
+    /// on the next `apply_incoming`, once per reason, through that world's error handler -
+    /// counted, and a panic in strict mode. They used to be a log line, once per process.
+    #[test]
+    fn dropped_sends_are_reported_to_the_sending_world() {
+        struct NoJson;
+        impl serde::Serialize for NoJson {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("refuses"))
+            }
+        }
+        let (main, sub) = WorldBridge::new();
+        drop(sub);
+        main.send_action(Box::new(|_w: &mut World| {}));
+        main.send_action(Box::new(|_w: &mut World| {}));
+        main.send_event(&NoJson);
+
+        let mut world = World::new();
+        world.set_error_mode(apex_core::ErrorMode::Silent);
+        main.apply_incoming(&mut world);
+        let counts = world.error_handler().counts();
+        assert_eq!((counts.warn, counts.error), (1, 1), "one report per reason: gone peer, bad event");
+        main.apply_incoming(&mut world);
+        assert_eq!(world.error_handler().counts().total(), 2, "a drop is reported once");
+
+        let mut strict = World::new();
+        strict.set_error_mode(apex_core::ErrorMode::Panic);
+        main.send_action(Box::new(|_w: &mut World| {}));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| main.apply_incoming(&mut strict)));
+        assert!(caught.is_err(), "strict mode stops on a dropped send");
+    }
+
+    /// An event that arrives with no handler registered is dropped and reported to the world
+    /// it was meant for.
+    #[test]
+    fn an_event_with_no_handler_is_reported() {
+        let (main, sub) = CloneableBridge::pair();
+        main.send_event(&7u32);
+        let mut world = World::new();
+        world.set_error_mode(apex_core::ErrorMode::Silent);
+        sub.apply_incoming(&mut world);
+        assert_eq!(world.error_handler().counts().warn, 1);
     }
 
     // -----------------------------------------------------------------------

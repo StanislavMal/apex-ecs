@@ -434,11 +434,21 @@ impl PrefabLoader {
         }
         // Template parameters replace components the prefab has; they never add one.
         if let Some(params) = params {
+            // A parameter whose value did not serialize cannot be applied: refuse, rather than
+            // spawn with the prefab's value as though it had not been set.
+            if let Some((type_name, reason)) = params.json_override_failures().next() {
+                return Err(PrefabError::Serialization(SerializationError::SerializeFailed {
+                    type_name: type_name.to_string(),
+                    reason:    reason.to_string(),
+                }));
+            }
             for (type_name, value) in params.json_overrides_iter() {
                 match seen.get_mut(type_name) {
                     Some(slot) => *slot = value,
-                    None => log::warn!(
-                        "prefab '{}': template parameter for component '{type_name}' skipped: {} {}",
+                    None => apex_core::anomaly!(
+                        world, apex_core::Severity::Warn, "PrefabLoader::instantiate",
+                        Some(entity), Some(type_name),
+                        "prefab '{}': template parameter skipped: {} {}",
                         manifest.name,
                         "the prefab's root entity has no such component.",
                         "Parameters set the root's components; a per-copy override adds one.",
@@ -1011,9 +1021,38 @@ mod tests {
         let mut world = setup_world();
         let orc = orc_with_shield();
         let params = TemplateParams::new().set::<PositionParam>(Position { x: 1.0, y: 2.0, z: 3.0 });
+        let before = world.error_handler().counts().warn;
         let e = PrefabLoader::new().instantiate(&mut world, &orc, &[], None, Some(&params)).unwrap();
         assert!(world.get::<Position>(e).is_none());
         assert_eq!(health(&world, e), 30.0);
+        assert_eq!(world.error_handler().counts().warn, before + 1, "the skip goes to the world's handler");
+    }
+
+    /// A parameter whose value does not serialize to JSON cannot be applied, and the prefab
+    /// refuses to spawn rather than spawn with its own value as though the parameter were not
+    /// set. It used to be a line in the log and an orc with the prefab's Health.
+    #[test]
+    fn a_template_param_that_does_not_serialize_refuses_the_prefab() {
+        struct BadHealthParam;
+        impl apex_core::template::TemplateParam for BadHealthParam {
+            // JSON has no map with keys that are not strings.
+            type Value = HashMap<Vec<u8>, u8>;
+            fn component_type_name() -> &'static str {
+                std::any::type_name::<Health>()
+            }
+        }
+        let mut world = setup_world();
+        let orc = orc_with_shield();
+        let params = TemplateParams::new().set::<BadHealthParam>(HashMap::from([(vec![1], 1)]));
+        assert_eq!(params.json_override_failures().count(), 1);
+        let entities = world.entity_count();
+        let err = PrefabLoader::new().instantiate(&mut world, &orc, &[], None, Some(&params)).unwrap_err();
+        assert!(err.to_string().contains("BadHealthParam"), "{err}");
+        assert_eq!(world.entity_count(), entities, "nothing is left of the refused prefab");
+
+        // Set again with a value that serializes, the parameter is good.
+        let params = params.set::<BadHealthParam>(HashMap::new());
+        assert_eq!(params.json_override_failures().count(), 0);
     }
 
     /// A prefab registered as a template applies the parameters the same way.

@@ -81,15 +81,18 @@ event, but only for types registered on the receiving world:
 {{#include ../code/tests/isolated_worlds.rs:typed_event_run}}
 ```
 
-An event of a type nobody registered is dropped with a warning in the log. `send_action_event`
-needs no registration and no serialization; prefer it unless you need the bytes.
+An event of a type nobody registered is dropped and reported through the receiving world's error
+mode. `send_action_event` needs no registration and no serialization; prefer it unless you need
+the bytes.
 
 ## Backpressure {#backpressure}
 
 A bridge's queue is bounded: 1024 messages in each direction by default. When the receiver falls
 behind, `BridgeOverflow::Block` (the default) makes the sender wait - nothing is lost, and a stalled
 receiver shows up as a stalled sender. A producer that must never stall, such as a telemetry feed,
-chooses `DropLoud`: a message that finds the queue full is dropped, counted and reported in the log.
+chooses `DropLoud`: a message that finds the queue full is dropped and counted. An end sends with no
+world in hand, so its drops are reported through the error mode of its own world, the next time it
+applies what it received.
 
 ```rust
 {{#include ../code/tests/isolated_worlds.rs:bounded}}

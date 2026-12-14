@@ -324,6 +324,11 @@ impl SubjectIndex {
         }
     }
 
+    /// The pairs of one subject (empty for an index with none).
+    pub fn pairs_of(&self, entity_index: u32) -> impl Iterator<Item = RelationPair> + '_ {
+        self.entries.get(entity_index as usize).into_iter().flat_map(|e| e.storage.iter())
+    }
+
     /// Iterate all (subject_index, pair) — for serialization.
     pub fn iter_all(&self) -> impl Iterator<Item = (u32, RelationPair)> + '_ {
         self.entries
@@ -1326,6 +1331,17 @@ impl World {
         self.subject_index
             .iter_all()
             .map(|(subject_index, pair)| (subject_index, pair.kind_idx, pair.target))
+    }
+
+    /// Every relation `subject` is the subject of, as `(kind_idx, target)` - without scanning
+    /// the rest of the world. Empty for an entity that is not alive. The order is the storage
+    /// order of the subject's pairs, which is not sibling order.
+    pub fn relations_from(&self, subject: Entity) -> impl Iterator<Item = (u32, Entity)> + '_ {
+        let index = if self.entities.is_alive(subject) { Some(subject.index) } else { None };
+        index
+            .into_iter()
+            .flat_map(|i| self.subject_index.pairs_of(i))
+            .map(|pair| (pair.kind_idx, pair.target))
     }
 
     /// All relations in DETERMINISTIC target-major order: kinds ascending, targets

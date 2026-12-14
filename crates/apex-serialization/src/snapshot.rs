@@ -110,6 +110,30 @@ pub struct WorldSnapshot {
     pub relations: Vec<RelationSnapshot>,
     /// Registered resources, sorted by type name.
     pub resources: Vec<ResourceSnapshot>,
+    /// The relations the capture left out because it took only one of their ends - a child
+    /// attached to an entity the filter excluded, or an excluded entity attached to a captured
+    /// one. Such a relation has nothing to restore against, so it is not in `relations`; it is
+    /// listed here so the caller learns it BEFORE the save rather than after the next load, when
+    /// the captured end comes back unattached.
+    ///
+    /// A relation with neither end captured is not listed: it never belonged to the capture.
+    /// Sorted by kind name, then target index, then subject index. This is a report about the
+    /// capture, not part of the document: neither byte form carries it, so a snapshot read back
+    /// from bytes has none.
+    pub dropped_relations: Vec<DroppedRelation>,
+}
+
+/// A relation a snapshot did not capture because only one of its ends was captured (see
+/// [`WorldSnapshot::dropped_relations`]). The entities are the live ones of the world the
+/// snapshot was taken from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedRelation {
+    /// The entity the relation goes from (the child, for `ChildOf`).
+    pub subject:   apex_core::Entity,
+    /// The entity the relation points to (the parent, for `ChildOf`).
+    pub target:    apex_core::Entity,
+    /// The type name of the relation kind.
+    pub kind_name: String,
 }
 
 impl WorldSnapshot {
@@ -126,6 +150,7 @@ impl WorldSnapshot {
             entities:  Vec::new(),
             relations: Vec::new(),
             resources: Vec::new(),
+            dropped_relations: Vec::new(),
         }
     }
 
@@ -313,9 +338,11 @@ pub struct WorldDiff {
     pub removed_components: Vec<(u32, Vec<String>)>,
     /// Components modified on existing entities (byte-level delta).
     pub modified_components: Vec<(u32, Vec<ComponentSnapshot>)>,
-    /// Added relations.
+    /// Added relations, in the order applying appends them. A group of siblings (one kind, one
+    /// target) whose order applying would otherwise get wrong is here whole, in its new order,
+    /// and its old edges are in `removed_relations`: an edge can be in both.
     pub added_relations: Vec<RelationSnapshot>,
-    /// Removed relations.
+    /// Removed relations (see `added_relations` for a group carried whole).
     pub removed_relations: Vec<RelationSnapshot>,
     /// Resources that appeared or whose bytes changed.
     pub changed_resources: Vec<ResourceSnapshot>,

@@ -142,6 +142,8 @@ pub struct TemplateParams {
     type_names: HashMap<TypeId, String>,
     /// TypeId → pre-serialized JSON value
     json_overrides: HashMap<TypeId, serde_json::Value>,
+    /// TypeId → why its value did not encode as JSON (it has no `json_overrides` entry).
+    json_failures: HashMap<TypeId, String>,
 }
 
 impl TemplateParams {
@@ -151,13 +153,17 @@ impl TemplateParams {
             params: HashMap::default(),
             type_names: HashMap::default(),
             json_overrides: HashMap::default(),
+            json_failures: HashMap::default(),
         }
     }
 
     /// Set a parameter by its marker type.
     ///
     /// If [`TemplateParam::component_type_name()`] is overridden, the value is also
-    /// serialized to JSON, the form a prefab applies to its root entity.
+    /// serialized to JSON, the form a prefab applies to its root entity. A value that does not
+    /// serialize is kept for templates, which read it typed, and recorded: a prefab refuses to
+    /// spawn with it ([`json_override_failures`](Self::json_override_failures)) rather than
+    /// spawn with the component's default as if the parameter had not been set.
     ///
     /// # Example
     /// ```
@@ -186,14 +192,16 @@ impl TemplateParams {
             match serde_json::to_value(&value) {
                 Ok(json) => {
                     self.json_overrides.insert(type_id, json);
+                    self.json_failures.remove(&type_id);
                 }
-                // §0.2a (B10): a param that fails to serialise silently produced
-                // no override — the prefab would spawn with the default value and
-                // the caller's `.set(...)` would look ignored. Surface it.
-                Err(e) => crate::warn_once!(
-                    "TemplateParams::set::<{}>: value failed to serialise ({e}) — override for '{name}' dropped",
-                    std::any::type_name::<P>(),
-                ),
+                // There is no world here to report to, so the failure is kept and the prefab
+                // that would apply the override refuses (a log line used to be all, and the
+                // prefab spawned with the default, the `.set(...)` looking ignored).
+                Err(e) => {
+                    self.json_overrides.remove(&type_id);
+                    self.json_failures
+                        .insert(type_id, format!("parameter `{}`: {e}", std::any::type_name::<P>()));
+                }
             }
         }
         self.params.insert(type_id, Box::new(value));
@@ -221,6 +229,15 @@ impl TemplateParams {
                 .get(tid)
                 .map(|json| (name.as_str(), json))
         })
+    }
+
+    /// The parameters that name a component but whose value did not serialize to JSON, as
+    /// (component type name, reason). A prefab does not spawn while there is one: its override
+    /// cannot be applied.
+    pub fn json_override_failures(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.json_failures
+            .iter()
+            .filter_map(|(tid, why)| self.type_names.get(tid).map(|name| (name.as_str(), why.as_str())))
     }
 
     /// Is there at least one override with a component type name?

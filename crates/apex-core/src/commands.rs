@@ -977,11 +977,6 @@ impl Commands {
         if reserved.is_empty() {
             return;
         }
-        crate::warn_once!(
-            "Commands dropped/cleared with {} un-applied spawn() reservation(s); \
-             returning their ids to the allocator (apply the Commands to avoid this)",
-            reserved.len()
-        );
         reserver.abandon(&reserved);
     }
 }
@@ -1171,6 +1166,17 @@ impl ChildSpawner<'_> {
 
 impl Drop for Commands {
     fn drop(&mut self) {
+        // A queue dropped with commands in it loses them: say so. `clear` is the way to discard
+        // on purpose. There is no world here to report to - a queue does not belong to one until
+        // it is applied - so this is a log line, as in Bevy's command queue. It used to be said
+        // only for queued spawns, so a dropped insert or despawn went unremarked.
+        if !self.queue.is_empty() {
+            crate::warn_once!(
+                "Commands dropped with {} command(s) never applied - they are lost; {}",
+                self.queue.len(),
+                "apply the queue to a world, or clear() it to discard on purpose",
+            );
+        }
         // B5: reclaim reservations from `spawn().id()` that were never applied.
         self.abandon_queued_reservations();
         // Drop the typed data in the arena before deallocating the buffer

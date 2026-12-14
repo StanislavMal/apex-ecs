@@ -35,7 +35,7 @@ pub(crate) mod wire;
 
 pub use prefab::{PrefabManifest, PrefabComponent, PrefabChild, PrefabLoader, PrefabError};
 pub use snapshot::{
-    ComponentSnapshot, DataFormat, EntitySnapshot, RelationSnapshot, ResourceSnapshot, SaveFormat,
+    ComponentSnapshot, DataFormat, DroppedRelation, EntitySnapshot, RelationSnapshot, ResourceSnapshot, SaveFormat,
     WorldDiff, WorldSnapshot,
 };
 pub use serializer::{

@@ -280,6 +280,29 @@ fn entity_references() -> Result<(), SerializationError> {
     Ok(())
 }
 
+#[derive(Component)]
+struct Generated; // rebuilt from its source file on load, so never saved
+
+#[test]
+fn part_of_a_world() -> Result<(), SerializationError> {
+    let mut world = ship_world();
+    // ANCHOR: filter
+    let model = world.spawn((Name("Model".into()), Generated));
+    let lantern = world.spawn(Name("Lantern".into()));
+    world.add_relation(lantern, ChildOf, model); // hangs on a generated entity
+
+    let keep = |e: Entity| !world.has_component::<Generated>(e);
+    let snapshot = WorldSerializer::snapshot_with_filter(&world, &mut apex_core::NoContext, &keep)?;
+    assert_eq!(snapshot.entity_count(), 4); // Ship, Mast, Sail, Lantern
+
+    // The lantern is saved, its parent is not: it will load unattached. The snapshot says so.
+    let dropped = &snapshot.dropped_relations;
+    assert_eq!(dropped.len(), 1);
+    assert_eq!((dropped[0].subject, dropped[0].target), (lantern, model));
+    // ANCHOR_END: filter
+    Ok(())
+}
+
 #[derive(Component, Serialize, Deserialize)]
 struct UnitId(u64);
 

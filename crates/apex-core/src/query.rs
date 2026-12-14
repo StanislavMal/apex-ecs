@@ -3722,6 +3722,7 @@ impl<'w> DynQuery<'w> {
             arch,
             row,
             registry: self.world.registry(),
+            world: self.world,
         })
     }
 }
@@ -3789,6 +3790,7 @@ impl<'q, 'w> Iterator for DynIter<'q, 'w> {
                     arch,
                     row,
                     registry: self.world.registry(),
+                    world: self.world,
                 });
             }
             self.arch_cursor += 1;
@@ -3804,6 +3806,8 @@ pub struct DynItem<'w> {
     arch: &'w Archetype,
     row: usize,
     registry: &'w crate::component::ComponentRegistry,
+    /// For a type mismatch's `anomaly!` (the world's `ErrorHandler`).
+    world: &'w World,
 }
 
 impl std::fmt::Debug for DynItem<'_> {
@@ -3852,17 +3856,21 @@ impl<'w> DynItem<'w> {
     /// Typed view of this entity's component `id`.
     ///
     /// Returns `None` if the archetype has no such component. A mismatch
-    /// between `T` and the type registered under `id` is a caller bug and is
-    /// reported loudly (throttled warn) before returning `None`.
+    /// between `T` and the type registered under `id` is a caller bug: it is reported
+    /// through the world's [`ErrorHandler`](crate::ErrorHandler) before returning `None`.
     pub fn get<T: Component>(&self, id: ComponentId) -> Option<&'w T> {
         let col_idx = self.arch.column_index(id)?;
         let info = self.registry.get_info(id)?;
         if info.type_id != std::any::TypeId::of::<T>() {
-            crate::warn_once!(
-                "DynItem::get::<{}>: component id {:?} is registered as '{}' — type mismatch, returning None",
+            crate::anomaly!(
+                self.world,
+                crate::Severity::Error,
+                "DynItem::get",
+                Some(self.entity),
+                Some(info.name),
+                "asked as `{}`, but component id {:?} is this type - type mismatch, returning None",
                 std::any::type_name::<T>(),
                 id,
-                info.name,
             );
             return None;
         }
@@ -4101,17 +4109,21 @@ impl<'a> DynItemMut<'a> {
         Some(unsafe { self.arch.columns_raw()[col_idx].get_raw_ptr(self.row) })
     }
 
-    /// Shared typed view of component `id` (does not mark changed). Type
-    /// mismatch is a loud (throttled) warn + `None`.
+    /// Shared typed view of component `id` (does not mark changed). A type
+    /// mismatch is reported through the world's `ErrorHandler`, and gives `None`.
     pub fn get<T: Component>(&self, id: ComponentId) -> Option<&T> {
         let col_idx = self.arch.column_index(id)?;
         let info = self.registry.get_info(id)?;
         if info.type_id != std::any::TypeId::of::<T>() {
-            crate::warn_once!(
-                "DynItemMut::get::<{}>: component id {:?} is registered as '{}' — type mismatch, returning None",
+            crate::anomaly!(
+                self.world,
+                crate::Severity::Error,
+                "DynItemMut::get",
+                Some(self.entity),
+                Some(info.name),
+                "asked as `{}`, but component id {:?} is this type - type mismatch, returning None",
                 std::any::type_name::<T>(),
                 id,
-                info.name,
             );
             return None;
         }
@@ -4158,8 +4170,8 @@ impl<'a> DynItemMut<'a> {
         );
     }
 
-    /// Mutable typed view of component `id`, marking it changed. Type mismatch
-    /// is a loud (throttled) warn + `None`.
+    /// Mutable typed view of component `id`, marking it changed. A type mismatch
+    /// is reported through the world's `ErrorHandler`, and gives `None`.
     pub fn get_mut<T: Component>(&mut self, id: ComponentId) -> Option<&mut T> {
         if !self.writes.contains(&id) {
             self.refuse_undeclared_write("DynItemMut::get_mut", id);
@@ -4168,11 +4180,15 @@ impl<'a> DynItemMut<'a> {
         let col_idx = self.arch.column_index(id)?;
         let info = self.registry.get_info(id)?;
         if info.type_id != std::any::TypeId::of::<T>() {
-            crate::warn_once!(
-                "DynItemMut::get_mut::<{}>: component id {:?} is registered as '{}' — type mismatch, returning None",
+            crate::anomaly!(
+                self.world,
+                crate::Severity::Error,
+                "DynItemMut::get_mut",
+                Some(self.entity),
+                Some(info.name),
+                "asked as `{}`, but component id {:?} is this type - type mismatch, returning None",
                 std::any::type_name::<T>(),
                 id,
-                info.name,
             );
             return None;
         }
@@ -5347,14 +5363,17 @@ mod dyn_query_tests {
     #[test]
     fn dyn_typed_get_type_mismatch_returns_none() {
         let mut world = World::new();
+        world.set_error_mode(crate::ErrorMode::Silent);
         let e = world.spawn((Hp(1), Mana(2)));
         let hp_id = world.component_id_by_name(type_name::<Hp>()).unwrap();
         let mana_id = world.component_id_by_name(type_name::<Mana>()).unwrap();
 
         let q = world.query_builder().read_id(hp_id).build().unwrap();
         let item = q.get(e).unwrap();
-        // Wrong T for the id — loud warn + None, never a reinterpreted value.
+        // Wrong T for the id — None, never a reinterpreted value, and an error reported through
+        // the world's handler (a caller bug: counted, and a panic in strict mode).
         assert!(item.get::<Mana>(hp_id).is_none());
+        assert_eq!(world.error_handler().counts().error, 1);
         // Component present on the archetype but not requested: still readable
         // (read path over shared &World — access is per-archetype, like Bevy's
         // FilteredEntityRef it is bounded by what the entity actually has).

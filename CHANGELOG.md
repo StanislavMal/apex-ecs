@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Fixed — the core's open debts closed before the first release (2026-12-14)
+
+- **A filtered snapshot names the relations it leaves out.** A relation with one end captured and the
+  other filtered out cannot be saved; it used to vanish without a word, and the captured end loaded
+  unattached. `WorldSnapshot::dropped_relations` (`DroppedRelation`: subject, target, kind name)
+  lists them, from `snapshot_with_filter`/`snapshot_opts` and `snapshot_entities` alike. It is a
+  report about the capture, not part of the document. New `World::relations_from(subject)`.
+- **A diff carries the order of children.** Swapped children, or a child inserted before the others,
+  came out of `apply_diff_to_snapshot` in the old order. A sibling group whose order applying would
+  get wrong is now carried whole (its old edges removed, its new ones added in order); the byte form
+  of a diff is unchanged.
+- **The JSON doors of the world read a type registered binary.** `World::component_json*`,
+  `set_component_json*` and `apply_component_json*` take the type's JSON fns, whichever format it was
+  registered with; only a type with context-dependent fns in one other format is refused.
+- **Misuse reports go through the world's error mode wherever there is a world:** a `DynItem` read
+  with the wrong type (an error), a template parameter for a component the prefab's root lacks, an
+  event a bridge received with no handler or could not decode, and the sends a bridge end dropped
+  (reported to that end's world on its next `apply_incoming`, once per reason).
+- **A template parameter whose value does not serialize refuses the prefab** — `instantiate` returns
+  `SerializeFailed` and leaves nothing spawned, rather than spawn with the prefab's value as though the
+  parameter were not set. `TemplateParams::json_override_failures` lists such parameters.
+- **`Commands` dropped with commands in them say so** for any command, not only for queued spawns;
+  `clear()` discards on purpose and says nothing.
+- **Breaking:** `BridgeStats` has private fields: make one with `Default`.
+
 ### Security — the core's dependency policy (2026-12-14)
 
 - `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and `crossbeam-epoch` 0.9.21
