@@ -794,7 +794,9 @@ where
     }
 }
 
-/// Per-system persistent state for an [`EventReader`] param (F4). Holds the
+/// Per-system persistent state for an [`EventReader`] param (F4), used when the
+/// function runs outside a scheduler (a scheduled system keeps its cursor in the
+/// store the scheduler installs, declared before its first run). Holds the
 /// system's own event cursor, created on first run and reused every frame so
 /// the read position survives across frames and FixedUpdate catch-up runs
 /// (`Send + Sync + Default + 'static` — [`EventCursor`] is a `Copy` `u32`).
@@ -824,9 +826,15 @@ impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
         ctx: &'w crate::world::SystemContext<'w>,
         state: &'w mut Self::State,
     ) -> EventReader<'w, E> {
-        // F4: reuse a persistent per-system cursor (in `state`) so reads resume
-        // across frames / FixedUpdate runs instead of restarting from zero.
-        ctx.event_reader_persistent::<E>(&mut state.cursor)
+        // A scheduled system's cursor lives in the store the scheduler filled before
+        // the system's first run, so events sent before that run wait for it. `state`
+        // keeps the cursor of a function run outside a scheduler. Either way the
+        // cursor persists (F4): reads resume across frames / FixedUpdate runs.
+        if ctx.event_cursors.is_some() {
+            ctx.event_reader_persistent_auto::<E>()
+        } else {
+            ctx.event_reader_persistent::<E>(&mut state.cursor)
+        }
     }
 }
 

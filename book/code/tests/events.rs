@@ -181,7 +181,7 @@ fn a_skipped_reader_keeps_its_events() {
     world.insert_resource(HitLog::default());
 
     // ANCHOR: gated_run
-    world.insert_resource(Awake(true));
+    world.insert_resource(Awake(false));
     let mut scheduler = Scheduler::new();
     scheduler.add_systems(StageLabel::Update, shoot_twice); // two hits a frame
     scheduler.add_systems(
@@ -190,15 +190,17 @@ fn a_skipped_reader_keeps_its_events() {
     );
     scheduler.compile_with_world(&world).unwrap();
 
-    scheduler.run(&mut world);
-    assert_eq!(world.resource::<HitLog>().0.len(), 2);
-
-    world.resource_mut::<Awake>().0 = false;
-    scheduler.run(&mut world); // skipped
+    scheduler.run(&mut world); // skipped from the very first frame
     scheduler.run(&mut world); // skipped
     world.resource_mut::<Awake>().0 = true;
     scheduler.run(&mut world); // runs: the four it missed and the two of this frame
-    assert_eq!(world.resource::<HitLog>().0.len(), 8);
+    assert_eq!(world.resource::<HitLog>().0.len(), 6);
+
+    world.resource_mut::<Awake>().0 = false;
+    scheduler.run(&mut world); // skipped again
+    world.resource_mut::<Awake>().0 = true;
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<HitLog>().0.len(), 10);
     // ANCHOR_END: gated_run
 }
 
@@ -275,14 +277,13 @@ fn events_sent_from_outside_the_systems() {
     scheduler.add_systems(StageLabel::Update, log_hits);
 
     world.send_event(Hit { target, damage: 4 }); // from outside every system
-    world.flush_all_events(); // no system sends Hit, so no stage makes it readable
     scheduler.run(&mut world);
     assert_eq!(world.resource::<HitLog>().0, vec![4]);
     // ANCHOR_END: from_outside_run
 }
 
 #[test]
-fn events_from_outside_wait_for_a_flush() {
+fn events_from_outside_are_read_once() {
     let mut world = World::new();
     world.add_event::<Hit>();
     world.insert_resource(HitLog::default());
@@ -294,9 +295,10 @@ fn events_from_outside_wait_for_a_flush() {
     world.send_event(Hit { target, damage: 4 });
     scheduler.run(&mut world);
     scheduler.run(&mut world);
-    assert!(world.resource::<HitLog>().0.is_empty());
+    assert_eq!(world.resource::<HitLog>().0, vec![4]);
 }
 
+// ANCHOR: removed_systems
 fn put_out(commands: &mut Commands, burning: Query<Entity, With<Burning>>) {
     for torch in burning.iter() {
         commands.entity(torch).remove::<Burning>();
@@ -309,19 +311,23 @@ struct PutOut(usize);
 fn count_put_out(mut removed: EventReader<Removed<Burning>>, mut count: ResMut<PutOut>) {
     count.0 += removed.read().into_iter().count();
 }
+// ANCHOR_END: removed_systems
 
 #[test]
-fn removals_do_not_reach_systems_by_themselves() {
+fn removals_reach_a_later_stage_of_the_same_frame() {
     let mut world = World::new();
-    world.track_removals::<Burning>();
     world.insert_resource(PutOut::default());
     world.spawn(Burning);
     world.spawn(Burning);
+    // ANCHOR: removed_run
+    world.track_removals::<Burning>();
     let mut scheduler = Scheduler::new();
     scheduler.add_systems(StageLabel::Update, put_out);
     scheduler.add_systems(StageLabel::PostUpdate, count_put_out);
-    for _ in 0..3 {
-        scheduler.run(&mut world);
-    }
-    assert_eq!(world.resource::<PutOut>().0, 0);
+
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<PutOut>().0, 2); // removed in Update, read in PostUpdate
+    // ANCHOR_END: removed_run
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<PutOut>().0, 2, "each removal read once");
 }

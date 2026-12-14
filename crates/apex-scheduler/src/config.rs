@@ -27,6 +27,9 @@ pub(crate) enum SystemConfigKind {
     ParClosure {
         access: AccessDescriptor,
         func: Box<dyn FnMut(SystemContext<'_>) + Send + Sync>,
+        /// Event types the body reads on every run (a plain fn's `EventReader<E>`
+        /// parameters); empty for a closure with a hand-declared access.
+        reads: Vec<(std::any::TypeId, &'static str)>,
     },
 }
 
@@ -159,9 +162,20 @@ impl SystemConfig {
         impl<S: AutoSystem + 'static> ParSystem for Adapter<S> {
             fn access() -> AccessDescriptor { unreachable!() }
             fn run(&mut self, ctx: SystemContext<'_>) {
+                let world = ctx.world_ref();
                 // F4b: install the persistent cursor store (single-task ⇒ no alias).
                 let ctx = unsafe { ctx.with_event_cursors(std::ptr::addr_of_mut!(self.cursors)) };
                 self.inner.run(ctx);
+                // Running is reading (see `AutoSystemAdapter::run`).
+                unsafe { self.cursors.finish_run(world) };
+            }
+            fn declare_event_readers(&mut self, world: &mut apex_core::world::World) {
+                self.cursors.declare(world, &S::Events::event_accesses().reads_event);
+            }
+            fn release_event_readers(
+                &mut self,
+            ) -> Vec<(std::any::TypeId, apex_core::events::EventCursor)> {
+                self.cursors.take_all()
             }
         }
         Self {
@@ -222,6 +236,7 @@ impl SystemConfig {
         F: apex_core::SystemParamFunction<M>,
     {
         let mut access = <F::Param as apex_core::SystemParam>::access();
+        let reads = access.reads_event.clone();
         // W3-4: a closure with captures = state → no ASD row-split
         // (an fn-item is a ZST, not affected).
         if std::mem::size_of::<F>() > 0 {
@@ -246,7 +261,7 @@ impl SystemConfig {
             });
         Self {
             name: apex_core::short_system_name::<F>().to_string(),
-            kind: SystemConfigKind::ParClosure { access, func },
+            kind: SystemConfigKind::ParClosure { access, func, reads },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
             has_deferred,
@@ -270,6 +285,7 @@ impl SystemConfig {
             kind: SystemConfigKind::ParClosure {
                 access,
                 func: Box::new(f),
+                reads: Vec::new(),
             },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
@@ -291,7 +307,7 @@ impl SystemConfig {
         }
         Self {
             name: name.into(),
-            kind: SystemConfigKind::ParClosure { access, func: Box::new(f) },
+            kind: SystemConfigKind::ParClosure { access, func: Box::new(f), reads: Vec::new() },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
             has_deferred: false,

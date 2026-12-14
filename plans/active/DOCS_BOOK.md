@@ -115,3 +115,8 @@
   перерегистрирует Lua-системы каждый кадр, `remove_system` теряет `last_run` → `Changed:`/`Added:` в Lua
   видят всё на каждом кадре (`[2, 2, 2]`), план пересобирается каждый кадр; `SCRIPTABLE-MLUA-PATH` —
   деривация пишет `mlua::…`, пользователю нужна своя зависимость `mlua`.
+- **2026-12-14 — находки ядра чинятся (по просьбе пользователя), события первыми.** `EVENTS-OUTSIDE-SEND`
+  и `EVENTS-FIRST-RUN` закрыты в ядре; главы Events, Isolated worlds, Scripting with Lua больше не велят
+  звать `flush_all_events`; фиксаторы дефекта (`events_from_outside_wait_for_a_flush` ×2,
+  `removals_do_not_reach_systems_by_themselves`, `events_from_lua_wait_for_a_flush`) переписаны в
+  утверждения правильного поведения; `gated_run` теперь начинает со спящего читателя (6, затем 10).

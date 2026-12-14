@@ -45,9 +45,9 @@ In `system!`, a reader is `&[E]` (or `EventReader<E>`) and a writer `&mut Vec<E>
 
 ## A system that does not run
 
-A reader keeps its events until it runs. A system that has run before and is then skipped by the
-scheduler - its run condition is false - finds everything that was sent meanwhile when it runs
-again:
+A reader keeps its events until it runs. A system the scheduler skips - its run condition is false
+- finds everything that was sent meanwhile when it does run, whether it has run before or is
+skipped from the very first frame:
 
 ```rust
 {{#include ../code/tests/events.rs:gated}}
@@ -74,10 +74,9 @@ change tick:
 `send_event` registers the type when it has to; `event_reader` does not, so a type that nothing
 has sent yet needs `add_event`.
 
-The scheduler makes readable only the types its systems declare they send, plus every type after a
-stage that holds an exclusive system. An event that no system sends - one sent into the world
-between frames, or arriving over a bridge from another world - waits until something flushes the
-queues. In the current release, call `flush_all_events` after sending it:
+An event sent from outside every system - into the world between frames, or arriving over a bridge
+from another world - is part of the next frame: the scheduler makes it readable when the run
+starts, and the readers of that frame see it:
 
 ```rust
 {{#include ../code/tests/events.rs:from_outside}}
@@ -97,6 +96,13 @@ them for a type; each removal, or despawn of an entity that had the component, b
 {{#include ../code/tests/events.rs:removed}}
 ```
 
-The world sends `Removed<T>` itself, so no system declares it, and today the scheduler does not make
-it readable: a system that reads `Removed<T>` receives nothing. Read removals as above, after
-`advance_frame` or `flush_all_events`. This is a known limitation of the current release.
+Under a scheduler, removals made by a stage's commands reach the systems of the later stages of the
+same frame:
+
+```rust
+{{#include ../code/tests/events.rs:removed_systems}}
+```
+
+```rust
+{{#include ../code/tests/events.rs:removed_run}}
+```

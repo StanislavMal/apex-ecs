@@ -163,7 +163,7 @@ fn effects() -> Result<(), ScriptError> {
 }
 
 #[test]
-fn events_from_lua_wait_for_a_flush() -> Result<(), ScriptError> {
+fn events_from_lua() -> Result<(), ScriptError> {
     let (mut world, mut engine) = setup();
     world.insert_resource(Score { value: 0 });
     engine.load_script_str("effects", EFFECTS)?;
@@ -174,10 +174,9 @@ fn events_from_lua_wait_for_a_flush() -> Result<(), ScriptError> {
     scheduler.add_systems(StageLabel::PostUpdate, count_hits);
 
     scheduler.run(&mut world);
-    assert!(world.resource::<Hits>().0.is_empty()); // not readable yet
-    world.flush_all_events();
+    assert_eq!(world.resource::<Hits>().0, vec![7]); // sent in Update, read in PostUpdate
     scheduler.run(&mut world);
-    assert_eq!(world.resource::<Hits>().0, vec![7]); // the first frame's hit
+    assert_eq!(world.resource::<Hits>().0, vec![7, 7]); // one a frame, each read once
     // ANCHOR_END: lua_events
     Ok(())
 }

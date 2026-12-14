@@ -257,6 +257,16 @@ impl<T> Events<T> {
         self.cursors.iter().filter(|c| c.is_some()).count()
     }
 
+    /// Whether events were sent that no [`update()`](Self::update) has made readable
+    /// yet (including `send_sync` from a parallel context).
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .sync_pending
+                .get()
+                .is_some_and(|sync| !sync.lock().unwrap().is_empty())
+    }
+
     /// Pre-allocate capacity for the pending buffer.
     ///
     /// Lets you avoid repeated reallocations during bulk event sending.
@@ -1012,6 +1022,10 @@ pub trait AnyEventQueue: Any + Send + Sync {
     fn add_reader(&mut self) -> u32;
     /// Remove a reader.
     fn remove_reader(&mut self, reader_id: u32);
+    /// Move a reader's cursor to the end of the readable buffer.
+    fn advance_reader_to_end(&mut self, reader_id: u32);
+    /// Events sent that no `update` has made readable yet.
+    fn has_pending(&self) -> bool;
     /// Pre-allocate capacity for the pending buffer.
     fn reserve(&mut self, additional: usize);
 }
@@ -1043,6 +1057,14 @@ impl<T: Send + Sync + 'static> AnyEventQueue for Events<T> {
 
     fn remove_reader(&mut self, reader_id: u32) {
         Events::remove_reader(self, EventCursor(reader_id));
+    }
+
+    fn advance_reader_to_end(&mut self, reader_id: u32) {
+        Events::advance_reader_mut(self, &EventCursor(reader_id));
+    }
+
+    fn has_pending(&self) -> bool {
+        Events::has_pending(self)
     }
 
     fn reserve(&mut self, additional: usize) {
@@ -1217,6 +1239,46 @@ impl EventRegistry {
     /// Used when operating without a Scheduler.
     pub fn flush_all(&mut self) {
         self.update_all();
+    }
+
+    /// Make readable every queue that holds sent-but-unreadable events; a queue
+    /// with nothing pending is left as it is (its readable buffer is not collected).
+    pub fn flush_pending(&mut self) {
+        for cell in self.queues.values_mut() {
+            let queue = cell.0.get_mut();
+            if queue.has_pending() {
+                queue.update();
+            }
+        }
+    }
+
+    /// Register a reader on the queue of `type_id`; `None` if the type is not registered.
+    pub fn add_reader_by_type_id(&mut self, type_id: TypeId) -> Option<EventCursor> {
+        let cell = self.queues.get_mut(&type_id)?;
+        Some(EventCursor(cell.0.get_mut().add_reader()))
+    }
+
+    /// Remove a reader from the queue of `type_id` (no-op if the type is not registered).
+    pub fn remove_reader_by_type_id(&mut self, type_id: TypeId, cursor: EventCursor) {
+        if let Some(cell) = self.queues.get_mut(&type_id) {
+            cell.0.get_mut().remove_reader(cursor.0);
+        }
+    }
+
+    /// Move a reader of `type_id` to the end of the readable buffer, through a
+    /// shared registry.
+    ///
+    /// # Safety
+    /// The caller has exclusive access to this queue for the call: a system that
+    /// DECLARED a read of `type_id` (the scheduler serializes every other reader and
+    /// writer of the same event type against it).
+    pub unsafe fn advance_reader_to_end(&self, type_id: TypeId, cursor: EventCursor) {
+        if let Some(cell) = self.queues.get(&type_id) {
+            // SAFETY: provenance is the `UnsafeCell` interior (see `get_raw_ptr`);
+            // exclusivity is the caller's contract.
+            let queue: &mut Box<dyn AnyEventQueue> = unsafe { &mut *cell.0.get() };
+            queue.advance_reader_to_end(cursor.0);
+        }
     }
 
 }

@@ -65,9 +65,8 @@ fn a_world_on_another_thread() {
     to_sim.send_action_event(SpawnRocks(2));
 
     let worker = std::thread::spawn(move || {
-        from_main.apply_incoming(sim.world_mut()); // the events arrive, in order...
-        sim.world_mut().flush_all_events(); // ...and become readable
-        sim.tick();
+        from_main.apply_incoming(sim.world_mut()); // the events arrive, in order
+        sim.tick(); // and are read in this frame
         let rocks = sim.world_mut().entity_count();
         from_main.send_action(Box::new(move |world: &mut World| {
             world.insert_resource(RockCount(rocks));
@@ -81,7 +80,7 @@ fn a_world_on_another_thread() {
 }
 
 #[test]
-fn events_from_outside_wait_for_a_flush() {
+fn bridged_events_are_read_once() {
     let (to_sim, from_main) = WorldBridge::new();
     let mut sim = IsolatedWorld::new();
     sim.world_mut().add_event::<SpawnRocks>();
@@ -92,7 +91,7 @@ fn events_from_outside_wait_for_a_flush() {
     from_main.apply_incoming(sim.world_mut());
     sim.tick();
     sim.tick();
-    assert_eq!(sim.world_mut().entity_count(), 0); // no system sends SpawnRocks: no flush
+    assert_eq!(sim.world_mut().entity_count(), 3);
 }
 
 // ANCHOR: typed_event

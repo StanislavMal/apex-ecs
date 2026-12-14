@@ -42,11 +42,8 @@ stays behind: `WorldBridge::new()` returns two ends, each sending to the other.
 
 Messages wait in the bridge until the other side applies them, so the sender never touches the
 other world while it runs. Apply them at a moment of your choice - typically at the start of each
-frame, before `tick`.
-
-An event that arrives this way is sent from outside every system, and in the current release the
-scheduler does not make such an event readable by itself (chapter *Events*). Call
-`flush_all_events` after `apply_incoming`, as above.
+frame, before `tick`: an event that arrives this way is read by the systems of the next frame, like
+any event sent from outside the systems (chapter *Events*).
 
 ## Typed events
 

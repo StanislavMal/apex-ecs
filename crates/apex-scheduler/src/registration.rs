@@ -42,6 +42,8 @@ impl Scheduler {
             deterministic_overflow_count: 0,
             system_last_run: FxHashMap::default(),
             parallel_policy: ParallelPolicy::default(),
+            event_readers_declared: true,
+            released_event_readers: Vec::new(),
         }
     }
 
@@ -473,10 +475,7 @@ impl Scheduler {
         if std::mem::size_of::<F>() > 0 {
             access.stateful = true;
         }
-        let system = FnParSystem {
-            func: Box::new(func),
-            access: access.clone(),
-        };
+        let system = FnParSystem::new(Box::new(func), access.clone());
         let index = self.systems.len();
         self.systems.push(SystemDescriptor {
             id,
@@ -545,7 +544,7 @@ impl Scheduler {
         // provably confined to a query partition, so it must run single-task.
         access.stateful = true;
         let has_deferred = access.uses_commands;
-        let system = FnParSystem { func: Box::new(runner), access: access.clone() };
+        let system = FnParSystem::new(Box::new(runner), access.clone());
         self.push_descriptor(
             name.into(),
             SystemKind::Parallel { system: Box::new(system), access },
@@ -655,8 +654,13 @@ impl Scheduler {
             return false;
         };
 
-        // 1. Drop the descriptor, preserving the relative order of the rest.
-        self.systems.remove(index);
+        // 1. Drop the descriptor, preserving the relative order of the rest. Its event
+        //    cursors go back to their queues on the next run (that holds the world):
+        //    a cursor nobody advances would hold every later event of its type.
+        let mut removed = self.systems.remove(index);
+        if let SystemKind::Parallel { system, .. } = &mut removed.kind {
+            self.released_event_readers.extend(system.release_event_readers());
+        }
 
         // 2. Rebuild the id→index map and the seq/par index lists (positions of
         //    every system after `index` shifted down by one).
@@ -1218,16 +1222,13 @@ impl Scheduler {
                 });
                 self.seq_system_indices.push(index);
             }
-            SystemConfigKind::ParClosure { access, func } => {
+            SystemConfigKind::ParClosure { access, func, reads } => {
                 let access = access.merge(&cfg.condition_access);
                 self.systems.push(SystemDescriptor {
                     id,
                     name: cfg.name,
                     kind: SystemKind::Parallel {
-                        system: Box::new(FnParSystem {
-                            func,
-                            access: access.clone(),
-                        }),
+                        system: Box::new(FnParSystem::with_reads(func, access.clone(), reads)),
                         access,
                     },
                     after: Vec::new(),
@@ -1263,6 +1264,27 @@ impl Scheduler {
         // across recompiles (see the configure_stages_persists_across_compiles test).
         self.execution_plan = None;
         self.graph_dirty = true;
+        self.event_readers_declared = false;
+    }
+
+    /// Before a run: release the event cursors of removed systems, give every new
+    /// declared reader its cursor (EVENTS-FIRST-RUN), and make readable the events
+    /// sent since the last stage flush - from outside the systems, between frames
+    /// (EVENTS-OUTSIDE-SEND). Readers are declared first, so the flush retains the
+    /// events for them.
+    pub(crate) fn prepare_events(&mut self, world: &mut World) {
+        for (tid, cursor) in self.released_event_readers.drain(..) {
+            world.remove_event_reader_by_type_id(tid, cursor);
+        }
+        if !self.event_readers_declared {
+            for sys in &mut self.systems {
+                if let SystemKind::Parallel { system, .. } = &mut sys.kind {
+                    system.declare_event_readers(world);
+                }
+            }
+            self.event_readers_declared = true;
+        }
+        world.flush_pending_events();
     }
 
     /// Control automatic event-based ordering.

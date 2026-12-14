@@ -356,9 +356,9 @@ impl World {
     /// around" between clamp passes (PE-C7).
     const TICK_CHECK_INTERVAL: u32 = 1 << 26;
 
-    /// Advances the global tick. **Does not flush events** — that is the
-    /// Scheduler's responsibility. For use without a Scheduler, call
-    /// [`flush_all_events()`](Self::flush_all_events) manually.
+    /// Advances the global tick. **Does not flush events** — the scheduler makes
+    /// them readable at the start of a run and after every stage. For use without a
+    /// Scheduler, call [`flush_all_events()`](Self::flush_all_events) manually.
     pub fn tick(&mut self) {
         self.current_tick.0 = self.current_tick.0.wrapping_add(1);
         if self.current_tick.0.is_multiple_of(Self::TICK_CHECK_INTERVAL) {
@@ -453,6 +453,30 @@ impl World {
     /// Flush all events. Used when running without a Scheduler.
     pub fn flush_all_events(&mut self) {
         self.events.flush_all();
+    }
+
+    /// Make readable every event sent so far that no flush has reached yet, on
+    /// every queue; a queue with nothing pending keeps its readable buffer as it is.
+    ///
+    /// The scheduler calls it at the start of a run and after every stage, so an
+    /// event sent from outside the systems - between frames, through a bridge, by
+    /// the world itself (`Removed<T>`) or by a script's commands - reaches the
+    /// readers of the same frame. Without a scheduler use
+    /// [`advance_frame`](Self::advance_frame) or
+    /// [`flush_all_events`](Self::flush_all_events).
+    pub fn flush_pending_events(&mut self) {
+        self.events.flush_pending();
+    }
+
+    /// Remove a reader registered by type id (the scheduler releases the cursors of
+    /// a removed system). No-op if the type is not registered.
+    #[doc(hidden)]
+    pub fn remove_event_reader_by_type_id(
+        &mut self,
+        type_id: TypeId,
+        cursor: crate::events::EventCursor,
+    ) {
+        self.events.remove_reader_by_type_id(type_id, cursor);
     }
 
     /// End the frame: **flush all events + advance the change-tick**.
@@ -2982,6 +3006,52 @@ impl EventCursors {
             &mut self.slots.last_mut().unwrap().1
         }
     }
+
+    /// Give every declared read type its cursor now, before the system first runs.
+    ///
+    /// A cursor created lazily on the first run would not exist while the queue is
+    /// flushed before that run, and a queue with no cursor treats its events as read
+    /// by everyone: a system gated off from the first frame, or one whose stage
+    /// comes after a flush, lost what was sent before it ran (ADR-010's no-loss
+    /// promise held only for a reader that had already run). The scheduler calls
+    /// this when it builds the plan. A type not registered yet keeps the lazy path.
+    #[doc(hidden)]
+    pub fn declare(&mut self, world: &mut World, reads: &[(TypeId, &'static str)]) {
+        for &(tid, _) in reads {
+            let slot = self.slot_for(tid);
+            if slot.is_none() {
+                *slot = world.events.add_reader_by_type_id(tid);
+            }
+        }
+    }
+
+    /// Take every cursor out of the store (the system is being removed: its cursors
+    /// must be released, or they pin the queues' retention forever).
+    #[doc(hidden)]
+    pub fn take_all(&mut self) -> Vec<(TypeId, crate::events::EventCursor)> {
+        self.slots
+            .drain(..)
+            .filter_map(|(tid, c)| c.map(|c| (tid, c)))
+            .collect()
+    }
+
+    /// "Running is reading" for every declared reader of a system that ran - also
+    /// one its body never built (a hand-written `AutoSystem` declaring `Listen<E>`).
+    /// A reader the body did build has already advanced on drop; this is idempotent.
+    ///
+    /// # Safety
+    /// Called right after the system's run, while the scheduler still holds every
+    /// other reader and writer of these event types off (a declared event read
+    /// conflicts with every other access to the same queue).
+    #[doc(hidden)]
+    pub unsafe fn finish_run(&self, world: &World) {
+        for &(tid, cursor) in &self.slots {
+            if let Some(cursor) = cursor {
+                // SAFETY: the caller's contract - exclusive access to these queues.
+                unsafe { world.events.advance_reader_to_end(tid, cursor) };
+            }
+        }
+    }
 }
 
 pub struct SystemContext<'w> {
@@ -3165,7 +3235,7 @@ impl<'w> SystemContext<'w> {
     /// API (a typed system declares access as parameters instead).
     #[doc(hidden)]
     #[inline]
-    pub fn world_ref(&self) -> &World {
+    pub fn world_ref(&self) -> &'w World {
         self.sub_worlds[0].world()
     }
 

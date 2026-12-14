@@ -134,6 +134,8 @@ impl Scheduler {
             self.compile().expect("Failed to compile schedule");
         }
 
+        self.prepare_events(world);
+
         // Compute the system → archetype mapping for the SubWorld.
         self.compute_archetype_indices(world);
 
@@ -167,6 +169,7 @@ impl Scheduler {
         if self.execution_plan.is_none() {
             self.compile().expect("Failed to compile schedule");
         }
+        self.prepare_events(unsafe { &mut *world_ptr });
 
         let plan = self.execution_plan.as_ref().unwrap();
 
@@ -1198,12 +1201,17 @@ impl Scheduler {
 
 /// Per-stage event flush: makes the events sent on this stage readable from the next one.
 /// A stage with an exclusive system flushes every queue — such a system declares no event
-/// writes but may send any event through `&mut World` (ADR-023); otherwise only the
-/// declared `writes_event` types are flushed.
+/// writes but may send any event through `&mut World` (ADR-023). Otherwise the declared
+/// `writes_event` types are flushed, and so is every other queue holding pending events:
+/// those come from outside the declared writers — `Removed<T>` sent while the stage's
+/// commands were applied, a script's `emit_event` command, a bridge (EVENTS-OUTSIDE-SEND).
 fn flush_stage_events(world: &mut World, emit_event_types: &[TypeId], flush_all: bool) {
     if flush_all {
         world.flush_all_events();
-    } else if !emit_event_types.is_empty() {
+        return;
+    }
+    if !emit_event_types.is_empty() {
         world.flush_events_by_type(emit_event_types);
     }
+    world.flush_pending_events();
 }

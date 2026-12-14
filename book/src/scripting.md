@@ -111,9 +111,8 @@ of them are deferred, like `Commands`, and applied after the stage:
 
 `spawn_entity` does not return the new entity: it does not exist until the stage ends.
 
-An event a Lua system sends is sent from outside every Rust system, and in the current release the
-scheduler does not make such an event readable by itself (chapter *Events*). Call
-`flush_all_events` between frames; the Rust readers then see it on the next frame:
+An event a Lua system sends becomes readable after its stage, like the commands: a Rust system of a
+later stage reads it in the same frame:
 
 ```rust
 {{#include ../code/tests/scripting.rs:count_hits}}

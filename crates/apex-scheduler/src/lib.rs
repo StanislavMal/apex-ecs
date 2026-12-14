@@ -541,6 +541,20 @@ pub(crate) trait ParSystem: Send + Sync {
     {
         std::any::type_name::<Self>()
     }
+    /// Give each event type this system declares reading its cursor before the first
+    /// run (EVENTS-FIRST-RUN). Only systems whose every run reads all their declared
+    /// types implement it: a cursor nobody advances would hold the queue forever.
+    fn declare_event_readers(&mut self, _world: &mut World) {}
+    /// Hand back the system's event cursors (it is being removed).
+    fn release_event_readers(&mut self) -> Vec<(TypeId, apex_core::events::EventCursor)> {
+        Vec::new()
+    }
+}
+
+/// The event types an `AutoSystem` declares reading (`Listen<E>`), without the
+/// reads its run conditions add to the descriptor.
+fn auto_system_reads<S: AutoSystem>() -> Vec<(TypeId, &'static str)> {
+    S::Events::event_accesses().reads_event
 }
 
 // ── AutoSystem → ParSystem adapter ────────────────────────────
@@ -568,11 +582,16 @@ impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
     }
 
     fn run(&mut self, ctx: SystemContext<'_>) {
+        let world = ctx.world_ref();
         // F4b: install this system's persistent cursor store. SAFETY: `cursors` is
         // owned by `self` (alive for the whole run) and an event-reading system is
         // forced single-task (`stateful`), so no other task aliases the store.
         let ctx = unsafe { ctx.with_event_cursors(std::ptr::addr_of_mut!(self.cursors)) };
         self.inner.run(ctx);
+        // Running is reading - also for a declared reader the body never built.
+        // SAFETY: a declared event read conflicts with every other access to that
+        // queue, so the scheduler still holds them off.
+        unsafe { self.cursors.finish_run(world) };
     }
 
     fn name() -> &'static str
@@ -580,6 +599,14 @@ impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
         Self: Sized,
     {
         S::name()
+    }
+
+    fn declare_event_readers(&mut self, world: &mut World) {
+        self.cursors.declare(world, &auto_system_reads::<S>());
+    }
+
+    fn release_event_readers(&mut self) -> Vec<(TypeId, apex_core::events::EventCursor)> {
+        self.cursors.take_all()
     }
 }
 
@@ -589,6 +616,36 @@ struct FnParSystem {
     func: Box<dyn FnMut(SystemContext<'_>) + Send + Sync>,
     #[allow(dead_code)]
     access: AccessDescriptor,
+    /// The event types a plain-fn system reads through its `EventReader<E>`
+    /// parameters - built on every run, so a cursor declared for them before the
+    /// first run is always advanced. Empty for a closure with a hand-declared access
+    /// (whether its body reads what it declares is not known).
+    reads: Vec<(TypeId, &'static str)>,
+    /// The system's persistent event cursors, installed into the context per run: the
+    /// cursors of `reads`, declared before the first run, and those a hand-declared
+    /// reader creates when it first reads.
+    cursors: apex_core::EventCursors,
+    /// The access declares event reads: install `cursors` (such a system is never
+    /// row-split, so one task holds `self`).
+    reads_events: bool,
+}
+
+impl FnParSystem {
+    fn new(
+        func: Box<dyn FnMut(SystemContext<'_>) + Send + Sync>,
+        access: AccessDescriptor,
+    ) -> Self {
+        Self::with_reads(func, access, Vec::new())
+    }
+
+    fn with_reads(
+        func: Box<dyn FnMut(SystemContext<'_>) + Send + Sync>,
+        access: AccessDescriptor,
+        reads: Vec<(TypeId, &'static str)>,
+    ) -> Self {
+        let reads_events = !access.reads_event.is_empty() || !reads.is_empty();
+        Self { func, access, reads, cursors: apex_core::EventCursors::default(), reads_events }
+    }
 }
 
 impl ParSystem for FnParSystem {
@@ -599,7 +656,26 @@ impl ParSystem for FnParSystem {
         AccessDescriptor::new()
     }
     fn run(&mut self, ctx: SystemContext<'_>) {
+        if !self.reads_events {
+            // A row-split stateless system lands here from several tasks at once:
+            // touch nothing of `self` but the closure.
+            (self.func)(ctx);
+            return;
+        }
+        // A system with event readers is never row-split (`has_events`), so this
+        // task is the only one holding `self`. SAFETY: as in `AutoSystemAdapter::run`.
+        let ctx = unsafe { ctx.with_event_cursors(std::ptr::addr_of_mut!(self.cursors)) };
         (self.func)(ctx);
+    }
+
+    fn declare_event_readers(&mut self, world: &mut World) {
+        if !self.reads.is_empty() {
+            self.cursors.declare(world, &self.reads);
+        }
+    }
+
+    fn release_event_readers(&mut self) -> Vec<(TypeId, apex_core::events::EventCursor)> {
+        self.cursors.take_all()
     }
 }
 
@@ -983,6 +1059,12 @@ pub struct Scheduler {
     /// entity floor. Default `CostModel` (measured-EMA adaptive); `Fixed` opts out of
     /// the EMA gates for a deterministic, measurement-free entity heuristic.
     parallel_policy: ParallelPolicy,
+
+    /// Every system's declared event readers hold their cursors (cleared by any
+    /// change to the system set; see `prepare_events`).
+    event_readers_declared: bool,
+    /// Cursors of removed systems, returned to their queues on the next run.
+    released_event_readers: Vec<(TypeId, apex_core::events::EventCursor)>,
 }
 
 

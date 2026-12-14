@@ -359,10 +359,12 @@ fn script_system_resource_and_event_apply_through_commands() {
         Some(&Score { value: 42 }),
         "the script system's resource write was applied via the per-system Commands slot"
     );
+    // Readable, not merely queued: the stage flush reaches an event no system declares
+    // writing (EVENTS-OUTSIDE-SEND - `len()` counted it while it sat unreadable forever).
     assert_eq!(
-        world.events::<Damage>().len(),
+        world.events::<Damage>().len_readable(),
         1,
-        "the script system's emitted event reached the world's Damage buffer"
+        "the script system's emitted event is readable after its stage"
     );
 }
 

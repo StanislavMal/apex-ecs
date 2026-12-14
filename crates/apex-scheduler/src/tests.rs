@@ -3889,3 +3889,28 @@
         sched.run(&mut world);
         assert_eq!(READ.load(Ordering::SeqCst), 1);
     }
+
+    /// A removed system gives its declared event cursor back to the queue on the next run:
+    /// a cursor nobody advances would hold every later event of its type.
+    #[test]
+    fn a_removed_reader_releases_its_event_cursor() {
+        #[derive(Clone, Copy)]
+        struct Tick9;
+        fn reader(mut r: EventReader<Tick9>) {
+            let _ = r.read();
+        }
+        let mut world = World::new();
+        world.add_event::<Tick9>();
+        let mut sched = Scheduler::new();
+        sched.add_systems(StageLabel::Update, reader);
+        let id = sched.last_added_system_id.expect("the reader was added");
+        sched.run(&mut world);
+        assert_eq!(world.events::<Tick9>().reader_count(), 1, "declared before its first run");
+        assert!(sched.remove_system(id));
+        for _ in 0..3 {
+            world.send_event(Tick9);
+            sched.run(&mut world);
+        }
+        assert_eq!(world.events::<Tick9>().reader_count(), 0);
+        assert_eq!(world.events::<Tick9>().retained_ticks(), 0);
+    }
