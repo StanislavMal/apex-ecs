@@ -201,7 +201,8 @@ fn register_par_for_each_demo(sched: &mut Scheduler) {
             "demo_intra_par",
             access_desc!(write<Position>, read<Velocity>).par_for_each_used(),
             |ctx| {
-                ctx.query_unchecked::<(&Velocity, &mut Position)>()
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<(&Velocity, &mut Position)>() }
                     .par_for_each_mut(|_, (vel, mut pos)| {
                         pos.x += vel.x * 0.016;
                         pos.y += vel.y * 0.016;

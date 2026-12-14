@@ -252,11 +252,15 @@ impl SystemConfig {
             Box::new(move |ctx: SystemContext<'_>| {
                 // E5: parameter skip-semantics (Single<Q> etc.) — Bevy
                 // validate_param: an invalid parameter silently skips the frame.
-                if !<F::Param as apex_core::SystemParam>::validate(&ctx) {
+                // SAFETY: this system's declared access IS `F::Param::access()` (built from it
+                // above), so the scheduler runs nothing conflicting beside it; the validation's
+                // borrows end before `get_param` takes its own.
+                if !unsafe { <F::Param as apex_core::SystemParam>::validate(&ctx) } {
                     return;
                 }
+                // SAFETY: as above; `item` is the only borrow taken from `ctx`.
                 let item =
-                    <F::Param as apex_core::SystemParam>::get_param(&ctx, &mut state);
+                    unsafe { <F::Param as apex_core::SystemParam>::get_param(&ctx, &mut state) };
                 f.run(item);
             });
         Self {

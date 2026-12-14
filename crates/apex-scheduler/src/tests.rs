@@ -131,7 +131,8 @@
         type Resources = ();
         type Events = ();
         fn run(&mut self, ctx: SystemContext<'_>) {
-            ctx.query_unchecked::<Self::Query>().for_each_mut(|_, (vel, mut pos)| {
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.query_unchecked::<Self::Query>() }.for_each_mut(|_, (vel, mut pos)| {
                 pos.x += vel.x;
                 pos.y += vel.y;
             });
@@ -144,7 +145,8 @@
         type Resources = ();
         type Events = ();
         fn run(&mut self, ctx: SystemContext<'_>) {
-            ctx.query_unchecked::<Self::Query>().for_each_mut(|_, mut hp| {
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.query_unchecked::<Self::Query>() }.for_each_mut(|_, mut hp| {
                 hp.0 = hp.0.max(0.0);
             });
         }
@@ -515,7 +517,8 @@
                 AccessDescriptor::new().read::<Vel>().write::<Pos>()
             }
             fn run(&mut self, ctx: SystemContext<'_>) {
-                ctx.query_unchecked::<(&Vel, &mut Pos)>()
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
                     .for_each_mut(|_, (vel, mut pos)| {
                         pos.x += vel.x;
                         pos.y += vel.y;
@@ -625,7 +628,8 @@
             access_desc!(read<DeltaTime>, read<Vel>, write<Pos>),
             |ctx: SystemContext<'_>| {
                 let dt = ctx.resource::<DeltaTime>();
-                ctx.query_unchecked::<(&Vel, &mut Pos)>()
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
                     .for_each_mut(|_, (vel, mut pos)| {
                         pos.x += vel.x * (*dt).0;
                         pos.y += vel.y * (*dt).0;
@@ -1313,7 +1317,8 @@
             type Events = ();
             fn run(&mut self, ctx: SystemContext<'_>) {
                 let mut n = 0usize;
-                ctx.query_unchecked::<Self::Query>().for_each(|_, _| n += 1);
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<Self::Query>() }.for_each(|_, _| n += 1);
                 self.0.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
             }
         }
@@ -1327,7 +1332,8 @@
             type Resources = ();
             type Events = ();
             fn run(&mut self, ctx: SystemContext<'_>) {
-                ctx.query_unchecked::<Self::Query>().for_each_mut(|_, mut hp| hp.0 += 1.0);
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<Self::Query>() }.for_each_mut(|_, mut hp| hp.0 += 1.0);
             }
         }
 
@@ -3319,7 +3325,8 @@
             access_desc!(write<Counter>),
             move |ctx: SystemContext<'_>| {
                 runs_in.set(runs_in.get() + 1);
-                ctx.query_unchecked::<&mut Counter>()
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<&mut Counter>() }
                     .for_each_mut(|_, mut c| c.0 += 1);
             },
         );
@@ -3345,7 +3352,8 @@
 
         let mut sched = Scheduler::new();
         sched.add_dynamic_system("set", access_desc!(write<Val>), |ctx: SystemContext<'_>| {
-            ctx.query_unchecked::<&mut Val>().for_each_mut(|_, mut v| v.0 = 42);
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.query_unchecked::<&mut Val>() }.for_each_mut(|_, mut v| v.0 = 42);
         });
 
         sched.run(&mut world);
@@ -3371,10 +3379,12 @@
 
         let mut sched = Scheduler::new();
         let add_ten = sched.add_dynamic_system("add_ten", access_desc!(write<Val>), |ctx: SystemContext<'_>| {
-            ctx.query_unchecked::<&mut Val>().for_each_mut(|_, mut v| v.0 += 10);
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.query_unchecked::<&mut Val>() }.for_each_mut(|_, mut v| v.0 += 10);
         });
         sched.add_dynamic_system("add_one", access_desc!(write<Val>), |ctx: SystemContext<'_>| {
-            ctx.query_unchecked::<&mut Val>().for_each_mut(|_, mut v| v.0 += 1);
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.query_unchecked::<&mut Val>() }.for_each_mut(|_, mut v| v.0 += 1);
         });
 
         sched.run(&mut world);
@@ -3415,7 +3425,8 @@
             "lua_bump",
             access_desc!(write<Hp>),
             |ctx: SystemContext<'_>| {
-                ctx.query_unchecked::<&mut Hp>().for_each_mut(|_, mut h| h.0 += 1);
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<&mut Hp>() }.for_each_mut(|_, mut h| h.0 += 1);
             },
         );
 
@@ -3455,13 +3466,15 @@
 
         let mut sched = Scheduler::new();
         sched.add_dynamic_system("rust_a", access_desc!(write<A>), |ctx: SystemContext<'_>| {
-            ctx.query_unchecked::<&mut A>().for_each_mut(|_, mut a| a.0 += 1);
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.query_unchecked::<&mut A>() }.for_each_mut(|_, mut a| a.0 += 1);
         });
         sched.add_dynamic_nonsend_system(
             "lua_b",
             access_desc!(write<B>),
             |ctx: SystemContext<'_>| {
-                ctx.query_unchecked::<&mut B>().for_each_mut(|_, mut b| b.0 += 1);
+                // SAFETY: declared by this system; nothing else borrows it here.
+                unsafe { ctx.query_unchecked::<&mut B>() }.for_each_mut(|_, mut b| b.0 += 1);
             },
         );
 
@@ -3525,7 +3538,8 @@
                         }
                         std::thread::yield_now();
                     }
-                    ctx.query_unchecked::<&mut B>().for_each_mut(|_, mut b| b.0 += 1);
+                    // SAFETY: declared by this system; nothing else borrows it here.
+                    unsafe { ctx.query_unchecked::<&mut B>() }.for_each_mut(|_, mut b| b.0 += 1);
                 },
             );
             sched.add_dynamic_system(
@@ -3533,7 +3547,8 @@
                 access_desc!(write<A>),
                 move |ctx: SystemContext<'_>| {
                     flag_p.store(true, Ordering::SeqCst);
-                    ctx.query_unchecked::<&mut A>().for_each_mut(|_, mut a| a.0 += 1);
+                    // SAFETY: declared by this system; nothing else borrows it here.
+                    unsafe { ctx.query_unchecked::<&mut A>() }.for_each_mut(|_, mut a| a.0 += 1);
                 },
             );
             sched.run(&mut world);

@@ -206,7 +206,8 @@ fn a_dynamic_reader_reads_each_event_once_under_retention() {
         "dynamic_reader",
         AccessDescriptor::new().read_event::<Ping>(),
         move |ctx: SystemContext<'_>| {
-            let mut r = ctx.event_reader_persistent_auto::<Ping>();
+            // SAFETY: declared by this system; nothing else borrows it here.
+            let mut r = unsafe { ctx.event_reader_persistent_auto::<Ping>() };
             c.fetch_add(r.read().as_slice().len(), std::sync::atomic::Ordering::SeqCst);
         },
         StageLabel::PostUpdate,

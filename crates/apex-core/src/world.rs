@@ -1245,7 +1245,11 @@ impl World {
     /// not blessed API — prefer the `&mut self` [`event_reader`](Self::event_reader).
     #[doc(hidden)]
     #[inline]
-    pub fn event_reader_unchecked<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
+    /// # Safety
+    /// No other access to `T`'s queue - on this thread or another sharing this `&World` - is
+    /// live while the result is (UNCHECKED-ESCAPES: as a safe fn, two calls on one `&World` were
+    /// two live writers of one queue).
+    pub unsafe fn event_reader_unchecked<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         unsafe {
             let ptr = self
                 .event_queue_ptr::<T>()
@@ -1262,7 +1266,11 @@ impl World {
     /// [`event_writer`](Self::event_writer).
     #[doc(hidden)]
     #[inline]
-    pub fn event_writer_unchecked<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
+    /// # Safety
+    /// No other access to `T`'s queue - on this thread or another sharing this `&World` - is
+    /// live while the result is (UNCHECKED-ESCAPES: as a safe fn, two calls on one `&World` were
+    /// two live writers of one queue).
+    pub unsafe fn event_writer_unchecked<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
         unsafe {
             let ptr = self
                 .event_queue_ptr::<T>()
@@ -3298,7 +3306,12 @@ impl<'w> SystemContext<'w> {
     /// from docs: an internal escape, not blessed API (mirrors `Query::new_unchecked`).
     #[doc(hidden)]
     #[inline]
-    pub fn query_unchecked<Q: WorldQuery>(&self) -> crate::query::Query<'_, '_, Q> {
+    /// # Safety
+    /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
+    /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
+    /// and no other borrow of the same data taken from this context is live while the result is
+    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    pub unsafe fn query_unchecked<Q: WorldQuery>(&self) -> crate::query::Query<'_, '_, Q> {
         // D6: per-system change-detection base (see `query`).
         let last_run = self.last_run;
         // SAFETY: the caller guarantees the access was declared (see doc); the
@@ -3329,7 +3342,12 @@ impl<'w> SystemContext<'w> {
     /// validated. `#[doc(hidden)]`: an internal escape, not blessed API.
     #[doc(hidden)]
     #[inline]
-    pub fn resource_mut_unchecked<T: Send + Sync + 'static>(&self) -> ResMut<'_, T> {
+    /// # Safety
+    /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
+    /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
+    /// and no other borrow of the same data taken from this context is live while the result is
+    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    pub unsafe fn resource_mut_unchecked<T: Send + Sync + 'static>(&self) -> ResMut<'_, T> {
         unsafe {
             let world = self.world();
             let (ptr, tick) = world
@@ -3349,7 +3367,12 @@ impl<'w> SystemContext<'w> {
     /// caveat: declared access required, internal escape.
     #[doc(hidden)]
     #[inline]
-    pub fn try_resource_mut_unchecked<T: Send + Sync + 'static>(&self) -> Option<ResMut<'_, T>> {
+    /// # Safety
+    /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
+    /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
+    /// and no other borrow of the same data taken from this context is live while the result is
+    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    pub unsafe fn try_resource_mut_unchecked<T: Send + Sync + 'static>(&self) -> Option<ResMut<'_, T>> {
         unsafe {
             let world = self.world();
             world
@@ -3377,7 +3400,12 @@ impl<'w> SystemContext<'w> {
     /// blessed API.
     #[doc(hidden)]
     #[inline]
-    pub fn event_reader_unchecked<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
+    /// # Safety
+    /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
+    /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
+    /// and no other borrow of the same data taken from this context is live while the result is
+    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    pub unsafe fn event_reader_unchecked<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         unsafe {
             let ptr = self
                 .world()
@@ -3435,7 +3463,12 @@ impl<'w> SystemContext<'w> {
     /// system single-task. `#[doc(hidden)]`: an internal escape, not blessed API.
     #[doc(hidden)]
     #[inline]
-    pub fn event_reader_persistent_auto<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
+    /// # Safety
+    /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
+    /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
+    /// and no other borrow of the same data taken from this context is live while the result is
+    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    pub unsafe fn event_reader_persistent_auto<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         match self.event_cursors {
             Some(ptr) => {
                 // SAFETY: `ptr` points to the runner-owned `EventCursors` for THIS
@@ -3458,7 +3491,12 @@ impl<'w> SystemContext<'w> {
     /// `system!` macro. `#[doc(hidden)]`: an internal escape, not blessed API.
     #[doc(hidden)]
     #[inline]
-    pub fn event_writer_unchecked<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
+    /// # Safety
+    /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
+    /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
+    /// and no other borrow of the same data taken from this context is live while the result is
+    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    pub unsafe fn event_writer_unchecked<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
         unsafe {
             let ptr = self
                 .world()
@@ -3484,7 +3522,10 @@ impl<'w> SystemContext<'w> {
     /// `SystemParam` arguments); direct `fetch` is the raw mechanism, not API.
     #[doc(hidden)]
     #[inline]
-    pub fn fetch_unchecked<P: crate::system_param::SystemParam>(&self) -> P::Item<'_> {
+    /// # Safety
+    /// `P::access()` is part of the running system's declared access, and nothing else taken from
+    /// this context aliases what `P` borrows (see [`SystemParam`](crate::system_param::SystemParam)).
+    pub unsafe fn fetch_unchecked<P: crate::system_param::SystemParam>(&self) -> P::Item<'_> {
         P::fetch(self)
     }
 
@@ -5220,7 +5261,8 @@ mod tests {
         let sw = unsafe { crate::sub_world::SubWorld::new(&world, &[]) };
         let ctx = SystemContext::from_sub_world(&sw);
 
-        let res_mut = ctx.try_resource_mut_unchecked::<Score>();
+        // SAFETY: a test-built context over a world nothing else borrows.
+        let res_mut = unsafe { ctx.try_resource_mut_unchecked::<Score>() };
         assert!(res_mut.is_some());
         assert_eq!(*res_mut.unwrap(), Score(10));
     }
@@ -5232,7 +5274,8 @@ mod tests {
         let sw = unsafe { crate::sub_world::SubWorld::new(&world, &[]) };
         let ctx = SystemContext::from_sub_world(&sw);
 
-        assert!(ctx.try_resource_mut_unchecked::<Score>().is_none());
+        // SAFETY: a test-built context over a world nothing else borrows.
+        assert!(unsafe { ctx.try_resource_mut_unchecked::<Score>() }.is_none());
     }
 
     #[test]

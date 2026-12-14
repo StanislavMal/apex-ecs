@@ -492,7 +492,8 @@ impl Scheduler {
     ///     "physics",
     ///     access_desc!(read<Vel>, write<Pos>),
     ///     |ctx| {
-    ///         ctx.query_unchecked::<(&Vel, &mut Pos)>().for_each(|_, (v, mut p)| {
+    ///         // SAFETY: the access is declared just above; nothing else borrows it here.
+    ///         unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }.for_each_mut(|_, (v, mut p)| {
     ///             p.x += v.x;
     ///         });
     ///     },

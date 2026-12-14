@@ -42,7 +42,8 @@ fn plugin_a(sched: &mut Scheduler) {
         par_access("read_keyboard", access_desc!(write<FrameInput>), |ctx| {
             // Raw par path: access is declared above via `access_desc!`, so the
             // `_unchecked` mutable accessor is the correct (validated) escape (F3.2).
-            ctx.resource_mut_unchecked::<FrameInput>().keys = 42;
+            // SAFETY: declared by this system; nothing else borrows it here.
+            unsafe { ctx.resource_mut_unchecked::<FrameInput>() }.keys = 42;
             println!("  [Input] read_keyboard");
         }),
     );

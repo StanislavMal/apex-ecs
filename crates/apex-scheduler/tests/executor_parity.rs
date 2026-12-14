@@ -117,7 +117,8 @@ fn parity_spawn_then_move() {
             sched.add_systems(
                 StageLabel::Update,
                 par("move", |ctx| {
-                    ctx.query_unchecked::<(&Vel, &mut Pos)>()
+                    // SAFETY: declared by this system; nothing else borrows it here.
+                    unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
                         .for_each_mut(|_e, (vel, mut pos)| {
                             pos.x += vel.x;
                             pos.y += vel.y;
@@ -174,7 +175,8 @@ fn parity_growing_world_with_mutation() {
             sched.add_systems(
                 StageLabel::PostUpdate,
                 par("move", |ctx| {
-                    ctx.query_unchecked::<(&Vel, &mut Pos)>()
+                    // SAFETY: declared by this system; nothing else borrows it here.
+                    unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
                         .for_each_mut(|_e, (vel, mut pos)| {
                             pos.x += vel.x;
                             pos.y += vel.y;
@@ -247,7 +249,8 @@ fn parity_multi_stage_ordering() {
                 sched.add_systems(
                     stage,
                     par("move", |ctx| {
-                        ctx.query_unchecked::<(&Vel, &mut Pos)>()
+                        // SAFETY: declared by this system; nothing else borrows it here.
+                        unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
                             .for_each_mut(|_e, (vel, mut pos)| {
                                 pos.x += vel.x;
                                 pos.y += vel.y;

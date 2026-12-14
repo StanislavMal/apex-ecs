@@ -1,0 +1,83 @@
+error[E0200]: the trait `SystemParam` requires an `unsafe impl` declaration
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:32:1
+   |
+32 | impl SystemParam for Sneaky {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the trait `SystemParam` enforces invariants that the compiler can't check. Review the trait documentation and make sure this implementation upholds those invariants before adding the `unsafe` keyword
+help: add `unsafe` to this trait implementation
+   |
+32 | unsafe impl SystemParam for Sneaky {
+   | ++++++
+
+error[E0133]: call to unsafe function `apex_core::World::event_reader_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:17:5
+   |
+17 |     world.event_reader_unchecked::<Ping>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `apex_core::World::event_writer_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:18:5
+   |
+18 |     world.event_writer_unchecked::<Ping>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::query_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:22:5
+   |
+22 |     ctx.query_unchecked::<&mut Pos>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::resource_mut_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:23:5
+   |
+23 |     ctx.resource_mut_unchecked::<Score>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::try_resource_mut_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:24:5
+   |
+24 |     ctx.try_resource_mut_unchecked::<Score>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::event_reader_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:25:5
+   |
+25 |     ctx.event_reader_unchecked::<Ping>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::event_reader_persistent_auto` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:26:5
+   |
+26 |     ctx.event_reader_persistent_auto::<Ping>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::event_writer_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:27:5
+   |
+27 |     ctx.event_writer_unchecked::<Ping>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior
+
+error[E0133]: call to unsafe function `SystemContext::<'w>::fetch_unchecked` is unsafe and requires unsafe function or block
+  --> tests/compile_fail/unchecked_escapes_are_unsafe.rs:28:5
+   |
+28 |     ctx.fetch_unchecked::<ResWrite<Score>>();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+   |
+   = note: consult the function's documentation for information on how to avoid undefined behavior

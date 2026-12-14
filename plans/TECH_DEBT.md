@@ -292,18 +292,39 @@ ADR-025:** третий формат нагрузки — MessagePack с име�
   `Query<&mut T>`. Пишущих вызовов не было ни в ядре, ни в книге, ни в движке. **Гейт:**
   `tests/compile_fail/relation_query_is_read_only.rs` (четыре ошибки E0277 в снимке); две инъекции
   (граница снята у входа мира и у входа системы) пойманы расхождением снимка.
-- **UNCHECKED-ESCAPES 🔴 (найдено 2026-12-14 тем же классом, не исправлено) — безопасные `*_unchecked`
-  отдают запись через общую ссылку.** `SystemContext::query_unchecked` (любая форма запроса),
-  `resource_mut_unchecked`, `try_resource_mut_unchecked`, `event_reader_unchecked`,
-  `event_writer_unchecked`, `fetch_unchecked` и `World::event_reader_unchecked`/`event_writer_unchecked`
-  — все `pub fn` с `&self`, скрытые из документации (F3.2: «внутренний выход, как
-  `Query::new_unchecked`»), но, в отличие от `Query::new_unchecked`, НЕ `unsafe`: условие «доступ
-  объявлен» проверяет только читатель документации. Проба: два `w.event_writer_unchecked::<Ping>()` на
-  одном `&World` — два живых писателя одной очереди без единого `unsafe`; в системе два
-  `ctx.resource_mut_unchecked::<T>()` — два `ResMut` на один ресурс. **План:** сделать их `unsafe fn` с
-  разделом `# Safety`, вызовы в `SystemParam`, `system!` и тестах — в `unsafe {}` с обоснованием.
-  Задевает движок: `apex-app/src/app.rs` (7 вызовов), `apex-input/src/systems.rs` (19) — их правка
-  идёт коммитом движка, то есть вместе с решением о его пуше.
+- **UNCHECKED-ESCAPES ✅ ЗАКРЫТ (2026-12-14) — безопасные `*_unchecked` отдавали запись через общую
+  ссылку.** `SystemContext::query_unchecked`, `resource_mut_unchecked`, `try_resource_mut_unchecked`,
+  `event_reader_unchecked`, `event_reader_persistent_auto`, `event_writer_unchecked`, `fetch_unchecked` и
+  `World::event_reader_unchecked`/`event_writer_unchecked` были `pub fn` с `&self` (F3.2/S2 спрятали их из
+  документации, но не сделали `unsafe`): два `w.event_writer_unchecked::<Ping>()` на одном `&World` — два
+  живых писателя одной очереди без единого `unsafe` (проба). Тем же классом — `SystemParam::fetch`,
+  `get_param`, `validate` (безопасные методы публичного трейта: `<ResMut<T> as SystemParam>::fetch(ctx)`
+  дважды) и сам трейт (реализация, объявившая в `access()` не то, что берёт `fetch`, — гонка без `unsafe`).
+  **Стало (планка — Bevy: `unsafe trait SystemParam`, `unsafe fn get_param`/`validate_param`):** все
+  перечисленные — `unsafe fn` с разделом `# Safety`, `SystemParam` — `unsafe trait`; вызовы в `system!`,
+  `fn_sys`, тестах, примерах и движке (`apex-input` — 25, `apex-app` — 7) — в `unsafe {}` с обоснованием
+  «объявлено этой системой; больше никто здесь не заимствует». Попутно — сваренный пробелами литерал
+  паники `Single<…>`. **Гейты:** `tests/compile_fail/unchecked_escapes_are_unsafe.rs` (10 ошибок) и
+  `system_param_fetch_is_unsafe.rs` (2: вызовы через трейт вынесены отдельно — ошибка E0200 в том же файле
+  глушила E0133 другого тела); снятие `unsafe` с `ctx.resource_mut_unchecked` и с
+  `World::event_writer_unchecked` — по отдельности пойманы расхождением снимка.
+- **PARAM-SELF-CONFLICT 🔴 (найдено 2026-12-14 тем же заходом, не исправлено) — параметры ОДНОЙ системы
+  не сверяются друг с другом.** Кортеж параметров объединяет доступ (`merge`) без проверки внутреннего
+  конфликта; планировщик сверяет только системы между собой. Проба (`target/ab/relmut`): система с двумя
+  `ResMut<Score>`, с `Query<&mut Pos>` + `Query<&Pos>` и с `EventReader<Ping>` + `EventWriter<Ping>` —
+  ЗАПУСКАЕТСЯ, держа два живых заимствования одного значения; конфликт внутри одного запроса
+  (`Query<(&mut Pos, &Pos)>`) уже отказывается (`query.rs`). Bevy отказывает такие системы при
+  инициализации, а запросы, разведённые фильтрами (`Without<X>`), пропускает (`FilteredAccess`). У нас
+  `AccessDescriptor` фильтров не знает (`With<T>` пишется как чтение `T`, `Without<T>` не пишется), так
+  что наивный отказ сломал бы движок: четыре системы держат два `Query<&mut X>` по одной компоненте,
+  разведённые только маркерами, — `apex-editor-ui/src/lib.rs` `sync_status_bar` (`UiText`),
+  `apex-editor-ui/src/viewport.rs` `restore_viewport_prefs` (`UiOverlay`), примеры `bistro.rs` `spin`
+  (`LocalTransform`, `With<Camera>`/`With<Spin>`) и `ui_world_space.rs` `move_crew` (`LocalTransform`);
+  сущность с обоими маркерами даст два `Mut` одной строки. **План:** развязка по фильтрам в доступе запроса
+  (обязательные/исключённые компоненты, как `FilteredAccess`), отказ с именами параметров при
+  регистрации для ресурсов, событий (читатель держит `&mut` очереди: читатель+читатель и
+  читатель+писатель одного `E`) и неразведённых запросов; четыре системы движка — `Without<>` или
+  объединённый запрос.
 
 - **MIRI-ER ✅ ЗАКРЫТ (2026-07-16, заход «running is reading», ADR-010) — Miri UB в
   `EventReader::read` устранён.** Было: `ptr: events as *const Events<T>` (указатель, унаследовавший

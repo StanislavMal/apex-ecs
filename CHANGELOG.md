@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed — выходы без проверки доступа стали `unsafe`; `SystemParam` — `unsafe trait` (2026-12-14)
+
+- `SystemContext::query_unchecked`, `resource_mut_unchecked`, `try_resource_mut_unchecked`,
+  `event_reader_unchecked`, `event_reader_persistent_auto`, `event_writer_unchecked`, `fetch_unchecked`,
+  `World::event_reader_unchecked`/`event_writer_unchecked`, `SystemParam::fetch`/`get_param`/`validate` —
+  `unsafe fn`; `SystemParam` — `unsafe trait`. Безопасными они отдавали два живых `&mut` одного значения
+  через общую ссылку (`UNCHECKED-ESCAPES`). **Миграция:** вызов из тела `AutoSystem::run` и `par_access` —
+  в `unsafe {}` с обоснованием, что доступ объявлен системой; своя реализация `SystemParam` — `unsafe impl`.
+  Обычные системы (функции с параметрами, `system!`) не меняются.
+
 ### Fixed — запрос по связи только читает (2026-12-14)
 
 - `World::query_relation`/`query_wildcard` и `ctx.query_relation`/`ctx.query_wildcard` требуют

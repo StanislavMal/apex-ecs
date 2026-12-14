@@ -524,7 +524,14 @@ impl_event_access_list_tuple!(A, B, C, D, E, F, G, H);
 ///
 /// Simplifies porting the Bevy renderer (where `RenderCommand::Param: SystemParam`)
 /// and removes boilerplate in sequential systems.
-pub trait SystemParam {
+/// # Safety
+///
+/// An implementation declares in [`access`](Self::access) everything that
+/// [`fetch`](Self::fetch)/[`get_param`](Self::get_param) borrows, and its own parts do not
+/// conflict: the scheduler runs systems side by side by their DECLARED access, so an undeclared
+/// borrow races with a system it let run beside this one (UNCHECKED-ESCAPES). Bevy's
+/// `SystemParam` is an `unsafe trait` for the same reason.
+pub unsafe trait SystemParam {
     /// What is returned by [`fetch`](SystemParam::fetch) (with lifetime `'w`).
     type Item<'w>;
 
@@ -539,13 +546,21 @@ pub trait SystemParam {
     fn access() -> AccessDescriptor;
 
     /// Extract the value from the system context.
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w>;
+    ///
+    /// # Safety
+    /// [`access`](Self::access) is part of the running system's declared access, so the scheduler
+    /// runs nothing conflicting beside it, and nothing else taken from `ctx` aliases what this
+    /// borrows while the result is live.
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w>;
 
     /// Stateful fetch (V3): extract the value using the per-system `state`. The default
     /// ignores `state` and calls [`fetch`](Self::fetch) (for stateless params:
     /// `Res`/`ResMut`/`EventReader`/`EventWriter`/`Commands`). Caching params
     /// (the `Query` family) override this to reuse the resolve across frames.
-    fn get_param<'w>(
+    ///
+    /// # Safety
+    /// As [`fetch`](Self::fetch).
+    unsafe fn get_param<'w>(
         ctx: &'w crate::world::SystemContext<'w>,
         _state: &'w mut Self::State,
     ) -> Self::Item<'w> {
@@ -561,44 +576,47 @@ pub trait SystemParam {
     /// Validation before running the system (E5): `false` ⇒ the system is SKIPPED
     /// this frame (the skip semantics of `Single<Q>`; Bevy `validate_param`).
     /// Called by the scheduler immediately before [`fetch`](Self::fetch).
-    fn validate(_ctx: &crate::world::SystemContext<'_>) -> bool {
+    ///
+    /// # Safety
+    /// As [`fetch`](Self::fetch): a validation may build the same borrows to look at them.
+    unsafe fn validate(_ctx: &crate::world::SystemContext<'_>) -> bool {
         true
     }
 }
 
 // ── impl SystemParam for resource markers ────────────────────
 
-impl<T: Send + Sync + 'static> SystemParam for ResRead<T> {
+unsafe impl<T: Send + Sync + 'static> SystemParam for ResRead<T> {
     type Item<'w> = Res<'w, T>;
     type State = ();
     fn access() -> AccessDescriptor {
         <Self as ResourceAccessList>::resource_accesses()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
         ctx.resource::<T>()
     }
 }
 
-impl<T: Send + Sync + 'static> SystemParam for ResWrite<T> {
+unsafe impl<T: Send + Sync + 'static> SystemParam for ResWrite<T> {
     type Item<'w> = ResMut<'w, T>;
     type State = ();
     fn access() -> AccessDescriptor {
         <Self as ResourceAccessList>::resource_accesses()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> ResMut<'w, T> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> ResMut<'w, T> {
         ctx.resource_mut_unchecked::<T>()
     }
 }
 
 // ── impl SystemParam for event markers ─────────────────────
 
-impl<E: Send + Sync + 'static> SystemParam for Listen<E> {
+unsafe impl<E: Send + Sync + 'static> SystemParam for Listen<E> {
     type Item<'w> = EventReader<'w, E>;
     type State = ();
     fn access() -> AccessDescriptor {
         <Self as EventAccessList>::event_accesses()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
         // Declared access (`Listen<E>`) validated by the scheduler. Route through
         // the per-system persistent cursor store (installed by the AutoSystem
         // adapter) — exactly-once delivery + "running is reading"; falls back to
@@ -607,13 +625,13 @@ impl<E: Send + Sync + 'static> SystemParam for Listen<E> {
     }
 }
 
-impl<E: Send + Sync + 'static> SystemParam for Emit<E> {
+unsafe impl<E: Send + Sync + 'static> SystemParam for Emit<E> {
     type Item<'w> = EventWriter<'w, E>;
     type State = ();
     fn access() -> AccessDescriptor {
         <Self as EventAccessList>::event_accesses()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventWriter<'w, E> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventWriter<'w, E> {
         ctx.event_writer_unchecked::<E>()
     }
 }
@@ -629,13 +647,13 @@ impl<E: Send + Sync + 'static> SystemParam for Emit<E> {
 /// ```
 pub struct QueryParam<Q: WorldQuery>(PhantomData<Q>);
 
-impl<Q: WorldQuery + WorldQuerySystemAccess> SystemParam for QueryParam<Q> {
+unsafe impl<Q: WorldQuery + WorldQuerySystemAccess> SystemParam for QueryParam<Q> {
     type Item<'w> = crate::query::Query<'w, 'w, Q>;
     type State = ();
     fn access() -> AccessDescriptor {
         Q::system_access()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q> {
         // `query_unchecked`: `Q` may be mutable (`&mut T`), which is sound here —
         // this IS the declared parameter, so the scheduler validated the access and
         // serializes conflicts (F3). The public `ctx.query` is read-only-bound.
@@ -654,14 +672,14 @@ impl<Q: WorldQuery + WorldQuerySystemAccess> SystemParam for QueryParam<Q> {
 /// ```
 pub struct CommandsParam;
 
-impl SystemParam for CommandsParam {
+unsafe impl SystemParam for CommandsParam {
     type Item<'w> = &'w mut crate::commands::Commands;
     type State = ();
     fn access() -> AccessDescriptor {
         // `commands_used` gates ASD: non-entity-local commands would be duplicated across chunks.
         AccessDescriptor::new().commands_used()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> &'w mut crate::commands::Commands {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> &'w mut crate::commands::Commands {
         ctx.commands()
     }
     fn has_deferred() -> bool {
@@ -678,18 +696,18 @@ impl SystemParam for CommandsParam {
 // Item must be the same type constructor as the parameter (the double
 // Fn-bound SystemParamFunction ties both forms together).
 
-impl<'a, T: Send + Sync + 'static> SystemParam for Res<'a, T> {
+unsafe impl<'a, T: Send + Sync + 'static> SystemParam for Res<'a, T> {
     type Item<'w> = Res<'w, T>;
     type State = ();
     fn access() -> AccessDescriptor {
         AccessDescriptor::new().read::<T>()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
         ctx.resource::<T>()
     }
 }
 
-impl<'a, T: Send + Sync + 'static> SystemParam for ResMut<'a, T> {
+unsafe impl<'a, T: Send + Sync + 'static> SystemParam for ResMut<'a, T> {
     type Item<'w> = ResMut<'w, T>;
     type State = ();
     fn access() -> AccessDescriptor {
@@ -698,12 +716,12 @@ impl<'a, T: Send + Sync + 'static> SystemParam for ResMut<'a, T> {
         // (the body would run once per chunk ⇒ mutation × number of chunks). See TD-37.
         AccessDescriptor::new().write::<T>().resource_write()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> ResMut<'w, T> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> ResMut<'w, T> {
         ctx.resource_mut_unchecked::<T>()
     }
 }
 
-impl<'a, 's, Q, F> SystemParam for crate::query::Query<'a, 's, Q, F>
+unsafe impl<'a, 's, Q, F> SystemParam for crate::query::Query<'a, 's, Q, F>
 where
     Q: WorldQuery + WorldQuerySystemAccess,
     F: WorldQuery + WorldQuerySystemAccess,
@@ -713,7 +731,7 @@ where
     fn access() -> AccessDescriptor {
         Q::system_access().merge(&F::system_access())
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q, F> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q, F> {
         // D6: the Changed/Added baseline is THIS system's per-system `last_run` (set by
         // the scheduler), same as ctx.query() — so a gated system sharing a stage sees
         // changes since IT last ran, not since the stage last ran (TD-9 / Bevy parity).
@@ -727,7 +745,7 @@ where
 }
 
 /// `Single<Q, F>` — exactly one match; the system is skipped on 0 or >1 (E5).
-impl<'a, Q, F> SystemParam for crate::query::Single<'a, Q, F>
+unsafe impl<'a, Q, F> SystemParam for crate::query::Single<'a, Q, F>
 where
     Q: WorldQuery + WorldQuerySystemAccess,
     F: WorldQuery + WorldQuerySystemAccess,
@@ -737,14 +755,14 @@ where
     fn access() -> AccessDescriptor {
         Q::system_access().merge(&F::system_access())
     }
-    fn validate(ctx: &crate::world::SystemContext<'_>) -> bool {
+    unsafe fn validate(ctx: &crate::world::SystemContext<'_>) -> bool {
         // `iter_mut` (not `iter`): the shape may be a write query, which no longer
         // satisfies the `&self` read-only iterator bound (S1 part 2). The local
         // owns `q`, so the exclusive borrow is trivially available.
         let mut q = <crate::query::Query<'_, '_, Q, F> as SystemParam>::fetch(ctx);
         q.iter_mut().take(2).count() == 1
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w> {
         let q = <crate::query::Query<'w, 'w, Q, F> as SystemParam>::fetch(ctx);
         match q.single_inner() {
             Ok((entity, item)) => crate::query::Single {
@@ -756,14 +774,14 @@ where
             // atomically within the system's slot); the panic is for manual
             // fetch calls without validate.
             Err(e) => panic!(
-                "Single<…>: query yielded not exactly one match ({e:?});                  systems with Single are skipped by the scheduler"
+                "Single<…>: query yielded not exactly one match ({e:?}); systems with Single are skipped by the scheduler"
             ),
         }
     }
 }
 
 /// `Option<Single<Q, F>>` — `None` on zero matches; skip only on >1 (E5).
-impl<'a, Q, F> SystemParam for Option<crate::query::Single<'a, Q, F>>
+unsafe impl<'a, Q, F> SystemParam for Option<crate::query::Single<'a, Q, F>>
 where
     Q: WorldQuery + WorldQuerySystemAccess,
     F: WorldQuery + WorldQuerySystemAccess,
@@ -773,12 +791,12 @@ where
     fn access() -> AccessDescriptor {
         Q::system_access().merge(&F::system_access())
     }
-    fn validate(ctx: &crate::world::SystemContext<'_>) -> bool {
+    unsafe fn validate(ctx: &crate::world::SystemContext<'_>) -> bool {
         // `iter_mut`: see the `Single` impl above — the shape may be a write query.
         let mut q = <crate::query::Query<'_, '_, Q, F> as SystemParam>::fetch(ctx);
         q.iter_mut().take(2).count() <= 1
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w> {
         let q = <crate::query::Query<'w, 'w, Q, F> as SystemParam>::fetch(ctx);
         match q.single_inner() {
             Ok((entity, item)) => Some(crate::query::Single {
@@ -811,18 +829,18 @@ impl<E> Default for EventReaderState<E> {
     }
 }
 
-impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
+unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
     type Item<'w> = EventReader<'w, E>;
     type State = EventReaderState<E>;
     fn access() -> AccessDescriptor {
         AccessDescriptor::new().read_event::<E>()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
         // Stateless fallback (no persistent cursor): a fresh one-shot reader.
         // Declared `EventReader<E>` access validated by the scheduler (S4 / ADR-002).
         ctx.event_reader_unchecked::<E>()
     }
-    fn get_param<'w>(
+    unsafe fn get_param<'w>(
         ctx: &'w crate::world::SystemContext<'w>,
         state: &'w mut Self::State,
     ) -> EventReader<'w, E> {
@@ -838,25 +856,25 @@ impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
     }
 }
 
-impl<'a, E: Send + Sync + 'static> SystemParam for EventWriter<'a, E> {
+unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventWriter<'a, E> {
     type Item<'w> = EventWriter<'w, E>;
     type State = ();
     fn access() -> AccessDescriptor {
         AccessDescriptor::new().write_event::<E>()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventWriter<'w, E> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventWriter<'w, E> {
         ctx.event_writer_unchecked::<E>()
     }
 }
 
-impl SystemParam for &mut crate::commands::Commands {
+unsafe impl SystemParam for &mut crate::commands::Commands {
     type Item<'w> = &'w mut crate::commands::Commands;
     type State = ();
     fn access() -> AccessDescriptor {
         // `commands_used` gates ASD: non-entity-local commands would be duplicated across chunks.
         AccessDescriptor::new().commands_used()
     }
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> &'w mut crate::commands::Commands {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> &'w mut crate::commands::Commands {
         ctx.commands()
     }
     fn has_deferred() -> bool {
@@ -866,31 +884,31 @@ impl SystemParam for &mut crate::commands::Commands {
 
 // ── impl SystemParam for () (no parameters) ──────────────────
 
-impl SystemParam for () {
+unsafe impl SystemParam for () {
     type Item<'w> = ();
     type State = ();
     fn access() -> AccessDescriptor {
         AccessDescriptor::new()
     }
-    fn fetch<'w>(_ctx: &crate::world::SystemContext<'w>) {}
+    unsafe fn fetch<'w>(_ctx: &crate::world::SystemContext<'w>) {}
 }
 
 // ── SystemParam tuples (1..12) ───────────────────────────────
 
 macro_rules! impl_system_param_tuple {
     ( $($P:ident),+ ) => {
-        impl< $($P: SystemParam),+ > SystemParam for ( $($P,)+ ) {
+        unsafe impl< $($P: SystemParam),+ > SystemParam for ( $($P,)+ ) {
             type Item<'w> = ( $($P::Item<'w>,)+ );
             type State = ( $($P::State,)+ );
             fn access() -> AccessDescriptor {
                 AccessDescriptor::new()
                     $( .merge(&$P::access()) )+
             }
-            fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w> {
+            unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w> {
                 ( $($P::fetch(ctx),)+ )
             }
             #[allow(non_snake_case)]
-            fn get_param<'w>(
+            unsafe fn get_param<'w>(
                 ctx: &'w crate::world::SystemContext<'w>,
                 state: &'w mut Self::State,
             ) -> Self::Item<'w> {
@@ -901,7 +919,7 @@ macro_rules! impl_system_param_tuple {
             fn has_deferred() -> bool {
                 false $( || $P::has_deferred() )+
             }
-            fn validate(ctx: &crate::world::SystemContext<'_>) -> bool {
+            unsafe fn validate(ctx: &crate::world::SystemContext<'_>) -> bool {
                 true $( && $P::validate(ctx) )+
             }
         }
@@ -1152,7 +1170,7 @@ pub struct Extract<P>(PhantomData<P>);
 // Extract<QueryParam<Q>> — reads components from MainWorld. The shape must be
 // read-only: by contract extract does NOT write to the main world (a write shape
 // now will not even compile — ReadOnlyWorldQuery).
-impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorldQuery> SystemParam
+unsafe impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorldQuery> SystemParam
     for Extract<QueryParam<Q>>
 {
     type Item<'w> = crate::query::Query<'w, 'w, Q>;
@@ -1162,7 +1180,7 @@ impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorldQuery> 
         Q::system_access()
     }
 
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q> {
         let mw: Res<'w, crate::world::MainWorld> = ctx.resource();
         // Res.0 is &'w MainWorld; MainWorld.world() borrows and returns &'w World
         crate::query::Query::from_world_cached(mw.0.world(), crate::component::Tick(0))
@@ -1170,7 +1188,7 @@ impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorldQuery> 
 }
 
 // Extract<ResRead<T>> — reads a resource from MainWorld
-impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
+unsafe impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
     type Item<'w> = Res<'w, T>;
     type State = ();
 
@@ -1178,7 +1196,7 @@ impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
         <ResRead<T> as ResourceAccessList>::resource_accesses()
     }
 
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
         let mw: Res<'w, crate::world::MainWorld> = ctx.resource();
         let world: &crate::world::World = mw.0.world();
         Res(world.resource::<T>())
@@ -1186,7 +1204,7 @@ impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
 }
 
 // Extract<Listen<E>> — reads events from MainWorld
-impl<E: Send + Sync + 'static> SystemParam for Extract<Listen<E>> {
+unsafe impl<E: Send + Sync + 'static> SystemParam for Extract<Listen<E>> {
     type Item<'w> = EventReader<'w, E>;
     type State = ();
 
@@ -1194,7 +1212,7 @@ impl<E: Send + Sync + 'static> SystemParam for Extract<Listen<E>> {
         <Listen<E> as EventAccessList>::event_accesses()
     }
 
-    fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
         let mw: Res<'w, crate::world::MainWorld> = ctx.resource();
         let world: &crate::world::World = mw.0.world();
         // S3 / ADR-002: only a shared `&World` is available here (MainWorld is read

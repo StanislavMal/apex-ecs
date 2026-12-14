@@ -3,7 +3,7 @@
 //! Demonstrates every way to use the SystemParam trait:
 //! - Single parameters (ResRead, ResWrite, Listen, Emit, QueryParam, CommandsParam)
 //! - Tuples of 2–4 elements
-//! - The ctx.fetch_unchecked::<Self::Params>() mechanism (raw; no declaration check — §0.2a)
+//! - The unsafe { ctx.fetch_unchecked::<Self::Params>() } mechanism (raw; no declaration check — §0.2a)
 //! - Use inside an exclusive system (`with_ctx`) via SystemContext
 //! - Access through access() without the runtime (declaration inspection)
 //! - Logic correctness (actual use of the parameters)
@@ -68,7 +68,8 @@ fn test_resources() {
 
     with_ctx(&mut world, |ctx| {
         type P = (ResRead<PhysicsConfig>, ResWrite<FrameStats>);
-        let (cfg, mut stats) = ctx.fetch_unchecked::<P>();
+        // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+        let (cfg, mut stats) = unsafe { ctx.fetch_unchecked::<P>() };
 
         assert!((cfg.gravity - 9.8).abs() < 1e-6, "gravity should be 9.8");
         assert_eq!(stats.frame, 0);
@@ -107,7 +108,8 @@ fn test_events() {
     // Emit
     with_ctx(&mut world, |ctx| {
         type P = Emit<CollisionEvent>;
-        let mut writer = P::fetch(&ctx);
+        // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+        let mut writer = unsafe { P::fetch(&ctx) };
         writer.send(CollisionEvent { a, b });
         println!("  emitted CollisionEvent({}, {})", a, b);
 
@@ -121,7 +123,8 @@ fn test_events() {
 
     with_ctx(&mut world, |ctx| {
         type P = Listen<CollisionEvent>;
-        let reader = P::fetch(&ctx);
+        // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+        let reader = unsafe { P::fetch(&ctx) };
         let events: Vec<_> = reader.iter().to_vec();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].a, a);
@@ -151,7 +154,8 @@ fn test_query_param() {
         // &T single
         {
             type P = QueryParam<&'static Position>;
-            let q = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let q = unsafe { ctx.fetch_unchecked::<P>() };
             assert_eq!(q.iter().count(), 3);
             println!("  &Position: 3 entities");
         }
@@ -159,7 +163,8 @@ fn test_query_param() {
         // (Read, Read, Read) — three components
         {
             type P = QueryParam<(&'static Position, &'static Velocity, &'static Mass)>;
-            let q = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let q = unsafe { ctx.fetch_unchecked::<P>() };
             let mut count = 0;
             let mut vel_sum = (0.0f32, 0.0f32);
             q.for_each(|_, (_, vel, _)| {
@@ -176,7 +181,8 @@ fn test_query_param() {
         // Read with a With filter
         {
             type P = QueryParam<(&'static Position, With<Mass>)>;
-            let q = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let q = unsafe { ctx.fetch_unchecked::<P>() };
             let count = q.iter().count();
             assert_eq!(count, 2, "With<Mass> should filter down to 2 entities");
             println!("  (&Pos, With<Mass>): {} entities", count);
@@ -189,7 +195,8 @@ fn test_query_param() {
         // &mut T — mutable access
         {
             type P = QueryParam<&'static mut Position>;
-            let mut q = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let mut q = unsafe { ctx.fetch_unchecked::<P>() };
             let count = q.iter_mut().count();
             assert_eq!(count, 3);
             q.for_each_mut(|_, mut pos| { pos.x += 100.0; });
@@ -221,7 +228,8 @@ fn test_commands_and_empty() {
 
         with_ctx(&mut world, |ctx| {
             type P = CommandsParam;
-            let cmds = P::fetch(&ctx);
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let cmds = unsafe { P::fetch(&ctx) };
             // Just verify that we can call spawn
             cmds.spawn((Position { x: 10.0, y: 10.0 },));
             cmds.spawn((Velocity { x: 1.0, y: 0.0 },));
@@ -243,7 +251,8 @@ fn test_commands_and_empty() {
         let mut world = World::new();
         with_ctx(&mut world, |ctx| {
             type P = ();
-            ctx.fetch_unchecked::<P>(); // () — fetch returns nothing
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            unsafe { ctx.fetch_unchecked::<P>() }; // () — fetch returns nothing
 
             let access = P::access();
             assert!(access.reads.is_empty());
@@ -272,7 +281,8 @@ fn test_tuples() {
         // Tuple 2: ResRead + ResWrite
         {
             type P = (ResRead<PhysicsConfig>, ResWrite<FrameStats>);
-            let (cfg, mut stats) = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let (cfg, mut stats) = unsafe { ctx.fetch_unchecked::<P>() };
             assert!((cfg.dt - 0.016).abs() < 1e-6);
             assert_eq!(stats.frame, 1);
             stats.frame += 1;
@@ -286,7 +296,8 @@ fn test_tuples() {
                 QueryParam<(&'static Position, &'static Velocity)>,
                 Emit<CollisionEvent>,
             );
-            let (cfg, q, mut writer) = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let (cfg, q, mut writer) = unsafe { ctx.fetch_unchecked::<P>() };
             assert!((cfg.gravity - 9.8).abs() < 1e-6);
             let mut e_entity = None;
             q.for_each(|e, (pos, vel)| {
@@ -308,7 +319,8 @@ fn test_tuples() {
                 QueryParam<&'static Position>,
                 CommandsParam,
             );
-            let (cfg, stats, q, _cmds) = ctx.fetch_unchecked::<P>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let (cfg, stats, q, _cmds) = unsafe { ctx.fetch_unchecked::<P>() };
             assert!((cfg.dt - 0.016).abs() < 1e-6);
             assert_eq!(stats.frame, 2); // incremented in tuple2
             let count = q.iter().count();
@@ -341,7 +353,8 @@ fn test_inside_exclusive_system() {
                 ResRead<PhysicsConfig>,
                 QueryParam<(&'static Position, &'static Velocity)>,
             );
-            let (cfg, q) = ctx.fetch_unchecked::<Params>();
+            // SAFETY: `with_ctx` holds `&mut World`; nothing else borrows this here.
+            let (cfg, q) = unsafe { ctx.fetch_unchecked::<Params>() };
 
             assert!((cfg.gravity - 9.8).abs() < 1e-6);
             let mut found = 0;
