@@ -460,7 +460,7 @@
 
 - The public documentation moves into the book `book/` (mdBook, English). The code in its chapters is
   included from the tests of `book/code`, which `cargo test` compiles and runs; the gate
-  `book_includes` lets no hand-written code into a chapter (ADR-026, `plans/active/DOCS_BOOK.md`).
+  `book_includes` lets no hand-written code into a chapter (ADR-026, `plans/archive/DOCS_BOOK.md`).
   The old guide is frozen.
 - CI builds the book (job `book`, mdBook 0.5.4). mdBook's playground is off: it wrapped snippets in a
   hidden `fn main` that the tests never compiled; the gate `book_includes` holds that (2026-12-14).
