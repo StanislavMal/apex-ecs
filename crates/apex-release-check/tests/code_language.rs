@@ -3,7 +3,8 @@
 //!
 //! Found without a gate: `book/lang-switch.js` held the word "Russian" in Cyrillic under a comment
 //! saying it was written as escapes (2026-12-15). The one ratified exception is the historical
-//! phase and fork glyphs of old comments (`Р-5`, `Ф3`): a notation, not Russian text.
+//! phase and fork glyphs of old comments - `R-5` and `F3` written with the Cyrillic letters Er
+//! and Ef: a notation, not Russian text.
 
 use std::path::Path;
 use std::process::Command;
@@ -15,7 +16,8 @@ fn cyrillic(c: char) -> bool {
     ('\u{0400}'..='\u{04FF}').contains(&c)
 }
 
-/// The line with every historical glyph (`Р-` or `Ф` before a digit) taken out.
+/// The line with every historical glyph taken out: a Cyrillic Er and a hyphen, or a Cyrillic Ef,
+/// before a digit.
 fn without_glyphs(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
