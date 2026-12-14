@@ -31,7 +31,7 @@
 | Д.1 | Каркас: `book/book.toml`, оглавление (написанное — ссылками, план — черновиками `()`), введение, «Quick start»; крейт `book/code` в рабочем пространстве; гейт `book_includes` (5 инъекций пойманы) | ✅ 2026-12-13 |
 | Д.2 | mdBook локально (`cargo install mdbook` — загрузка, с разрешения пользователя) + сборка книги в CI + публикация на GitHub Pages (Pages включает пользователь в настройках репозитория) | 🔨 mdBook 0.5.4 стоит локально (`mdbook build book` → `book/book/`, в `.gitignore`); джоб `book` в `ci.yml` ставит ту же версию и собирает книгу. Песочница выключена (`[output.html.playground] runnable = false`): иначе mdBook оборачивает каждый кусок в скрытый `fn main`, которого тесты не компилировали, а кнопка «Run» падает — на playground нет крейтов apex; гейт `book_includes` держит флаг (инъекция поймана). Осталось: публикация на Pages — после того как пользователь включит Pages (источник — GitHub Actions) |
 | Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ✅ 2026-12-14 — три главы, тесты `entities_and_components` (6), `the_world` (9), `archetypes_and_storage` (4) |
-| Д.4 | Главы «Queries»: Queries, Filters, Change detection | ⏳ |
+| Д.4 | Главы «Queries»: Queries, Filters, Change detection | ✅ 2026-12-14 — тесты `queries` (7), `filters` (5), `change_detection` (7); «не компилируется» — doctest-пары `compile_fail` + контроль в `book/code/src/lib.rs` |
 | Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | ⏳ |
 | Д.6 | «Beyond the basics»: Relations and hierarchies, Isolated worlds, Serialization, Hot reload, Scripting with Lua | ⏳ |
 | Д.7 | «Going further»: Performance (воспроизводимо, снимок с датой), Coming from Bevy | ⏳ |
@@ -60,3 +60,11 @@
   паникует; режимы ошибок и счётчик; возврат в опустевший архетип; отношения не добавляют архетипов).
   Из старого руководства не перенесено намеренно: «зазор заполняет последняя строка» (внутренность, не
   проверяемая публичным API) и `spawn_batch` (обычный цикл `spawn`, быстрый путь — `spawn_many`).
+- **2026-12-14 — Д.4.** Главы «Queries» по коду: `world.query` / `query_mut`, формы (`&T`, `Mut<T>`, `Entity`,
+  `Maybe`, `MaybeWrite`), `get`/`single`, `QueryState` (подхватывает новый архетип — проверено новым
+  составом, а не спавном в старый), поблочный обход. Утверждения «не компилируется» (запись через
+  `world.query`; `Changed` при `for_each_chunk`) доказаны doctest'ами `compile_fail`, у каждого — близнец,
+  отличающийся одной строкой и обязанный компилироваться: иначе `compile_fail` проходил бы на любой опечатке.
+  Ловушка, сохранённая главой из старого руководства: отметка — `increment_change_tick`, а не `current_tick`
+  (запись на том же тике невидима — `assert`). Не перенесено: `QueryBuilder` (динамические запросы —
+  для скриптинга и инспектора, место в «Beyond the basics» или справочнике), `par_for_each` — в «Parallelism».
