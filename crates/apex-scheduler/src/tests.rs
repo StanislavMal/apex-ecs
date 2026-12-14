@@ -3811,6 +3811,49 @@
         assert_eq!(world.events::<Tick9>().retained_ticks(), 0);
     }
 
+    /// A reader removed while the scheduler runs another world gives back its seat in EVERY
+    /// live world it read in, each when the scheduler next runs that world - a seat left behind
+    /// would hold that world's queue forever. A world that is gone needs nothing back.
+    #[test]
+    fn a_reader_removed_in_another_world_gives_back_its_seat_in_each() {
+        #[derive(Clone, Copy)]
+        struct Tick8;
+        fn reader(mut r: EventReader<Tick8>) {
+            let _ = r.read();
+        }
+        let world_with_queue = || {
+            let mut w = World::new();
+            w.add_event::<Tick8>();
+            w
+        };
+        let mut doc = world_with_queue();
+        let mut play = world_with_queue();
+        let mut gone = world_with_queue();
+        let mut sched = Scheduler::new();
+        sched.add_systems(StageLabel::Update, reader);
+        let id = sched.last_added_system_id.expect("the reader was added");
+        sched.run(&mut doc);
+        sched.run(&mut gone);
+        sched.run(&mut play);
+        assert_eq!(doc.events::<Tick8>().reader_count(), 1);
+        assert_eq!(play.events::<Tick8>().reader_count(), 1);
+        drop(gone);
+        assert!(sched.remove_system(id));
+        for _ in 0..3 {
+            play.send_event(Tick8);
+            sched.run(&mut play);
+        }
+        assert_eq!(play.events::<Tick8>().reader_count(), 0, "released in the play world");
+        assert_eq!(sched.released_event_readers.len(), 1, "the document's seat waits for it; the gone world's is dropped");
+        for _ in 0..3 {
+            doc.send_event(Tick8);
+            sched.run(&mut doc);
+        }
+        assert_eq!(doc.events::<Tick8>().reader_count(), 0, "and in the document, when it runs again");
+        assert_eq!(doc.events::<Tick8>().retained_ticks(), 0);
+        assert!(sched.released_event_readers.is_empty());
+    }
+
     /// EXCL-CHANGED: a stored window older than `Tick::MAX_CHANGE_AGE` is clamped once the
     /// check is due (every 2^26 ticks, like the world's rows) - and not before. A system gated
     /// off for that long would otherwise compare against a tick 2^31 behind.

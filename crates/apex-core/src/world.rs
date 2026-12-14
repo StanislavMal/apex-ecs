@@ -214,6 +214,9 @@ pub struct World {
     /// Unique within the process; `QueryState` checks it so state from one world
     /// is not applied to another (main vs render vs isolated).
     pub(crate) world_id: u64,
+    /// Held only by the world: whoever keeps state FOR this world (a system's event cursors)
+    /// keeps a `Weak` of it and knows the world is gone when it no longer upgrades.
+    pub(crate) alive: Arc<()>,
     pub(crate) entities: EntityAllocator,
     pub(crate) registry: ComponentRegistry,
     pub(crate) archetypes: Vec<Archetype>,
@@ -327,6 +330,7 @@ impl World {
         registry.register_all_auto();
         let mut world = Self {
             world_id: WORLD_ID_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            alive: Arc::new(()),
             entities: EntityAllocator::new(),
             registry,
             archetypes: Vec::new(),
@@ -508,17 +512,6 @@ impl World {
     /// [`flush_all_events`](Self::flush_all_events).
     pub fn flush_pending_events(&mut self) {
         self.events.flush_pending();
-    }
-
-    /// Remove a reader registered by type id (the scheduler releases the cursors of
-    /// a removed system). No-op if the type is not registered.
-    #[doc(hidden)]
-    pub fn remove_event_reader_by_type_id(
-        &mut self,
-        type_id: TypeId,
-        cursor: crate::events::EventCursor,
-    ) {
-        self.events.remove_reader_by_type_id(type_id, cursor);
     }
 
     /// End the frame: **flush all events + advance the change-tick**.
@@ -3298,25 +3291,87 @@ pub fn adaptive_chunk_size(entity_count: usize, num_threads: usize, config: &Chu
 /// linear scan beats a hash map. Two readers of the SAME event type in one system
 /// share one cursor (read-once total) — a rare, well-defined degenerate case.
 ///
+/// **Per world.** A cursor is a seat in ONE world's queue, and one scheduler may run
+/// over several worlds (an editor runs its document's scheduler over the play world it
+/// forks from the document, and back). So the store keeps one group of cursors per
+/// world the system has read in: each world seats each reader, and coming back to a
+/// world resumes its cursors where they stopped. A group whose world is gone is dropped
+/// when the store next meets a new world - nothing to give back, the queue went with it.
+///
 /// Soundness: the store is reachable from [`SystemContext`] via a raw pointer, set
 /// by the runner for a single-task system only (event-reading systems are forced
 /// `stateful` ⇒ never split by rows across tasks), so exactly one task ever forms `&mut *ptr`
 /// — the same invariant as [`deferred_cmds`](SystemContext).
 #[derive(Default)]
 pub struct EventCursors {
+    worlds: Vec<WorldCursors>,
+}
+
+/// The cursors of one system in one world.
+struct WorldCursors {
+    world: u64,
+    alive: std::sync::Weak<()>,
     slots: Vec<(TypeId, Option<crate::events::EventCursor>)>,
 }
 
+/// A cursor of a removed system, to be given back to its own world's queue.
+///
+/// The scheduler keeps it until it runs that world again; if the world is gone first,
+/// there is nothing to give back.
+#[doc(hidden)]
+pub struct ReleasedEventCursor {
+    world: u64,
+    alive: std::sync::Weak<()>,
+    tid: TypeId,
+    cursor: crate::events::EventCursor,
+}
+
+impl ReleasedEventCursor {
+    /// Give the cursor back if `world` is its world. True once it needs no keeping:
+    /// given back, or its world is gone.
+    pub fn release_in(&self, world: &mut World) -> bool {
+        if self.alive.strong_count() == 0 {
+            return true;
+        }
+        if self.world != world.world_id {
+            return false;
+        }
+        world.events.remove_reader_by_type_id(self.tid, self.cursor);
+        true
+    }
+}
+
 impl EventCursors {
-    /// The persistent cursor slot for event type `tid`, created (as `None`) on
-    /// first access and reused thereafter.
+    /// The cursors held in `world`, the group created on the first visit. A new
+    /// group first drops the groups of worlds that are gone, so a host that forks
+    /// world after world keeps only the live ones.
     #[inline]
-    pub fn slot_for(&mut self, tid: TypeId) -> &mut Option<crate::events::EventCursor> {
-        if let Some(i) = self.slots.iter().position(|(t, _)| *t == tid) {
-            &mut self.slots[i].1
+    fn in_world(&mut self, world: &World) -> &mut Vec<(TypeId, Option<crate::events::EventCursor>)> {
+        let i = match self.worlds.iter().position(|g| g.world == world.world_id) {
+            Some(i) => i,
+            None => {
+                self.worlds.retain(|g| g.alive.strong_count() > 0);
+                self.worlds.push(WorldCursors {
+                    world: world.world_id,
+                    alive: Arc::downgrade(&world.alive),
+                    slots: Vec::new(),
+                });
+                self.worlds.len() - 1
+            }
+        };
+        &mut self.worlds[i].slots
+    }
+
+    /// The persistent cursor slot for event type `tid` in `world`, created (as
+    /// `None`) on first access and reused thereafter.
+    #[inline]
+    pub fn slot_for(&mut self, world: &World, tid: TypeId) -> &mut Option<crate::events::EventCursor> {
+        let slots = self.in_world(world);
+        if let Some(i) = slots.iter().position(|(t, _)| *t == tid) {
+            &mut slots[i].1
         } else {
-            self.slots.push((tid, None));
-            &mut self.slots.last_mut().unwrap().1
+            slots.push((tid, None));
+            &mut slots.last_mut().unwrap().1
         }
     }
 
@@ -3331,7 +3386,7 @@ impl EventCursors {
     #[doc(hidden)]
     pub fn declare(&mut self, world: &mut World, reads: &[(TypeId, &'static str)]) {
         for &(tid, _) in reads {
-            let slot = self.slot_for(tid);
+            let slot = self.slot_for(world, tid);
             if slot.is_none() {
                 *slot = world.events.add_reader_by_type_id(tid);
             }
@@ -3341,11 +3396,17 @@ impl EventCursors {
     /// Take every cursor out of the store (the system is being removed: its cursors
     /// must be released, or they pin the queues' retention forever).
     #[doc(hidden)]
-    pub fn take_all(&mut self) -> Vec<(TypeId, crate::events::EventCursor)> {
-        self.slots
-            .drain(..)
-            .filter_map(|(tid, c)| c.map(|c| (tid, c)))
-            .collect()
+    pub fn take_all(&mut self) -> Vec<ReleasedEventCursor> {
+        let mut out = Vec::new();
+        // A gone world's queue went with it: nothing to give back there.
+        for g in self.worlds.drain(..).filter(|g| g.alive.strong_count() > 0) {
+            for (tid, c) in g.slots {
+                if let Some(cursor) = c {
+                    out.push(ReleasedEventCursor { world: g.world, alive: g.alive.clone(), tid, cursor });
+                }
+            }
+        }
+        out
     }
 
     /// "Running is reading" for every declared reader of a system that ran - also
@@ -3358,7 +3419,8 @@ impl EventCursors {
     /// conflicts with every other access to the same queue).
     #[doc(hidden)]
     pub unsafe fn finish_run(&self, world: &World) {
-        for &(tid, cursor) in &self.slots {
+        let Some(g) = self.worlds.iter().find(|g| g.world == world.world_id) else { return };
+        for &(tid, cursor) in &g.slots {
             if let Some(cursor) = cursor {
                 // SAFETY: the caller's contract - exclusive access to these queues.
                 unsafe { world.events.advance_reader_to_end(tid, cursor) };
@@ -3908,7 +3970,7 @@ impl<'w> SystemContext<'w> {
                 // system (event readers are forced `stateful` ⇒ no row-split), so
                 // no other task aliases it. The `&mut` is transient (the returned
                 // reader borrows `&self`, not the store).
-                let slot = unsafe { &mut *ptr }.slot_for(TypeId::of::<T>());
+                let slot = unsafe { &mut *ptr }.slot_for(self.world(), TypeId::of::<T>());
                 self.event_reader_persistent::<T>(slot)
             }
             // No per-system store (direct/non-scheduler context): fresh cursor.
@@ -5066,6 +5128,32 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A system's event cursors keep one group per LIVE world: a host that forks world after
+    /// world (an editor pressing Play again and again) must not grow every reader's store, nor
+    /// make it scan the groups of worlds that are gone.
+    #[test]
+    fn event_cursors_drop_the_groups_of_worlds_that_are_gone() {
+        struct Beep;
+        let reads = [(TypeId::of::<Beep>(), "Beep")];
+        let mut doc = World::new();
+        doc.add_event::<Beep>();
+        let mut cursors = EventCursors::default();
+        cursors.declare(&mut doc, &reads);
+        for _ in 0..5 {
+            let mut play = World::new();
+            play.add_event::<Beep>();
+            cursors.declare(&mut play, &reads);
+            assert_eq!(play.events::<Beep>().reader_count(), 1, "the play world seats the reader");
+        }
+        assert_eq!(cursors.worlds.len(), 2, "the document and the last play world, no more");
+        cursors.declare(&mut doc, &reads);
+        assert_eq!(doc.events::<Beep>().reader_count(), 1, "coming back reuses the document's seat");
+        let released = cursors.take_all();
+        assert_eq!(released.len(), 1, "a gone world's cursor is not handed back");
+        assert!(released.iter().all(|r| r.release_in(&mut doc)));
+        assert_eq!(doc.events::<Beep>().reader_count(), 0);
+    }
 
     /// **A reflective door hands the caller's context to the component's serde** (apex-engine
     /// TD-467; the defect was found by an editor user, who lost a texture off a fog volume).

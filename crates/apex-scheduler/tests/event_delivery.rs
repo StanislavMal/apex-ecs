@@ -218,3 +218,70 @@ fn a_dynamic_reader_reads_each_event_once_under_retention() {
     assert!(world.events::<Ping>().retained_ticks() > 0, "the sleeping reader holds the queue");
     assert_eq!(counted.load(std::sync::atomic::Ordering::SeqCst), 6, "two a frame, each once");
 }
+
+/// One scheduler, several worlds: a host may run one scheduler over a world and over another
+/// it forks from it (an editor's document and its play world). A cursor is a seat in ONE
+/// world's queue, so each world gives each reader its own: an event sent in either world
+/// reaches the readers there, the first world's readers resume where they stopped when the
+/// scheduler comes back to it, and a world that is gone leaves nothing behind. Found by the
+/// editor: a click in the play world never reached its widget, because the readers had their
+/// cursors in the document's queue only.
+#[test]
+fn one_scheduler_reads_the_events_of_every_world_it_runs() {
+    for sequential in [false, true] {
+        for macro_reader in [false, true] {
+            let mut sched = Scheduler::new();
+            // A stage that flushes every queue before the reader runs: a reader without a seat
+            // in the world being run loses what was sent before its first run there.
+            sched.add_systems(StageLabel::First, seq("exclusive", |_: &mut World| {}));
+            if macro_reader {
+                sched.add_systems(StageLabel::Update, record_macro);
+            } else {
+                sched.add_systems(StageLabel::Update, record);
+            }
+            let run = |sched: &mut Scheduler, world: &mut World| {
+                if sequential {
+                    sched.run_sequential(world)
+                } else {
+                    sched.run(world)
+                }
+            };
+            let mut doc = world_with_seen();
+            run(&mut sched, &mut doc);
+            doc.send_event(Ping(1));
+            run(&mut sched, &mut doc);
+            assert_eq!(seen(&doc), vec![1], "sequential={sequential} macro={macro_reader}");
+
+            for round in 0..3u32 {
+                let mut play = world_with_seen();
+                // Sent before the scheduler first runs this world - a fork restores state, and
+                // a host hands it input, before its first frame.
+                play.send_event(Ping(10 + round));
+                play.flush_all_events();
+                run(&mut sched, &mut play);
+                assert_eq!(play.events::<Ping>().reader_count(), 1, "the play world seats the reader");
+                play.send_event(Ping(20 + round));
+                run(&mut sched, &mut play);
+                assert_eq!(
+                    seen(&play),
+                    vec![10 + round, 20 + round],
+                    "play round {round}: sequential={sequential} macro={macro_reader}"
+                );
+            }
+
+            doc.send_event(Ping(2));
+            run(&mut sched, &mut doc);
+            assert_eq!(
+                seen(&doc),
+                vec![1, 2],
+                "back in the document the reader resumes - nothing lost, nothing read twice: \
+                 sequential={sequential} macro={macro_reader}"
+            );
+            assert_eq!(doc.events::<Ping>().reader_count(), 1, "one seat in the document");
+            // The flush of `First` comes before the reader in a frame, so the buffer is held one
+            // frame for it; one frame later nothing holds the queue.
+            run(&mut sched, &mut doc);
+            assert_eq!(doc.events::<Ping>().retained_ticks(), 0, "and it does not hold the queue");
+        }
+    }
+}

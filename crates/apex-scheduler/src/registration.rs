@@ -47,7 +47,7 @@ impl Scheduler {
             deterministic_overflow_count: 0,
             system_last_run: FxHashMap::default(),
             parallel_policy: ParallelPolicy::default(),
-            event_readers_declared: true,
+            event_readers_declared_in: None,
             released_event_readers: Vec::new(),
         }
     }
@@ -1388,19 +1388,18 @@ impl Scheduler {
         // across recompiles (see the configure_stages_persists_across_compiles test).
         self.execution_plan = None;
         self.graph_dirty = true;
-        self.event_readers_declared = false;
+        self.event_readers_declared_in = None;
     }
 
-    /// Before a run: release the event cursors of removed systems, give every new
-    /// declared reader its cursor (EVENTS-FIRST-RUN), and make readable the events
+    /// Before a run: give back the cursors removed systems held in this world, give
+    /// every declared reader its cursor here - when the system set changed, or when the
+    /// scheduler runs a world other than the last one (EVENTS-FIRST-RUN), and make readable the events
     /// sent since the last stage flush - from outside the systems, between frames
     /// (EVENTS-OUTSIDE-SEND). Readers are declared first, so the flush retains the
     /// events for them.
     pub(crate) fn prepare_events(&mut self, world: &mut World) {
-        for (tid, cursor) in self.released_event_readers.drain(..) {
-            world.remove_event_reader_by_type_id(tid, cursor);
-        }
-        if !self.event_readers_declared {
+        self.released_event_readers.retain(|r| !r.release_in(world));
+        if self.event_readers_declared_in != Some(world.id()) {
             // Before anything runs: a system whose event types the world has not registered is
             // refused with its name, the type and the call that registers it.
             for sys in &self.systems {
@@ -1413,7 +1412,7 @@ impl Scheduler {
                     system.declare_event_readers(world);
                 }
             }
-            self.event_readers_declared = true;
+            self.event_readers_declared_in = Some(world.id());
         }
         world.flush_pending_events();
     }

@@ -198,7 +198,7 @@ pub use transform::IndexStamp;
 pub use visibility::Visibility;
 pub use unsafe_world_cell::UnsafeWorldCell;
 pub use world::{
-    ArchetypeStats, Bundle, EventCursors, QueryState, SystemContext, World,
+    ArchetypeStats, Bundle, EventCursors, QueryState, ReleasedEventCursor, SystemContext, World,
 };
 
 /// Shortcut for `Default::default()`, handy in struct-update literals:

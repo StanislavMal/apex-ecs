@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed — one scheduler over several worlds reads the events of each (2026-12-14)
+
+- **A reader's event cursor is per world.** A cursor is a seat in one world's queue, and a host
+  may run one scheduler over several worlds - an editor runs its document's scheduler over the
+  play world it forks and back. The readers' cursors were declared once per scheduler, in the
+  first world: in the next one a reader read through a seat that did not exist there, its queue
+  had no readers at all, and every event in it was dropped as read - a click in an editor's play
+  world never reached its widget. Now each world seats each reader the first time the scheduler
+  runs it, a reader resumes where it stopped when the scheduler comes back to a world, a removed
+  system gives back its seat in each world when the scheduler next runs it, and the cursors of a
+  world that is gone are dropped. Gates: `one_scheduler_reads_the_events_of_every_world_it_runs`
+  (both executors, `fn` and `system!` readers, an event sent before a world's first frame),
+  `a_reader_removed_in_another_world_gives_back_its_seat_in_each` and
+  `event_cursors_drop_the_groups_of_worlds_that_are_gone`; five injections, each caught.
+
 ### Added — ready for crates.io (2026-12-14)
 
 - **`apex-ecs`, one crate for all of it.** Its root is `apex-core`; `scheduler`, `serialization`,

@@ -229,7 +229,7 @@ impl SystemConfig {
             }
             fn release_event_readers(
                 &mut self,
-            ) -> Vec<(std::any::TypeId, apex_core::events::EventCursor)> {
+            ) -> Vec<apex_core::ReleasedEventCursor> {
                 self.cursors.take_all()
             }
         }

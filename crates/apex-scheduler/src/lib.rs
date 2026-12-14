@@ -622,7 +622,7 @@ pub(crate) trait ParSystem: Send + Sync {
     /// types implement it: a cursor nobody advances would hold the queue forever.
     fn declare_event_readers(&mut self, _world: &mut World) {}
     /// Hand back the system's event cursors (it is being removed).
-    fn release_event_readers(&mut self) -> Vec<(TypeId, apex_core::events::EventCursor)> {
+    fn release_event_readers(&mut self) -> Vec<apex_core::ReleasedEventCursor> {
         Vec::new()
     }
 }
@@ -737,7 +737,7 @@ impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
         self.cursors.declare(world, &auto_system_reads::<S>());
     }
 
-    fn release_event_readers(&mut self) -> Vec<(TypeId, apex_core::events::EventCursor)> {
+    fn release_event_readers(&mut self) -> Vec<apex_core::ReleasedEventCursor> {
         self.cursors.take_all()
     }
 }
@@ -851,7 +851,7 @@ impl ParSystem for FnParSystem {
         }
     }
 
-    fn release_event_readers(&mut self) -> Vec<(TypeId, apex_core::events::EventCursor)> {
+    fn release_event_readers(&mut self) -> Vec<apex_core::ReleasedEventCursor> {
         self.cursors.take_all()
     }
 }
@@ -1339,11 +1339,14 @@ pub struct Scheduler {
     /// the EMA gates for a deterministic, measurement-free entity heuristic.
     parallel_policy: ParallelPolicy,
 
-    /// Every system's declared event readers hold their cursors (cleared by any
-    /// change to the system set; see `prepare_events`).
-    event_readers_declared: bool,
-    /// Cursors of removed systems, returned to their queues on the next run.
-    released_event_readers: Vec<(TypeId, apex_core::events::EventCursor)>,
+    /// The world in which every system's declared event readers hold their cursors
+    /// (cleared by any change to the system set; see `prepare_events`). A world, not a
+    /// flag: one scheduler may run over several, and each seats the readers in its own
+    /// queues.
+    event_readers_declared_in: Option<u64>,
+    /// Cursors of removed systems, each returned to its own world's queue when the
+    /// scheduler next runs that world.
+    released_event_readers: Vec<apex_core::ReleasedEventCursor>,
 }
 
 

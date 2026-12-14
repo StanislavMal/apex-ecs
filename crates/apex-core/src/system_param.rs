@@ -1064,17 +1064,19 @@ where
 /// Per-system persistent state for an [`EventReader`] param, used when the
 /// function runs outside a scheduler (a scheduled system keeps its cursor in the
 /// store the scheduler installs, declared before its first run). Holds the
-/// system's own event cursor, created on first run and reused every frame so
-/// the read position survives across frames and FixedUpdate catch-up runs
-/// (`Send + Sync + Default + 'static` — [`EventCursor`] is a `Copy` `u32`).
+/// system's own event cursor in each world it runs over, created on its first run
+/// there and reused every frame so the read position survives across frames and
+/// FixedUpdate catch-up runs.
 pub struct EventReaderState<E> {
-    cursor: Option<EventCursor>,
+    /// Per world, like the scheduler's store: a function run outside a scheduler may be
+    /// run over more than one world, and a cursor is a seat in one world's queue.
+    cursors: crate::world::EventCursors,
     _marker: PhantomData<fn() -> E>,
 }
 
 impl<E> Default for EventReaderState<E> {
     fn default() -> Self {
-        Self { cursor: None, _marker: PhantomData }
+        Self { cursors: crate::world::EventCursors::default(), _marker: PhantomData }
     }
 }
 
@@ -1105,7 +1107,8 @@ unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
         if ctx.event_cursors.is_some() {
             ctx.event_reader_persistent_auto::<E>()
         } else {
-            ctx.event_reader_persistent::<E>(&mut state.cursor)
+            let slot = state.cursors.slot_for(ctx.world(), std::any::TypeId::of::<E>());
+            ctx.event_reader_persistent::<E>(slot)
         }
     }
 }
