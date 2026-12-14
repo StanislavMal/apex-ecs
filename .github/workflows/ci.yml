@@ -97,16 +97,30 @@ jobs:
         run: |
           MDBOOK_BOOK__LANGUAGE=ru MDBOOK_BOOK__TITLE="Книга ApexForge_ECS" MDBOOK_OUTPUT__HTML__SITE_URL=/apex-ecs/ru/ mdbook build book -d target/book-ru
           # Без препроцессора gettext (optional в book.toml) русская сборка молча вышла бы английской.
+          # Файл проверяется отдельно: `grep` по несуществующему файлу внутри `if` не роняет шаг.
+          test -f target/book-ru/introduction.html
           if grep -q "How this book is organised" target/book-ru/introduction.html; then
             echo "the Russian book came out in English: is mdbook-gettext installed?"; exit 1
           fi
       # The site: the English book at the root, the Russian one under ru/. Both books have the same
       # page paths and section anchors, which is what the language link (book/lang-switch.js) uses.
+      # `target/` comes back from the rust-cache, a previous site with it: `cp -r dir target/site/ru`
+      # into an existing `ru` put the book at `ru/book-ru/` and `/ru/` answered 404 (first deploy,
+      # 2026-12-14). So the site starts empty, the CONTENTS of each book are copied, and the layout
+      # is checked before it is handed over.
       - name: Put both books into one site
         run: |
-          mkdir -p target/site
+          rm -rf target/site
+          mkdir -p target/site/ru
           cp -r book/book/. target/site/
-          cp -r target/book-ru target/site/ru
+          cp -r target/book-ru/. target/site/ru/
+          for page in index.html introduction.html ru/index.html ru/introduction.html; do
+            test -f "target/site/$page" || { echo "the site has no $page"; exit 1; }
+          done
+          grep -q "How this book is organised" target/site/introduction.html
+          if grep -q "How this book is organised" target/site/ru/introduction.html; then
+            echo "the site's ru/ holds the English book"; exit 1
+          fi
       - name: Hand the site to GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
