@@ -244,6 +244,294 @@ impl AccessDescriptor {
     }
 }
 
+// ── One system's parameters against each other (PARAM-SELF-CONFLICT) ──
+
+/// What ONE parameter of a system borrows, and the bounds of the entities it borrows them on: the
+/// unit the self-conflict check of a system's parameters compares.
+///
+/// The scheduler keeps conflicting systems apart by their merged [`AccessDescriptor`]s. Inside one
+/// system nothing does: every parameter is built for the same run, so two parameters that borrow
+/// one value, one of them mutably, hold two live borrows of it. Such a system is refused when it is
+/// registered ([`assert_params_disjoint`]), as Bevy refuses it (`error[B0001]`). Entity borrows
+/// bounded by filters that cannot both hold - `With<M>` (or a `&M`/`&mut M` term) on one query,
+/// `Without<M>` on the other - share no entity and do not conflict; a resource is one value, so
+/// two borrows of it always meet.
+#[derive(Clone, Debug, Default)]
+pub struct ParamAccess {
+    /// The parameter, as the refusal names it.
+    pub param: String,
+    /// Components the parameter reads on the entities it visits.
+    pub components_read: Vec<(TypeId, &'static str)>,
+    /// Components the parameter writes on the entities it visits.
+    pub components_written: Vec<(TypeId, &'static str)>,
+    /// Every entity the parameter visits has all of these...
+    pub with: Vec<TypeId>,
+    /// ...and none of these.
+    pub without: Vec<TypeId>,
+    /// Resources the parameter reads.
+    pub resources_read: Vec<(TypeId, &'static str)>,
+    /// Resources the parameter writes.
+    pub resources_written: Vec<(TypeId, &'static str)>,
+    /// Event queues the parameter reads: a reader advances the system's one cursor of the type.
+    pub events_read: Vec<(TypeId, &'static str)>,
+    /// Event queues the parameter writes.
+    pub events_written: Vec<(TypeId, &'static str)>,
+    /// The parameter is the system's command buffer (`&mut Commands`).
+    pub commands: bool,
+}
+
+/// What two parameters of one system both borrow (see [`ParamAccess`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParamOverlap {
+    /// A component both borrow on a common entity, one of them mutably.
+    Component(&'static str),
+    /// A resource both borrow, one of them mutably.
+    Resource(&'static str),
+    /// An event queue both use.
+    Event(&'static str),
+    /// Both are the command buffer.
+    Commands,
+}
+
+fn push_entry(list: &mut Vec<(TypeId, &'static str)>, entry: (TypeId, &'static str)) {
+    if !list.iter().any(|(t, _)| *t == entry.0) {
+        list.push(entry);
+    }
+}
+
+fn push_id(list: &mut Vec<TypeId>, id: TypeId) {
+    if !list.contains(&id) {
+        list.push(id);
+    }
+}
+
+fn first_shared(
+    written: &[(TypeId, &'static str)],
+    read: &[(TypeId, &'static str)],
+    other_written: &[(TypeId, &'static str)],
+) -> Option<&'static str> {
+    written
+        .iter()
+        .find(|(t, _)| read.iter().chain(other_written).any(|(u, _)| u == t))
+        .map(|&(_, name)| name)
+}
+
+impl ParamAccess {
+    /// An empty access of the parameter named `param`.
+    pub fn named(param: impl Into<String>) -> Self {
+        Self { param: param.into(), ..Self::default() }
+    }
+
+    /// The access of a parameter that reports only an [`AccessDescriptor`]: every type it declares is
+    /// taken both as a component borrow on every entity and as a resource borrow, so the check can
+    /// refuse more than it should, never let an overlap through.
+    pub fn from_descriptor(param: impl Into<String>, access: &AccessDescriptor) -> Self {
+        let mut p = Self::named(param);
+        // A descriptor carries no type names: the refusal names the parameters instead.
+        for &t in &access.reads {
+            p.read_component_id(t, "");
+            push_entry(&mut p.resources_read, (t, ""));
+        }
+        for &t in &access.writes {
+            p.write_component_id(t, "");
+            push_entry(&mut p.resources_written, (t, ""));
+        }
+        for &e in &access.reads_event {
+            push_entry(&mut p.events_read, e);
+        }
+        for &e in &access.writes_event {
+            push_entry(&mut p.events_written, e);
+        }
+        p.commands = access.uses_commands;
+        p
+    }
+
+    /// The parameter reads component `T` on the entities it visits.
+    pub fn read_component<T: 'static>(&mut self) {
+        self.read_component_id(TypeId::of::<T>(), std::any::type_name::<T>());
+    }
+
+    /// The parameter writes component `T` on the entities it visits.
+    pub fn write_component<T: 'static>(&mut self) {
+        self.write_component_id(TypeId::of::<T>(), std::any::type_name::<T>());
+    }
+
+    /// [`read_component`](Self::read_component) by id.
+    pub fn read_component_id(&mut self, id: TypeId, name: &'static str) {
+        push_entry(&mut self.components_read, (id, name));
+    }
+
+    /// [`write_component`](Self::write_component) by id.
+    pub fn write_component_id(&mut self, id: TypeId, name: &'static str) {
+        push_entry(&mut self.components_written, (id, name));
+    }
+
+    /// Every entity the parameter visits has component `T`.
+    pub fn require<T: 'static>(&mut self) {
+        push_id(&mut self.with, TypeId::of::<T>());
+    }
+
+    /// No entity the parameter visits has component `T`.
+    pub fn exclude<T: 'static>(&mut self) {
+        push_id(&mut self.without, TypeId::of::<T>());
+    }
+
+    /// [`require`](Self::require) by id.
+    pub fn require_id(&mut self, id: TypeId) {
+        push_id(&mut self.with, id);
+    }
+
+    /// [`exclude`](Self::exclude) by id.
+    pub fn exclude_id(&mut self, id: TypeId) {
+        push_id(&mut self.without, id);
+    }
+
+    /// The parameter reads resource `T`.
+    pub fn read_resource<T: 'static>(&mut self) {
+        push_entry(&mut self.resources_read, (TypeId::of::<T>(), std::any::type_name::<T>()));
+    }
+
+    /// The parameter writes resource `T`.
+    pub fn write_resource<T: 'static>(&mut self) {
+        push_entry(&mut self.resources_written, (TypeId::of::<T>(), std::any::type_name::<T>()));
+    }
+
+    /// The parameter reads events `E`.
+    pub fn read_event<E: 'static>(&mut self) {
+        push_entry(&mut self.events_read, (TypeId::of::<E>(), std::any::type_name::<E>()));
+    }
+
+    /// The parameter writes events `E`.
+    pub fn write_event<E: 'static>(&mut self) {
+        push_entry(&mut self.events_written, (TypeId::of::<E>(), std::any::type_name::<E>()));
+    }
+
+    /// No entity visited by `self` is visited by `other`: one requires a component the other
+    /// excludes.
+    pub fn entities_disjoint(&self, other: &ParamAccess) -> bool {
+        self.with.iter().any(|t| other.without.contains(t))
+            || self.without.iter().any(|t| other.with.contains(t))
+    }
+
+    /// What `self` and `other`, two parameters of one system, both borrow - `None` when they can
+    /// be live together.
+    pub fn overlap_with(&self, other: &ParamAccess) -> Option<ParamOverlap> {
+        if self.commands && other.commands {
+            return Some(ParamOverlap::Commands);
+        }
+        if let Some(name) =
+            first_shared(&self.resources_written, &other.resources_read, &other.resources_written)
+                .or_else(|| {
+                    first_shared(&other.resources_written, &self.resources_read, &self.resources_written)
+                })
+        {
+            return Some(ParamOverlap::Resource(name));
+        }
+        // Any two uses of one queue meet: a writer pushes into the queue a reader walks, and two
+        // readers advance the system's one cursor of the type.
+        let mine = self.events_read.iter().chain(&self.events_written);
+        for &(t, name) in mine {
+            if other.events_read.iter().chain(&other.events_written).any(|(u, _)| *u == t) {
+                return Some(ParamOverlap::Event(name));
+            }
+        }
+        if self.entities_disjoint(other) {
+            return None;
+        }
+        first_shared(&self.components_written, &other.components_read, &other.components_written)
+            .or_else(|| {
+                first_shared(&other.components_written, &self.components_read, &self.components_written)
+            })
+            .map(ParamOverlap::Component)
+    }
+}
+
+/// The first two parameters of a system that cannot be live together: `(i, j, what)`, `i < j`.
+pub fn first_param_overlap(params: &[ParamAccess]) -> Option<(usize, usize, ParamOverlap)> {
+    for i in 0..params.len() {
+        for j in i + 1..params.len() {
+            if let Some(what) = params[i].overlap_with(&params[j]) {
+                return Some((i, j, what));
+            }
+        }
+    }
+    None
+}
+
+/// The refusal of system `system`, whose parameters `a` and `b` both borrow `what`.
+pub fn param_overlap_message(system: &str, a: &ParamAccess, b: &ParamAccess, what: &ParamOverlap) -> String {
+    let named = |name: &str, otherwise: &str| {
+        if name.is_empty() {
+            otherwise.to_string()
+        } else {
+            format!("`{}`", readable_type_name(name))
+        }
+    };
+    let (shared, advice) = match what {
+        ParamOverlap::Component(name) => (
+            format!("borrow the component {} on the same entities, and one of them writes it", named(name, "they declare")),
+            "Bound the queries with filters that cannot both hold (`With<M>` on one, `Without<M>` on the other) or merge them into one query",
+        ),
+        ParamOverlap::Resource(name) => (
+            format!("borrow the resource {}, and one of them writes it", named(name, "they declare")),
+            "A resource is one value: take it once (`ResMut<T>` reads it too)",
+        ),
+        ParamOverlap::Event(name) => (
+            format!("both use the event queue {}", named(name, "they declare")),
+            "Take each event type once per system: a writer pushes into the queue a reader walks, and two readers advance the one cursor the system has; answer events in another system",
+        ),
+        ParamOverlap::Commands => (
+            "are both the command buffer".to_string(),
+            "Take `Commands` once",
+        ),
+    };
+    format!(
+        "system `{system}` cannot be registered: its parameters `{}` and `{}` {shared}, so a run would hold two live borrows of it (PARAM-SELF-CONFLICT). {advice}.",
+        a.param, b.param
+    )
+}
+
+/// Refuse a system two of whose parameters cannot be live together (see [`ParamAccess`]). Called
+/// once, when the system is registered: it panics naming both parameters, as Bevy does.
+pub fn assert_params_disjoint(system: &str, params: &[ParamAccess]) {
+    if let Some((i, j, what)) = first_param_overlap(params) {
+        panic!("{}", param_overlap_message(system, &params[i], &params[j], &what));
+    }
+}
+
+/// `full` without module paths and lifetimes: `apex_core::query::Query<'_, '_, (&mut game::Pos,), ()>`
+/// reads `Query<(&mut Pos,), ()>`.
+pub fn readable_type_name(full: &str) -> String {
+    let mut out = String::with_capacity(full.len());
+    let mut segment = String::new();
+    let mut chars = full.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            // A lifetime says nothing to the reader: drop it with the separator after it.
+            while chars.peek().is_some_and(|n| n.is_alphanumeric() || *n == '_') {
+                chars.next();
+            }
+            if chars.peek() == Some(&',') {
+                chars.next();
+            }
+            if chars.peek() == Some(&' ') {
+                chars.next();
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            segment.push(c);
+        } else if c == ':' && chars.peek() == Some(&':') {
+            chars.next();
+            segment.clear();
+        } else {
+            out.push_str(&segment);
+            segment.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(&segment);
+    out
+}
+
 /// Create an `AccessDescriptor` with declarative syntax.
 ///
 /// Supports `read<T>`, `write<T>`, `read_event<T>`, `write_event<T>`.

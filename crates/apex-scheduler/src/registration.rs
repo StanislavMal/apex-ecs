@@ -349,6 +349,8 @@ impl Scheduler {
     where
         S: AutoSystem + 'static,
     {
+        let name = name.into();
+        apex_core::system_param::assert_auto_system_params_disjoint::<S>(&name);
         let id = SystemId(self.next_id);
         self.next_id += 1;
         self.last_added_system_id = Some(id);
@@ -374,7 +376,7 @@ impl Scheduler {
         let index = self.systems.len();
         self.systems.push(SystemDescriptor {
             id,
-            name: name.into(),
+            name,
             kind: SystemKind::Parallel {
                 system: Box::new(adapter),
                 access,
@@ -1368,13 +1370,16 @@ impl Scheduler {
     ///
     /// # Example
     /// ```ignore
-    /// let physics_id = sched.add_auto_system("physics", PhysicsSystem);
-    /// let armor_id   = sched.add_auto_system("armor",   ArmorSystem);
-    /// let health_id  = sched.add_auto_system("health",  HealthSystem);
+    /// let physics_id = sched.add_auto_system("physics", PhysicsSystem); // emits Hit
+    /// let armor_id   = sched.add_auto_system("armor",   ArmorSystem);   // reads Hit, emits Wound
+    /// let health_id  = sched.add_auto_system("health",  HealthSystem);  // reads Wound
     ///
-    /// Scheduler::event_pipeline::<DamageEvent>()
+    /// Scheduler::event_pipeline::<Hit>()
     ///     .produced_by("physics")
-    ///     .transformed_by("armor")
+    ///     .consumed_by("armor")
+    ///     .build(&mut sched);
+    /// Scheduler::event_pipeline::<Wound>()
+    ///     .produced_by("armor")
     ///     .consumed_by("health")
     ///     .build(&mut sched);
     /// ```

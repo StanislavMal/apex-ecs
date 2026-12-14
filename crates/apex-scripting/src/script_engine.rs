@@ -632,7 +632,8 @@ impl ScriptEngine {
                         // never via `&mut World`. Spawn/despawn reserve deterministic
                         // ids (D8b); resource writes / events queue as `commands.add`
                         // closures (the typed value was extracted while the VM was live).
-                        let cmds = sys_ctx.commands();
+                        // SAFETY: the only borrow of this system's command buffer in the run.
+                        let cmds = unsafe { sys_ctx.commands() };
                         c.apply_structural_to_commands(&lua, cmds);
                         c.apply_globals_to_commands(&lua, cmds);
                         c.clear_declared_access();

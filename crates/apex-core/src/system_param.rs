@@ -55,7 +55,7 @@
 //! ```
 
 use crate::{
-    access::AccessDescriptor,
+    access::{AccessDescriptor, ParamAccess},
     component::Tick,
     events::{EventCursor, EventReadGuard, Events},
     query::WorldQuery,
@@ -403,6 +403,13 @@ pub struct Emit<E: Send + Sync + 'static>(PhantomData<E>);
 /// - tuples of the above (up to 8 elements)
 pub trait ResourceAccessList {
     fn resource_accesses() -> crate::access::AccessDescriptor;
+
+    /// One [`ParamAccess`] per resource of the list, for the self-conflict check of the system
+    /// (PARAM-SELF-CONFLICT). The default takes the borrows from
+    /// [`resource_accesses`](Self::resource_accesses), which can only refuse more.
+    fn resource_param_accesses(out: &mut Vec<ParamAccess>) {
+        out.push(ParamAccess::from_descriptor(param_name::<Self>(), &Self::resource_accesses()));
+    }
 }
 
 impl ResourceAccessList for () {
@@ -410,12 +417,18 @@ impl ResourceAccessList for () {
     fn resource_accesses() -> crate::access::AccessDescriptor {
         crate::access::AccessDescriptor::new()
     }
+    fn resource_param_accesses(_out: &mut Vec<ParamAccess>) {}
 }
 
 impl<T: Send + Sync + 'static> ResourceAccessList for ResRead<T> {
     #[inline]
     fn resource_accesses() -> crate::access::AccessDescriptor {
         crate::access::AccessDescriptor::new().read::<T>()
+    }
+    fn resource_param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.read_resource::<T>();
+        out.push(p);
     }
 }
 
@@ -425,6 +438,11 @@ impl<T: Send + Sync + 'static> ResourceAccessList for ResWrite<T> {
     fn resource_accesses() -> crate::access::AccessDescriptor {
         crate::access::AccessDescriptor::new().write::<T>().resource_write()
     }
+    fn resource_param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.write_resource::<T>();
+        out.push(p);
+    }
 }
 
 macro_rules! impl_resource_access_list_tuple {
@@ -433,6 +451,9 @@ macro_rules! impl_resource_access_list_tuple {
             fn resource_accesses() -> crate::access::AccessDescriptor {
                 crate::access::AccessDescriptor::new()
                     $( .merge(&$R::resource_accesses()) )+
+            }
+            fn resource_param_accesses(out: &mut Vec<ParamAccess>) {
+                $( $R::resource_param_accesses(out); )+
             }
         }
     };
@@ -458,6 +479,13 @@ impl_resource_access_list_tuple!(A, B, C, D, E, F, G, H);
 /// - tuples of the above (up to 8 elements)
 pub trait EventAccessList {
     fn event_accesses() -> crate::access::AccessDescriptor;
+
+    /// One [`ParamAccess`] per event type of the list, for the self-conflict check of the system
+    /// (PARAM-SELF-CONFLICT). The default takes the borrows from
+    /// [`event_accesses`](Self::event_accesses), which can only refuse more.
+    fn event_param_accesses(out: &mut Vec<ParamAccess>) {
+        out.push(ParamAccess::from_descriptor(param_name::<Self>(), &Self::event_accesses()));
+    }
 }
 
 impl EventAccessList for () {
@@ -465,6 +493,7 @@ impl EventAccessList for () {
     fn event_accesses() -> crate::access::AccessDescriptor {
         crate::access::AccessDescriptor::new()
     }
+    fn event_param_accesses(_out: &mut Vec<ParamAccess>) {}
 }
 
 impl<E: Send + Sync + 'static> EventAccessList for Listen<E> {
@@ -472,12 +501,22 @@ impl<E: Send + Sync + 'static> EventAccessList for Listen<E> {
     fn event_accesses() -> crate::access::AccessDescriptor {
         crate::access::AccessDescriptor::new().read_event::<E>()
     }
+    fn event_param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.read_event::<E>();
+        out.push(p);
+    }
 }
 
 impl<E: Send + Sync + 'static> EventAccessList for Emit<E> {
     #[inline]
     fn event_accesses() -> crate::access::AccessDescriptor {
         crate::access::AccessDescriptor::new().write_event::<E>()
+    }
+    fn event_param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.write_event::<E>();
+        out.push(p);
     }
 }
 
@@ -487,6 +526,9 @@ macro_rules! impl_event_access_list_tuple {
             fn event_accesses() -> crate::access::AccessDescriptor {
                 crate::access::AccessDescriptor::new()
                     $( .merge(&$E::event_accesses()) )+
+            }
+            fn event_param_accesses(out: &mut Vec<ParamAccess>) {
+                $( $E::event_param_accesses(out); )+
             }
         }
     };
@@ -545,6 +587,16 @@ pub unsafe trait SystemParam {
     /// Static access declaration for the scheduler.
     fn access() -> AccessDescriptor;
 
+    /// What this parameter borrows, for the self-conflict check of the system it belongs to
+    /// (PARAM-SELF-CONFLICT): one [`ParamAccess`] per parameter, a tuple gives one per element.
+    /// The scheduler refuses a system two of whose parameters borrow one value, one of them
+    /// mutably, when it is registered. The default takes the borrows from
+    /// [`access`](Self::access) with no bound on the entities, so a parameter that does not
+    /// override it can make the check refuse more, never let an overlap through.
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        out.push(ParamAccess::from_descriptor(param_name::<Self>(), &Self::access()));
+    }
+
     /// Extract the value from the system context.
     ///
     /// # Safety
@@ -589,6 +641,11 @@ pub unsafe trait SystemParam {
 unsafe impl<T: Send + Sync + 'static> SystemParam for ResRead<T> {
     type Item<'w> = Res<'w, T>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.read_resource::<T>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         <Self as ResourceAccessList>::resource_accesses()
     }
@@ -600,6 +657,11 @@ unsafe impl<T: Send + Sync + 'static> SystemParam for ResRead<T> {
 unsafe impl<T: Send + Sync + 'static> SystemParam for ResWrite<T> {
     type Item<'w> = ResMut<'w, T>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.write_resource::<T>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         <Self as ResourceAccessList>::resource_accesses()
     }
@@ -613,6 +675,11 @@ unsafe impl<T: Send + Sync + 'static> SystemParam for ResWrite<T> {
 unsafe impl<E: Send + Sync + 'static> SystemParam for Listen<E> {
     type Item<'w> = EventReader<'w, E>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.read_event::<E>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         <Self as EventAccessList>::event_accesses()
     }
@@ -628,6 +695,11 @@ unsafe impl<E: Send + Sync + 'static> SystemParam for Listen<E> {
 unsafe impl<E: Send + Sync + 'static> SystemParam for Emit<E> {
     type Item<'w> = EventWriter<'w, E>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.write_event::<E>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         <Self as EventAccessList>::event_accesses()
     }
@@ -650,6 +722,11 @@ pub struct QueryParam<Q: WorldQuery>(PhantomData<Q>);
 unsafe impl<Q: WorldQuery + WorldQuerySystemAccess> SystemParam for QueryParam<Q> {
     type Item<'w> = crate::query::Query<'w, 'w, Q>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        Q::param_access(&mut p);
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         Q::system_access()
     }
@@ -675,11 +752,18 @@ pub struct CommandsParam;
 unsafe impl SystemParam for CommandsParam {
     type Item<'w> = &'w mut crate::commands::Commands;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.commands = true;
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         // `commands_used` gates ASD: non-entity-local commands would be duplicated across chunks.
         AccessDescriptor::new().commands_used()
     }
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> &'w mut crate::commands::Commands {
+        // The caller's contract: no other borrow from `ctx` aliases this one, and the system's
+        // parameters were checked to take `Commands` once.
         ctx.commands()
     }
     fn has_deferred() -> bool {
@@ -699,6 +783,11 @@ unsafe impl SystemParam for CommandsParam {
 unsafe impl<'a, T: Send + Sync + 'static> SystemParam for Res<'a, T> {
     type Item<'w> = Res<'w, T>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.read_resource::<T>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         AccessDescriptor::new().read::<T>()
     }
@@ -710,6 +799,11 @@ unsafe impl<'a, T: Send + Sync + 'static> SystemParam for Res<'a, T> {
 unsafe impl<'a, T: Send + Sync + 'static> SystemParam for ResMut<'a, T> {
     type Item<'w> = ResMut<'w, T>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.write_resource::<T>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         // `write::<T>()` — for conflict analysis (two `ResMut<T>` do not parallelize);
         // `resource_write()` — the ASD gate: a system that mutates a resource cannot be split into chunks
@@ -728,6 +822,12 @@ where
 {
     type Item<'w> = crate::query::Query<'w, 'w, Q, F>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        Q::param_access(&mut p);
+        F::param_access(&mut p);
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         Q::system_access().merge(&F::system_access())
     }
@@ -752,6 +852,12 @@ where
 {
     type Item<'w> = crate::query::Single<'w, Q, F>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        Q::param_access(&mut p);
+        F::param_access(&mut p);
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         Q::system_access().merge(&F::system_access())
     }
@@ -788,6 +894,12 @@ where
 {
     type Item<'w> = Option<crate::query::Single<'w, Q, F>>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        Q::param_access(&mut p);
+        F::param_access(&mut p);
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         Q::system_access().merge(&F::system_access())
     }
@@ -806,7 +918,7 @@ where
             }),
             Err(crate::query::QuerySingleError::NoEntities) => None,
             Err(e) => panic!(
-                "Option<Single<…>>: more than one match ({e:?});                  systems are skipped by the scheduler"
+                "Option<Single<…>>: more than one match ({e:?}); systems with Option<Single> are skipped by the scheduler"
             ),
         }
     }
@@ -832,6 +944,11 @@ impl<E> Default for EventReaderState<E> {
 unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
     type Item<'w> = EventReader<'w, E>;
     type State = EventReaderState<E>;
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.read_event::<E>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         AccessDescriptor::new().read_event::<E>()
     }
@@ -859,6 +976,11 @@ unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventReader<'a, E> {
 unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventWriter<'a, E> {
     type Item<'w> = EventWriter<'w, E>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.write_event::<E>();
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         AccessDescriptor::new().write_event::<E>()
     }
@@ -870,11 +992,18 @@ unsafe impl<'a, E: Send + Sync + 'static> SystemParam for EventWriter<'a, E> {
 unsafe impl SystemParam for &mut crate::commands::Commands {
     type Item<'w> = &'w mut crate::commands::Commands;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        p.commands = true;
+        out.push(p);
+    }
     fn access() -> AccessDescriptor {
         // `commands_used` gates ASD: non-entity-local commands would be duplicated across chunks.
         AccessDescriptor::new().commands_used()
     }
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> &'w mut crate::commands::Commands {
+        // The caller's contract: no other borrow from `ctx` aliases this one, and the system's
+        // parameters were checked to take `Commands` once.
         ctx.commands()
     }
     fn has_deferred() -> bool {
@@ -887,6 +1016,7 @@ unsafe impl SystemParam for &mut crate::commands::Commands {
 unsafe impl SystemParam for () {
     type Item<'w> = ();
     type State = ();
+    fn param_accesses(_out: &mut Vec<ParamAccess>) {}
     fn access() -> AccessDescriptor {
         AccessDescriptor::new()
     }
@@ -900,6 +1030,9 @@ macro_rules! impl_system_param_tuple {
         unsafe impl< $($P: SystemParam),+ > SystemParam for ( $($P,)+ ) {
             type Item<'w> = ( $($P::Item<'w>,)+ );
             type State = ( $($P::State,)+ );
+            fn param_accesses(out: &mut Vec<ParamAccess>) {
+                $( $P::param_accesses(out); )+
+            }
             fn access() -> AccessDescriptor {
                 AccessDescriptor::new()
                     $( .merge(&$P::access()) )+
@@ -950,6 +1083,47 @@ impl_system_param_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 /// obtain an `AccessDescriptor` without manually enumerating components.
 pub trait WorldQuerySystemAccess: WorldQuery {
     fn system_access() -> AccessDescriptor;
+
+    /// The shape's entity borrows and the bounds of the entities it visits (`With`/`Without`),
+    /// written into `out`: the self-conflict check of a system's parameters compares them
+    /// ([`ParamAccess`], PARAM-SELF-CONFLICT). The default takes the borrows from
+    /// [`system_access`](Self::system_access) and claims no bound, so a shape that does not
+    /// override it is taken to visit every entity: the check can refuse more, never less.
+    fn param_access(out: &mut ParamAccess) {
+        let access = Self::system_access();
+        let name = std::any::type_name::<Self>();
+        for &t in &access.reads {
+            out.read_component_id(t, name);
+        }
+        for &t in &access.writes {
+            out.write_component_id(t, name);
+        }
+    }
+}
+
+/// `T` as a refusal names it: without module paths.
+fn param_name<T: ?Sized>() -> String {
+    crate::access::readable_type_name(std::any::type_name::<T>())
+}
+
+/// Refuse a plain-fn system whose parameters `P` cannot be live together (PARAM-SELF-CONFLICT):
+/// they are all built for one run, so two that borrow one value, one of them mutably, would hold
+/// two live borrows of it. Called once, when the system is registered; panics naming both.
+pub fn assert_system_params_disjoint<P: SystemParam>(system: &str) {
+    let mut params = Vec::new();
+    P::param_accesses(&mut params);
+    crate::access::assert_params_disjoint(system, &params);
+}
+
+/// [`assert_system_params_disjoint`] for an [`AutoSystem`]: its query, each of its resources and
+/// each of its event types are its parameters.
+pub fn assert_auto_system_params_disjoint<S: AutoSystem>(system: &str) {
+    let mut query = ParamAccess::named(param_name::<S::Query>());
+    <S::Query as WorldQuerySystemAccess>::param_access(&mut query);
+    let mut params = vec![query];
+    <S::Resources as ResourceAccessList>::resource_param_accesses(&mut params);
+    <S::Events as EventAccessList>::event_param_accesses(&mut params);
+    crate::access::assert_params_disjoint(system, &params);
 }
 
 // ── AutoSystem ─────────────────────────────────────────────────
@@ -1175,6 +1349,12 @@ unsafe impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorld
 {
     type Item<'w> = crate::query::Query<'w, 'w, Q>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        // Reads the main world through its `MainWorld` resource, not this world's data.
+        p.read_resource::<crate::world::MainWorld>();
+        out.push(p);
+    }
 
     fn access() -> AccessDescriptor {
         Q::system_access()
@@ -1191,6 +1371,12 @@ unsafe impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorld
 unsafe impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
     type Item<'w> = Res<'w, T>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        // Reads the main world through its `MainWorld` resource, not this world's data.
+        p.read_resource::<crate::world::MainWorld>();
+        out.push(p);
+    }
 
     fn access() -> AccessDescriptor {
         <ResRead<T> as ResourceAccessList>::resource_accesses()
@@ -1207,6 +1393,12 @@ unsafe impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
 unsafe impl<E: Send + Sync + 'static> SystemParam for Extract<Listen<E>> {
     type Item<'w> = EventReader<'w, E>;
     type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        let mut p = ParamAccess::named(param_name::<Self>());
+        // Reads the main world through its `MainWorld` resource, not this world's data.
+        p.read_resource::<crate::world::MainWorld>();
+        out.push(p);
+    }
 
     fn access() -> AccessDescriptor {
         <Listen<E> as EventAccessList>::event_accesses()

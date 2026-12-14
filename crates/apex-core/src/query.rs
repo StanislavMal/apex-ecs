@@ -611,6 +611,10 @@ impl<T: Component + 'static> WorldQuerySystemAccess for &T {
     fn system_access() -> AccessDescriptor {
         AccessDescriptor::new().read::<T>()
     }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        out.read_component::<T>();
+        out.require::<T>();
+    }
 }
 
 /// `&mut T` as a query specifier (the write canon): yields [`Mut<T>`],
@@ -713,6 +717,10 @@ impl<T: Component + 'static> WorldQuerySystemAccess for &mut T {
     fn system_access() -> AccessDescriptor {
         AccessDescriptor::new().write::<T>()
     }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        out.write_component::<T>();
+        out.require::<T>();
+    }
 }
 
 // ── Entity as a query shape (P1/TD-8, Bevy parity) ─────────────
@@ -802,6 +810,10 @@ impl<T: Component + 'static> WorldQuerySystemAccess for With<T> {
         // With<T> only checks presence — read semantics
         AccessDescriptor::new().read::<T>()
     }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        // Presence only: no borrow of `T`'s data, a bound on the entities.
+        out.require::<T>();
+    }
 }
 
 // ── Without<T> ─────────────────────────────────────────────────
@@ -853,6 +865,9 @@ impl<T: Component + 'static> WorldQuerySystemAccess for Without<T> {
     fn system_access() -> AccessDescriptor {
         // Without does not read T's data — no access to T at all
         AccessDescriptor::new()
+    }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        out.exclude::<T>();
     }
 }
 
@@ -968,6 +983,10 @@ unsafe impl<T: Component> WorldQuery for Maybe<T> {
 impl<T: Component + 'static> WorldQuerySystemAccess for Maybe<T> {
     fn system_access() -> AccessDescriptor {
         AccessDescriptor::new().read::<T>()
+    }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        // Optional: a borrow where `T` is present, no bound on the entities.
+        out.read_component::<T>();
     }
 }
 
@@ -1127,6 +1146,9 @@ impl<T: Component + 'static> WorldQuerySystemAccess for MaybeWrite<T> {
     fn system_access() -> AccessDescriptor {
         AccessDescriptor::new().write::<T>()
     }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        out.write_component::<T>();
+    }
 }
 
 // ── Changed<T> ─────────────────────────────────────────────────
@@ -1230,6 +1252,11 @@ unsafe impl<T: Component> WorldQuery for Changed<T> {
 impl<T: Component + 'static> WorldQuerySystemAccess for Changed<T> {
     fn system_access() -> AccessDescriptor {
         AccessDescriptor::new().read::<T>()
+    }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        // Reads `T`'s change ticks (a `Mut<T>` elsewhere writes them); only archetypes with `T`.
+        out.read_component::<T>();
+        out.require::<T>();
     }
 }
 
@@ -1342,6 +1369,11 @@ unsafe impl<T: Component> WorldQuery for Added<T> {
 impl<T: Component + 'static> WorldQuerySystemAccess for Added<T> {
     fn system_access() -> AccessDescriptor {
         AccessDescriptor::new().read::<T>()
+    }
+    fn param_access(out: &mut crate::access::ParamAccess) {
+        // Reads `T`'s added ticks; only archetypes with `T`.
+        out.read_component::<T>();
+        out.require::<T>();
     }
 }
 
@@ -1508,6 +1540,36 @@ macro_rules! impl_or_query {
                 AccessDescriptor::new()
                     $( .merge(&$F::system_access()) )+
             }
+            fn param_access(out: &mut crate::access::ParamAccess) {
+                // An entity matches at least one branch: every branch's borrows count, and a
+                // bound holds only if every branch has it.
+                let mut with: Option<Vec<std::any::TypeId>> = None;
+                let mut without: Option<Vec<std::any::TypeId>> = None;
+                $(
+                    let mut branch = crate::access::ParamAccess::default();
+                    $F::param_access(&mut branch);
+                    for &(t, name) in &branch.components_read {
+                        out.read_component_id(t, name);
+                    }
+                    for &(t, name) in &branch.components_written {
+                        out.write_component_id(t, name);
+                    }
+                    with = Some(match with {
+                        None => branch.with.clone(),
+                        Some(w) => w.into_iter().filter(|t| branch.with.contains(t)).collect(),
+                    });
+                    without = Some(match without {
+                        None => branch.without.clone(),
+                        Some(w) => w.into_iter().filter(|t| branch.without.contains(t)).collect(),
+                    });
+                )+
+                for t in with.unwrap_or_default() {
+                    out.require_id(t);
+                }
+                for t in without.unwrap_or_default() {
+                    out.exclude_id(t);
+                }
+            }
         }
 
         // SAFETY: `Or` yields `()`; it is read-only iff every branch is
@@ -1662,6 +1724,9 @@ macro_rules! impl_world_query_tuple {
             fn system_access() -> AccessDescriptor {
                 AccessDescriptor::new()
                     $( .merge(&$Q::system_access()) )+
+            }
+            fn param_access(out: &mut crate::access::ParamAccess) {
+                $( $Q::param_access(out); )+
             }
         }
 

@@ -1,4 +1,4 @@
-//! UNCHECKED-ESCAPES: the hidden `*_unchecked` accessors, `SystemParam::fetch`/`get_param`/
+//! UNCHECKED-ESCAPES: the hidden `*_unchecked` accessors, `commands`, `SystemParam::fetch`/`get_param`/
 //! `validate` and a `SystemParam` impl hand out (or promise) borrows the compiler cannot check -
 //! as safe fns, two calls on one shared borrow were two live `&mut` of one value. Every one
 //! below must fail to compile without `unsafe`.
@@ -26,6 +26,7 @@ fn through_a_system(ctx: &SystemContext<'_>) {
     ctx.event_reader_persistent_auto::<Ping>();
     ctx.event_writer_unchecked::<Ping>();
     ctx.fetch_unchecked::<ResWrite<Score>>();
+    ctx.commands();
 }
 
 struct Sneaky;

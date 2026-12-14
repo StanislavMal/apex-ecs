@@ -3230,9 +3230,15 @@ impl<'w> SystemContext<'w> {
     /// row-split, → unique access from one thread) or an `UnsafeCell` in
     /// sequential/undeclared mode, so the uniqueness of `&mut` is guaranteed
     /// without `&mut self`.
+    ///
+    /// # Safety
+    /// No other `&mut Commands` taken from this context is live while the result is: two calls
+    /// hand out two `&mut` of the one buffer (PARAM-SELF-CONFLICT - as a safe fn it was a way
+    /// round the refusal of a system that takes `Commands` twice). A system takes its buffer as a
+    /// parameter (`&mut Commands`, `cmd: Cmd` in `system!`) rather than calling this.
     #[allow(clippy::mut_from_ref)]
     #[inline]
-    pub fn commands(&self) -> &mut Commands {
+    pub unsafe fn commands(&self) -> &mut Commands {
         let cmds = if let Some(ptr) = self.deferred_cmds {
             // SAFETY: `ptr` is this system's private command slot (D8b). The
             // scheduler hands a slot ONLY to single-task systems (a

@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Changed — параметры одной системы сверяются друг с другом; снята роль `Transformer` конвейера (2026-12-14)
+
+- Система, два параметра которой берут одно значение и хоть один его пишет (два `ResMut<T>`, `Res<T>` +
+  `ResMut<T>`, `Query<&mut A>` + `Query<&A>`, читатель и писатель одного типа событий или два читателя,
+  `&mut Commands` дважды), **отказывается при регистрации** паникой с именами системы, обоих параметров
+  и общего значения (`PARAM-SELF-CONFLICT`; как `error[B0001]` в Bevy). Раньше такая система
+  запускалась с двумя живыми заимствованиями одного значения. Запросы, разведённые фильтрами
+  (`With<M>` или терм `&M` у одного, `Without<M>` у другого), проходят. **Миграция:** добавить
+  `Without<…>` во второй запрос или слить запросы; событие, превращаемое в другое, — другим типом.
+- Новое: `access::ParamAccess`, `SystemParam::param_accesses`, `WorldQuerySystemAccess::param_access`,
+  `ResourceAccessList::resource_param_accesses`, `EventAccessList::event_param_accesses` (у всех есть
+  умолчание), `system_param::assert_system_params_disjoint`/`assert_auto_system_params_disjoint`.
+- `SystemContext::commands` — `unsafe fn` (два вызова отдавали два `&mut` одного буфера). Второй
+  `cmd: Cmd` в `system!` — ошибка компиляции.
+- **Удалено:** `EventPipelineBuilder::transformed_by`, `PipelineRole::Transformer`,
+  `PipelineValidationError::TransformerIncomplete` — роль требовала `Listen<E>` + `Emit<E>` одного типа,
+  такая система теперь не регистрируется (и перечитывала бы собственные события). Звено между типами —
+  потребитель одного конвейера и производитель следующего (`examples/event_pipeline.rs`).
+
 ### Changed — выходы без проверки доступа стали `unsafe`; `SystemParam` — `unsafe trait` (2026-12-14)
 
 - `SystemContext::query_unchecked`, `resource_mut_unchecked`, `try_resource_mut_unchecked`,

@@ -137,6 +137,9 @@ impl SystemConfig {
     }
 
     fn sys_value<S: AutoSystem + 'static>(name: impl Into<String>, s: S) -> Self {
+        let name = name.into();
+        // PARAM-SELF-CONFLICT: the query, resources and events are built for one run together.
+        apex_core::system_param::assert_auto_system_params_disjoint::<S>(&name);
         let mut access = S::Query::system_access()
             .merge(&S::Resources::resource_accesses())
             .merge(&S::Events::event_accesses());
@@ -179,7 +182,7 @@ impl SystemConfig {
             }
         }
         Self {
-            name: name.into(),
+            name,
             kind: SystemConfigKind::Auto(
                 Box::new(Adapter { inner: s, cursors: apex_core::EventCursors::default() }),
                 access,
@@ -235,6 +238,12 @@ impl SystemConfig {
     where
         F: apex_core::SystemParamFunction<M>,
     {
+        // PARAM-SELF-CONFLICT: the parameters are built for one run together, so two that borrow
+        // one value, one of them mutably, would hold two live borrows of it - refuse the system
+        // here, before it can run.
+        apex_core::system_param::assert_system_params_disjoint::<F::Param>(
+            apex_core::short_system_name::<F>(),
+        );
         let mut access = <F::Param as apex_core::SystemParam>::access();
         let reads = access.reads_event.clone();
         // W3-4: a closure with captures = state → no ASD row-split

@@ -44,13 +44,14 @@ Other parameters bring resources, events and commands:
 | `name: Cmd` | commands: structural changes applied later |
 | `name: Ctx` | the system's context, for what the other parameters do not cover |
 
-Two rules of the macro, both checked by the compiler:
+Three rules of the macro, all checked by the compiler:
 
 - A resource is `Res<T>` or `ResMut<T>`, never a bare `&T`. In a query `&T` means a component, and
   letting it mean a resource here too would be a trap.
 - A system has at most one query parameter. Two would be joined into one query that matches only
   entities with everything in both, which is never what two parameters mean - so it does not
   compile. Put what you need into one shape, or split the system.
+- `Cmd` appears at most once: every `Cmd` is the system's one command buffer.
 
 The parameters are bound mutably for you: `frames.0 += 1` above needs no `mut`.
 
@@ -66,6 +67,34 @@ events, `&mut Commands` for commands:
 
 The two forms mix freely. Use whichever reads better; the macro is shorter for a system with one
 query, a plain function is familiar if you come from Bevy.
+
+## Parameters of one system
+
+All the parameters of a system are built for the same run, so two of them may not borrow one value
+when either writes it: two `ResMut<T>`, a `Res<T>` beside a `ResMut<T>`, a `Query<&mut A>` beside a
+`Query<&A>`, a reader and a writer of one event type (or two readers of it: a system has one
+cursor per event type), `Commands` twice. Such a system is refused
+when it is registered - the panic names the system, both parameters and what they share. Here
+`hunters` visits the player too:
+
+```rust
+{{#include ../code/tests/systems.rs:param_overlap}}
+```
+
+```rust
+{{#include ../code/tests/systems.rs:param_refused}}
+```
+
+Two queries over one component are fine when their filters cannot both hold: `With<M>` (or a `&M`
+term) on one, `Without<M>` on the other. No entity is in both, so no value is borrowed twice:
+
+```rust
+{{#include ../code/tests/systems.rs:param_apart}}
+```
+
+`Changed<T>` and `Added<T>` read the change ticks a `&mut T` writes, so beside a writer of `T` they
+need the same separation. An `Or` keeps entities apart only by what every one of its branches
+requires.
 
 ## Registering
 

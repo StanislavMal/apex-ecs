@@ -575,6 +575,21 @@ macro_rules! __system_impl {
          components — inside a query (a 1-tuple for one component): `q: (&", stringify!($ty), ",)`."
     )); };
 
+    // A SECOND `Cmd` is rejected (PARAM-SELF-CONFLICT): both would bind the system's one command
+    // buffer, two live `&mut` of it. Tried before the `Cmd` arms below (with and without a
+    // trailing comma), so only a `Cmd` arriving after one (`@cmd` already set) lands here.
+    { @head: $head:tt, @ctx: $ctx:ident,
+        @q: [ $( ( $($q:tt)+ ) )* ], @r: [ $( ( $($r:tt)+ ) )* ], @e: [ $( ( $($e:tt)+ ) )* ],
+        @before: [ $( $before:tt )* ], @after: [ $( $after:tt )* ],
+        @params: [ $pname:ident : Cmd $( , $( $rest:tt )* )? ],
+        @body: { $( $body:tt )* },
+        @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $c0:tt $( $cmd:tt )* ],
+    } => {
+        compile_error!(
+            "system! takes `Cmd` once - a second one would be a second `&mut` of the system's one command buffer"
+        );
+    };
+
     // Commands
     { @head: $head:tt, @ctx: $ctx:ident,
         @q: [ $( ( $($q:tt)+ ) )* ], @r: [ $( ( $($r:tt)+ ) )* ], @e: [ $( ( $($e:tt)+ ) )* ],
@@ -584,7 +599,7 @@ macro_rules! __system_impl {
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
-        @before: [ $( $before )* let $pname: &mut $crate::Commands = $ctx.commands(); ],
+        @before: [ $( $before )* let $pname: &mut $crate::Commands = unsafe { $ctx.commands() }; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [X],
     }};
@@ -769,7 +784,7 @@ macro_rules! __system_impl {
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
-        @before: [ $( $before )* let $pname: &mut $crate::Commands = $ctx.commands(); ],
+        @before: [ $( $before )* let $pname: &mut $crate::Commands = unsafe { $ctx.commands() }; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [X],
     }};

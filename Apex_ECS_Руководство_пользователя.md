@@ -57,7 +57,7 @@
 - **Lua-скриптинг** — игровая логика на Lua 5.4 с хот-релоадом `.lua`-файлов, sandbox-изоляцией и доступом к ECS через query/spawn/resource/event API
 - **Детерминированный спавн** — опциональный record/replay-детерминизм присвоения entity-id run-to-run
 - **Run Conditions** — условное выполнение систем: `.run_if(closure)` для простых проверок и `.run_if_cond(typed)` для условий, чей доступ виден планировщику (авто-порядок); AND/OR-комбинация, scope conditions, готовые условия из модуля `conditions`
-- **Event Pipeline** — конвейерная обработка событий (Producer → Transformer → Consumer) с порядком по именам
+- **Event Pipeline** — конвейерная обработка событий (Producer → Consumer; звено, превращающее события в другие, — потребитель одного конвейера и производитель следующего) с порядком по именам
 - **Изолированные миры** — `IsolatedWorld` + `WorldBridge`: полноценный 2-поточный параллелизм между независимыми мирами
 
 > **Крейты пока не опубликованы на crates.io.** Добавляйте зависимость через `path = "..."` или
@@ -1326,7 +1326,7 @@ world.on_remove::<MeshRenderer>(|w, e| { /* e потеряла компонен�
 
 ### 5.3 Event Pipeline — конвейерная обработка событий
 
-`EventPipelineBuilder` — надстройка над механизмом явных зависимостей (`add_dependency`), которая декларативно описывает **цепочку обработки одного события**. Позволяет гарантировать порядок: `Producer → Transformer → [Consumer, Consumer (parallel)]` без ручного вызова `add_dependency` между каждой парой систем.
+`EventPipelineBuilder` — надстройка над механизмом явных зависимостей (`add_dependency`), которая декларативно описывает **цепочку обработки одного события**. Позволяет гарантировать порядок: `Producer → [Consumer, Consumer (parallel)]` без ручного вызова `add_dependency` между каждой парой систем; цепочки разных типов событий стыкуются через систему, которая потребляет один тип и производит другой.
 
 #### 5.3.1 Мотивация
 
@@ -1337,9 +1337,9 @@ world.on_remove::<MeshRenderer>(|w, e| { /* e потеряла компонен�
 Emit<Damage> → [ArmorSystem, HealthSystem, SoundSystem] (все Listen — без порядка)
 ```
 
-**С конвейером:**
+**С конвейерами:**
 ```text
-CollisionSystem (Emit) → ArmorSystem (Listen+Emit) → [HealthSystem, SoundSystem] (Listen)
+CollisionSystem (Emit<Damage>) → ArmorSystem (Listen<Damage> + Emit<Wound>) → [HealthSystem, SoundSystem] (Listen<Wound>)
 ```
 
 #### 5.3.2 Роли в конвейере
@@ -1347,8 +1347,14 @@ CollisionSystem (Emit) → ArmorSystem (Listen+Emit) → [HealthSystem, SoundSys
 | Роль | Требования к доступу | Описание |
 |------|---------------------|----------|
 | `produced_by` | `Emit<E>` | Только отправляет событие |
-| `transformed_by` | `Listen<E>` + `Emit<E>` | Читает, обрабатывает и перевыпускает событие |
 | `consumed_by` | `Listen<E>` | Только читает событие |
+
+Роли «читает и перевыпускает то же событие» нет (до 2026-12-14 была — `transformed_by`). Система с
+`Listen<E>` и `Emit<E>` одного типа отказывается при регистрации (PARAM-SELF-CONFLICT, §6): читатель
+очереди и писатель в неё — два живых заимствования одного значения, а сама система на следующем
+запуске читала бы всё, что выпустила, — в прежнем примере число событий удваивалось каждый кадр.
+Звено, превращающее события в другие, читает один тип и пишет другой: оно — потребитель одного
+конвейера и производитель следующего.
 
 #### 5.3.3 Базовое использование
 
@@ -1360,15 +1366,18 @@ let mut sched = Scheduler::new();
 // Системы регистрируются по именам (не SystemId)
 sched.add_systems(StageLabel::Update, (
     sys("collision", CollisionSystem),  // Emit<DamageEvent>
-    sys("armor",     ArmorSystem),      // Listen+Emit<DamageEvent>
-    sys("health",    HealthSystem),     // Listen<DamageEvent>
-    sys("sound",     SoundSystem),      // Listen<DamageEvent>
+    sys("armor",     ArmorSystem),      // Listen<DamageEvent> + Emit<WoundEvent>
+    sys("health",    HealthSystem),     // Listen<WoundEvent>
+    sys("sound",     SoundSystem),      // Listen<WoundEvent>
 ));
 
-// Конвейер: collision → armor → [health, sound]
+// Конвейеры: collision → armor → [health, sound]
 Scheduler::event_pipeline::<DamageEvent>()
     .produced_by("collision")     // ← только имя, без SystemId
-    .transformed_by("armor")
+    .consumed_by("armor")
+    .build(&mut sched);
+Scheduler::event_pipeline::<WoundEvent>()
+    .produced_by("armor")
     .consumed_by("health")
     .consumed_by("sound")
     .build(&mut sched);
@@ -1401,17 +1410,17 @@ if let Err(errors) = result {
 Конвейер управляет **порядком выполнения**, а не потоком данных. Flush событий происходит после каждого Stage (через `world.flush_events_by_type()`), что означает: события, отправленные на Stage N, видны на Stage N+1 **того же кадра** (без задержки в 1 тик).
 
 При этом:
-- Трансформер может модифицировать **компоненты** — изменения видны консьюмерам того же кадра
-- Трансформер может перевыпускать события — консьюмеры **следующего Stage** увидят их в том же кадре
+- Звено между конвейерами может модифицировать **компоненты** — изменения видны консьюмерам того же кадра
+- Его события другого типа консьюмеры **следующего Stage** увидят в том же кадре
 - Два `consumed_by` без компонентных конфликтов выполняются параллельно
 
 ```text
 Кадр N:
   Stage 0 (Collision): Emit<Damage> → pending
   flush → DamageEvent в events
-  Stage 1 (Armor):     Listen<Damage> + Emit<Damage_reduced> → pending
-  flush → Damage_reduced в events
-  Stage 2 (Health, Sound): Listen<Damage> + Listen<Damage_reduced> → чтение из events
+  Stage 1 (Armor):     Listen<Damage> + Emit<Wound> → pending
+  flush → Wound в events
+  Stage 2 (Health, Sound): Listen<Wound> → чтение из events
 ```
 
 ---
@@ -1471,7 +1480,7 @@ sched.add_systems(StageLabel::Update, (
     // par_access — advanced: доступ объявлен в access_desc!, поэтому write-запрос берётся через
     // ctx.query_unchecked (escape для закрытых-по-декларации замыканий):
     par_access("physics", access_desc!(read<Vel>, write<Pos>),
-        |ctx| ctx.query_unchecked::<(&Vel, &mut Pos)>().for_each_mut(|_, (v, mut p)| p.x += v.x)),
+        |ctx| unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }.for_each_mut(|_, (v, mut p)| p.x += v.x)),
 ));
 ```
 
@@ -1707,7 +1716,7 @@ world.resource_mut::<NextState<GameState>>().set(GameState::Playing);
 >   (bare `&T`/`&mut T` как ресурс — compile-ошибка с подсказкой; у Bevy `&T` означает
 >   компонент запроса, двойная семантика была ловушкой мигранта)
 > - `name: &[E]` / `EventReader<E>` → `Listen<E>` (чтение) · `name: &mut Vec<E>` / `EventWriter<E>` → `Emit<E>` (`.send()`)
-> - `name: Cmd` → отложенные команды (`ctx.commands()`), не конфликтует
+> - `name: Cmd` → отложенные команды (буфер системы), не конфликтует; в системе — не больше одного
 > - `world: &mut World` → **эксклюзив (FULL)**
 >
 > Планировщик автоматически выводит `AccessDescriptor`. Для событий `Emit<E>`→`Listen<E>` гарантирует порядок.
@@ -1982,8 +1991,9 @@ impl AutoSystem for PhysicsSystem {
         // Ручная реализация — advanced: доступ объявлен в associated-типах, поэтому
         // write-запрос/writer берутся через *_unchecked (declared-access escape).
         let cfg = ctx.resource::<PhysicsConfig>();
-        let mut writer = ctx.event_writer_unchecked::<CollisionEvent>();
-        ctx.query_unchecked::<Self::Query>().for_each_mut(|entity, (mass, mut vel, pos)| {
+        // SAFETY: объявлено в associated-типах; больше никто здесь не заимствует.
+        let mut writer = unsafe { ctx.event_writer_unchecked::<CollisionEvent>() };
+        unsafe { ctx.query_unchecked::<Self::Query>() }.for_each_mut(|entity, (mass, mut vel, pos)| {
             vel.y -= cfg.gravity * mass.0 * cfg.dt;   // &mut Velocity → Mut → mut
             if pos.y < 0.0 { writer.send(CollisionEvent { entity }); }
         });
@@ -2087,7 +2097,7 @@ sched.add_systems(StageLabel::Update, par_access(
     access_desc!(read<Enemy>, write<Velocity>),
     |ctx| {
         // доступ объявлен в access_desc! ⇒ write-запрос через ctx.query_unchecked + for_each_mut
-        ctx.query_unchecked::<(&Enemy, &mut Velocity)>()
+        unsafe { ctx.query_unchecked::<(&Enemy, &mut Velocity)>() }
             .for_each_mut(|_, (_, mut vel)| {   // &mut T → Mut<T> → `mut`
                 vel.x *= 0.99;
                 vel.y *= 0.99;
@@ -2105,7 +2115,7 @@ sched.add_systems(StageLabel::Update, par_access(
     "heavy_physics",
     access_desc!(write<Pos>, read<Vel>).par_for_each_used(),
     |ctx| {
-        ctx.query_unchecked::<(&Vel, &mut Pos)>()
+        unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
             .par_for_each_mut(|_, (v, mut p)| { /* CPU-bound расчёты */ });
     },
 ));
@@ -2428,8 +2438,9 @@ sched.set_deterministic_spawn(true);
 > **Золотой путь — типизированные параметры системы** (`Query`, `Res`/`ResMut`, `EventReader`/
 > `EventWriter`, `&mut Commands` — см. §6.0–6.1). `SystemContext` нужен только в ручной реализации
 > `AutoSystem` и в `par`/`par_access`-замыканиях. Мутабельный доступ через `ctx` **не декларируется**
-> планировщику, поэтому идёт через `#[doc(hidden)]`-методы `*_unchecked` — их можно звать ТОЛЬКО когда
-> доступ уже объявлен (типами `AutoSystem` или `access_desc!`), иначе это недекларированная гонка.
+> планировщику, поэтому идёт через `#[doc(hidden)]`-методы `*_unchecked` — `unsafe fn` (UNCHECKED-ESCAPES):
+> их можно звать ТОЛЬКО когда доступ уже объявлен (типами `AutoSystem` или `access_desc!`) и никакое
+> другое заимствование того же значения из `ctx` не живо, иначе это гонка или два `&mut`.
 
 `SystemContext` даёт read-only доступ к Query, ресурсам и событиям; write-доступ — через
 declared-access escape (`*_unchecked`).
@@ -2441,7 +2452,7 @@ fn run(&mut self, ctx: SystemContext<'_>) {
         .for_each(|entity, vel| { /* ... */ });
 
     // Write-запрос — только через declared-access escape (доступ объявлен в type Query):
-    ctx.query_unchecked::<(&Vel, &mut Pos)>()
+    unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
         .for_each_mut(|_, (v, mut p)| { /* ... */ });
 
     // Ресурсы (чтение — обычный API):
@@ -2450,24 +2461,26 @@ fn run(&mut self, ctx: SystemContext<'_>) {
         println!("frame: {}", stats.frame);
     }
     // Запись ресурса — declared-access escape:
-    let mut s = ctx.resource_mut_unchecked::<FrameStats>();  // ResMut<T>
+    let mut s = unsafe { ctx.resource_mut_unchecked::<FrameStats>() };  // ResMut<T>
     s.frame += 1;
 
     // События (чтение И запись из ctx — declared-access escape; благословенный
     // путь из системы — параметры EventReader<E> / EventWriter<E>):
-    let reader     = ctx.event_reader_unchecked::<DamageEvent>();  // EventReader<T>
-    let mut writer = ctx.event_writer_unchecked::<DeathEvent>();   // EventWriter<T>
+    let reader     = unsafe { ctx.event_reader_unchecked::<DamageEvent>() };  // EventReader<T>
+    let mut writer = unsafe { ctx.event_writer_unchecked::<DeathEvent>() };   // EventWriter<T>
     writer.send(DeathEvent { entity });
 
     ctx.entity_count(); // -> usize
 
-    // Thread-local Commands:
-    ctx.commands().despawn(entity);
-    ctx.commands().insert(entity, NewComponent { value: 42 });
+    // Thread-local Commands (unsafe: два живых `&mut` одного буфера — UB; в системе берите
+    // параметр `&mut Commands` / `cmd: Cmd`):
+    let commands = unsafe { ctx.commands() };
+    commands.despawn(entity);
+    commands.insert(entity, NewComponent { value: 42 });
 }
 ```
 
-> **`ctx.commands()`** возвращает `&mut Commands` для текущего потока. В параллельных системах каждая
+> **`ctx.commands()`** (`unsafe fn`: два вызова — два живых `&mut` одного буфера) возвращает `&mut Commands` для текущего потока. В параллельных системах каждая
 > система получает собственный экземпляр `Commands` (безопасно — `Commands` не `Sync`); команды применяет
 > планировщик после Stage. Метод устраняет необходимость вручную создавать `Commands` внутри `par_for_each`.
 
@@ -2480,7 +2493,6 @@ fn run(&mut self, ctx: SystemContext<'_>) {
 | Метод | Описание |
 |-------|----------|
 | `produced_by(name)` | Добавить систему-производитель по имени (требует `Emit<E>`) |
-| `transformed_by(name)` | Добавить систему-трансформер (требует `Listen<E>` + `Emit<E>`) |
 | `consumed_by(name)` | Добавить систему-потребитель (требует `Listen<E>`) |
 | `build(sched)` | Применить зависимости к планировщику |
 | `build_validated(sched) -> Result<(), Vec<PipelineValidationError>>` | Применить с проверкой ролей |
@@ -2488,8 +2500,7 @@ fn run(&mut self, ctx: SystemContext<'_>) {
 **Правила построения зависимостей:**
 
 - `Producer` → зависит от предыдущей не-Consumer стадии, становится новым барьером
-- `Transformer` → зависит от предыдущего барьера + от предыдущих Consumer
-- `Consumer` → зависит от последнего Producer/Transformer барьера, НО не от других Consumer — они параллельны
+- `Consumer` → зависит от последнего Producer-барьера, НО не от других Consumer — они параллельны
 
 **Полный пример:** `cargo run -p apex-examples --example event_pipeline --release`
 
@@ -2518,7 +2529,7 @@ type MyParams = (
 fn my_system(ctx: &SystemContext<'_>) {
     // fetch_unchecked — declared-access escape (#[doc(hidden)]): сверки декларации нет,
     // вызывать только когда доступ объявлен (тип MyParams и есть декларация).
-    let (dt, mut q, events) = ctx.fetch_unchecked::<MyParams>();
+    let (dt, mut q, events) = unsafe { ctx.fetch_unchecked::<MyParams>() };
     // ... используем dt, q, events
 }
 ```
@@ -2561,13 +2572,38 @@ type P0 = ();
 
 // Использование:
 fn my_system(ctx: &SystemContext<'_>) {
-    let (dt, stats, mut q, mut writer) = ctx.fetch_unchecked::<P4>();
+    let (dt, stats, mut q, mut writer) = unsafe { ctx.fetch_unchecked::<P4>() };
     // dt: Res<'_, DeltaTime>
     // stats: ResMut<'_, FrameStats>
     // q: Query<'_, '_, (&Vel, &mut Pos)>
     // writer: EventWriter<'_, CollisionEvent>
 }
 ```
+
+#### Параметры одной системы не пересекаются (PARAM-SELF-CONFLICT)
+
+Все параметры системы строятся на один запуск, поэтому два из них не могут брать одно значение, если
+хоть один его пишет: два `ResMut<T>`, `Res<T>` рядом с `ResMut<T>`, `Query<&mut A>` рядом с `Query<&A>`,
+читатель и писатель одного типа событий (и два читателя — у системы один курсор на тип), `Commands`
+дважды. Такая система отказывается **при регистрации** — паника называет систему, оба параметра и общее
+значение (как `error[B0001]` в Bevy). Проверяются plain-fn системы (по `SystemParam::param_accesses`,
+один `ParamAccess` на параметр, кортеж — по элементу) и `AutoSystem`/`system!` (запрос, каждый ресурс,
+каждый тип событий); второй `cmd: Cmd` в `system!` — ошибка компиляции.
+
+Два запроса по одной компоненте допустимы, если их фильтры не могут выполняться вместе: `With<M>` (или
+терм `&M`/`&mut M`) у одного и `Without<M>` у другого — общей сущности у них нет. `Changed<T>`/`Added<T>`
+читают тики, которые пишет `&mut T`, и считаются чтением `T`; `Or` разводит только тем, что требуют все
+его ветви.
+
+```rust
+// Отказ: на сущности с Player оба запроса берут её Position.
+fn chase(mut hunters: Query<&mut Position>, prey: Query<&Position, With<Player>>) { /* ... */ }
+// Допуск: Without<Player> разводит запросы.
+fn chase_apart(mut hunters: Query<&mut Position, Without<Player>>, prey: Query<&Position, With<Player>>) { /* ... */ }
+```
+
+Своя реализация `SystemParam` по умолчанию сообщает доступ из `access()` без границ сущностей: проверка
+с ней может отказать лишнее, но не пропустит пересечения; точнее — переопределить `param_accesses`.
 
 #### Использование в Bevy RenderCommand (портирование)
 
@@ -2621,8 +2657,8 @@ type ExtractCams = (
 );
 
 fn extract_cameras(ctx: &SystemContext<'_>) {
-    let (q, shadow) = ctx.fetch_unchecked::<ExtractCams>();
-    let mut out = ctx.resource_mut_unchecked::<ExtractedCamera>();
+    let (q, shadow) = unsafe { ctx.fetch_unchecked::<ExtractCams>() };
+    let mut out = unsafe { ctx.resource_mut_unchecked::<ExtractedCamera>() };
     for (_, (cam, transform)) in q.iter() {   // iter() выдаёт item
         *out = ExtractedCamera::new(cam, transform, *shadow);
     }
@@ -4801,7 +4837,6 @@ generation entity не участвует — НЕ использовать дл
 | Метод | Описание |
 |-------|----------|
 | `EventPipelineBuilder::produced_by(name)` | Добавить Producer по имени (Emit<E>) |
-| `EventPipelineBuilder::transformed_by(name)` | Добавить Transformer (Listen<E> + Emit<E>) |
 | `EventPipelineBuilder::consumed_by(name)` | Добавить Consumer (Listen<E>) |
 | `EventPipelineBuilder::build(sched)` | Применить зависимости к планировщику |
 | `EventPipelineBuilder::build_validated(sched)` | Применить с проверкой ролей |
@@ -4993,7 +5028,6 @@ generation entity не участвует — НЕ использовать дл
 | `s.before("a", "b")` | a выполняется до b |
 | `s.after("a", "b")` | a выполняется после b |
 | `event_pipeline::<E>().produced_by("name")` | Producer в конвейере |
-| `.transformed_by("name")` | Transformer в конвейере |
 | `.consumed_by("name")` | Consumer в конвейере |
 | `.build(&mut sched)` | Применить конвейер |
 

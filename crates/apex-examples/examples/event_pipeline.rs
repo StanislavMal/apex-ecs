@@ -1,23 +1,28 @@
 //! Apex ECS — Event Pipeline Example
 //!
-//! Demonstrates pipelined event processing:
-//! Producer → Transformer → [Consumer, Consumer (parallel)].
+//! Demonstrates pipelined event processing over two event types:
+//! Producer → Consumer/Producer → [Consumer, Consumer (parallel)].
 //!
-//! Scenario: CollisionSystem emits DamageEvent → ArmorSystem applies
-//! armor (modifies Health directly) and re-emits the event →
-//! HealthSystem reads Health (modified by ArmorSystem in the same frame) +
-//! SoundSystem reads the events.
+//! Scenario: CollisionSystem emits DamageEvent → ArmorSystem reads it,
+//! applies armor (modifies Health directly) and emits WoundEvent with the
+//! damage that got through → HealthSystem reads Health (modified by
+//! ArmorSystem in the same frame) + SoundSystem reads the wounds.
 //!
-//! ## How the pipeline works with per-Stage flush (v0.1.0)
+//! ## Why two event types
 //!
-//! The pipeline guarantees execution order: collision → armor → [health, sound].
+//! A system that read DamageEvent and emitted DamageEvent again would read back
+//! its own output on the next run - the reduced hits would be reduced again,
+//! frame after frame, and their number would double each time. The scheduler
+//! refuses such a system when it is registered (a reader of a queue and a writer
+//! into it are two live borrows of it), so a stage that turns events into other
+//! events reads one type and writes another: it is the consumer of one pipeline
+//! and the producer of the next.
+//!
+//! ## How the pipeline works with per-Stage flush
+//!
+//! The pipelines guarantee execution order: collision → armor → [health, sound].
 //! The Scheduler automatically flushes events after each Stage,
 //! so events sent at Stage N are visible at Stage N+1 of the same frame.
-//!
-//! - ArmorSystem modifies Health (a component) — changes are visible to health
-//!   in the same frame.
-//! - ArmorSystem re-emits DamageEvent → SoundSystem will see it
-//!   at the next Stage of the same frame (per-stage flush).
 //!
 //! cargo run -p apex-examples --example event_pipeline --release
 
@@ -39,10 +44,18 @@ struct Health {
 #[derive(Component, Clone, Copy, Debug)]
 struct Armor(f32);
 
-// ── Event ──────────────────────────────────────────────────────
+// ── Events ─────────────────────────────────────────────────────
 
+/// A hit, before armor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DamageEvent {
+    target: Entity,
+    amount: f32,
+}
+
+/// The damage that got through the armor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WoundEvent {
     target: Entity,
     amount: f32,
 }
@@ -62,42 +75,38 @@ system! {
     }
 }
 
-// ── Transformer: ArmorSystem ───────────────────────────────────
-// Reads DamageEvent, MODIFIES Health (a component), re-emits the
-// modified event for the following stages.
+// ── Consumer of DamageEvent, producer of WoundEvent: ArmorSystem ─
+// Reads DamageEvent, MODIFIES Health (a component), emits WoundEvent
+// for the following stages.
 
 system! {
     fn armor_system(
         q: (&Armor, &mut Health),
-        reader: &[DamageEvent],
-        writer: &mut Vec<DamageEvent>,
+        hits: &[DamageEvent],
+        wounds: &mut Vec<WoundEvent>,
     ) {
         let mut count = 0usize;
 
-        for ev in reader.iter() {
+        for hit in hits.iter() {
             count += 1;
 
-            let mut reduced = ev.amount;
+            let mut reduced = hit.amount;
+            let mut armor_val = 0.0;
             q.for_each_mut(|entity, (armor, mut hp)| {
-                if entity == ev.target {
+                if entity == hit.target {
                     let reduction = (armor.0 / (armor.0 + 100.0)).min(0.8);
-                    reduced = ev.amount * (1.0 - reduction);
+                    reduced = hit.amount * (1.0 - reduction);
                     hp.current = (hp.current - reduced).max(0.0);
+                    armor_val = armor.0;
                 }
             });
 
-            writer.send(DamageEvent { target: ev.target, amount: reduced });
-            println!("  [ArmorSystem]  entity={:?} dmg={:.1} armor={:.0} → reduced={:.1}",
-                ev.target, ev.amount,
-                {
-                    let mut armor_val = 0.0;
-                    q.for_each_mut(|e, (a, _)| if e == ev.target { armor_val = a.0 });
-                    armor_val
-                },
-                reduced);
+            wounds.send(WoundEvent { target: hit.target, amount: reduced });
+            println!("  [ArmorSystem]  entity={:?} dmg={:.1} armor={:.0} → wound={:.1}",
+                hit.target, hit.amount, armor_val, reduced);
         }
         if count == 0 {
-            println!("  [ArmorSystem]  (no events to process)");
+            println!("  [ArmorSystem]  (no hits to process)");
         }
     }
 }
@@ -120,11 +129,11 @@ system! {
 system! {
     fn sound_system(
         q: (&Collider,),
-        reader: &[DamageEvent],
+        wounds: &[WoundEvent],
     ) {
-        let events: Vec<_> = reader.iter().to_vec();
+        let events: Vec<_> = wounds.iter().to_vec();
         if !events.is_empty() {
-            println!("  [SoundSystem]  {} sounds (first amount={:.1})", events.len(), events[0].amount);
+            println!("  [SoundSystem]  {} sounds (first wound={:.1})", events.len(), events[0].amount);
         }
     }
 }
@@ -133,12 +142,13 @@ system! {
 
 fn main() {
     println!("=== Apex ECS — Event Pipeline Example ===\n");
-    println!("Pipeline: CollisionSystem → ArmorSystem → [HealthSystem, SoundSystem]\n");
-    println!("Technique: the transformer (ArmorSystem) modifies Health (a component),\n\
-              so the changes are visible to HealthSystem in the same frame.\n");
+    println!("Pipelines: CollisionSystem -DamageEvent-> ArmorSystem -WoundEvent-> [HealthSystem, SoundSystem]\n");
+    println!("Technique: ArmorSystem modifies Health (a component), so the changes are\n\
+              visible to HealthSystem in the same frame.\n");
 
     let mut world = World::new();
     world.add_event::<DamageEvent>();
+    world.add_event::<WoundEvent>();
 
     // Two characters: a player with armor, an enemy without armor
     let _player = world.spawn((Collider, Health { current: 100.0, max: 100.0 }, Armor(50.0)));
@@ -155,10 +165,14 @@ fn main() {
         sys("sound",     sound_system),
     ));
 
-    // Event pipeline: explicit execution order
+    // Event pipelines: explicit execution order. Armor consumes the hits and
+    // produces the wounds.
     Scheduler::event_pipeline::<DamageEvent>()
         .produced_by("collision")
-        .transformed_by("armor")
+        .consumed_by("armor")
+        .build(&mut sched);
+    Scheduler::event_pipeline::<WoundEvent>()
+        .produced_by("armor")
         .consumed_by("health")
         .consumed_by("sound")
         .build(&mut sched);
@@ -170,47 +184,30 @@ fn main() {
     // ── Tick 1 ───────────────────────────────────────────────────
     // tick() increments the counter, sched.run() automatically
     // flushes events after each Stage.
-    //   1. Collision writes DamageEvent (pending buffer)
-    //   2. Armor reads from events (empty so far), writes to Health
+    //   1. Collision writes 2x DamageEvent (pending buffer)
+    //   2. Armor reads the hits flushed after Collision's stage, writes Health
+    //      and 2x WoundEvent
     //   3. HealthSystem reads Health after Armor
-    //   4. SoundSystem reads from events (empty)
-    //
-    // On Tick 1: no collisions generated yet, buffers are empty.
+    //   4. SoundSystem reads the wounds flushed after Armor's stage
 
-    println!("\n--- Tick 1 (initial, buffer empty) ---\n");
+    println!("\n--- Tick 1 ---\n");
     world.tick();
     sched.run(&mut world);
 
     // ── Tick 2 ───────────────────────────────────────────────────
-    // sched.run() on Tick 1 generated events that became
-    // available in the events buffer after the per-stage flush.
-    // Now Armor sees the events from Collision at the previous Stage.
-    //   1. Collision writes 3x DamageEvent (pending)
-    //   2. Armor reads 3 events, modifies Health, writes 3 reduced
-    //   3. HealthSystem reads Health — sees the REDUCED damage
-    //   4. SoundSystem reads events from the previous Stage
+    // The same again: each hit is read once, each wound is read once -
+    // no system reads back what it emitted.
 
-    println!("\n--- Tick 2 (Armor modifies Health, Sound reads originals) ---\n");
-    world.tick();
-    sched.run(&mut world);
-
-    // ── Tick 3 ───────────────────────────────────────────────────
-    // The events buffer now holds: originals from Collision + reduced from Armor
-    //   1. Collision writes 3x DamageEvent
-    //   2. Armor reads 6 events, modifies Health, writes 6 reduced
-    //   3. HealthSystem reads Health — reduced damage
-    //   4. SoundSystem reads 6 events
-
-    println!("\n--- Tick 3 (Sound sees originals + reduced from Tick2) ---\n");
+    println!("\n--- Tick 2 ---\n");
     world.tick();
     sched.run(&mut world);
 
     // ── Summary ──────────────────────────────────────────────────
     println!("\n=== Summary ===");
-    println!(" - Execution order: collision → armor → [health, sound] (guaranteed by pipeline)");
+    println!(" - Execution order: collision → armor → [health, sound] (guaranteed by the pipelines)");
     println!(" - The Scheduler flushes events after each Stage, so events are visible in the same frame");
     println!(" - ArmorSystem modifies Health — HealthSystem reads the changed values in the same frame");
-    println!(" - health and sound in the same Stage — run in parallel (no access overlap)");
+    println!(" - ArmorSystem reads DamageEvent and writes WoundEvent: it never reads its own output");
 
     println!("\nEntities: {}", world.entity_count());
 }

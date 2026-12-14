@@ -21,6 +21,9 @@ struct Velocity {
 #[derive(Component)]
 struct Frozen;
 
+#[derive(Component)]
+struct Player;
+
 // ANCHOR: resources
 struct Gravity(f32);
 
@@ -53,6 +56,21 @@ fn fall_plain(gravity: Res<Gravity>, mut q: Query<&mut Velocity, Without<Frozen>
     q.for_each_mut(|_, mut velocity| velocity.y -= gravity.0);
 }
 // ANCHOR_END: plain_fn
+
+// ANCHOR: param_overlap
+// `hunters` visits the player too: on the player both queries borrow its `Position`.
+fn chase(mut hunters: Query<&mut Position>, prey: Query<&Position, With<Player>>) {
+    let Some(target) = prey.iter().next().copied() else { return };
+    hunters.for_each_mut(|_, mut position| position.x += (target.x - position.x) / 2.0);
+}
+// ANCHOR_END: param_overlap
+
+// ANCHOR: param_apart
+fn chase_apart(mut hunters: Query<&mut Position, Without<Player>>, prey: Query<&Position, With<Player>>) {
+    let Some(target) = prey.iter().next().copied() else { return };
+    hunters.for_each_mut(|_, mut position| position.x += (target.x - position.x) / 2.0);
+}
+// ANCHOR_END: param_apart
 
 // ANCHOR: stateful
 system! {
@@ -137,4 +155,24 @@ fn an_exclusive_system_has_the_whole_world() {
     scheduler.run(&mut world);
     scheduler.run(&mut world);
     assert_eq!(world.entity_count(), 1);
+}
+
+#[test]
+fn parameters_of_one_system_may_not_borrow_one_value() {
+    // ANCHOR: param_refused
+    let refused = std::panic::catch_unwind(|| {
+        Scheduler::new().add_systems(StageLabel::Update, chase);
+    });
+    assert!(refused.is_err(), "`chase` is refused when it is registered");
+    // ANCHOR_END: param_refused
+
+    let mut world = World::new();
+    let player = world.spawn((Position { x: 10.0, y: 0.0 }, Player));
+    let hunter = world.spawn((Position { x: 0.0, y: 0.0 },));
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, chase_apart);
+    scheduler.compile_with_world(&world).unwrap();
+    scheduler.run(&mut world);
+    assert_eq!(world.get::<Position>(hunter).map(|p| p.x), Some(5.0));
+    assert_eq!(world.get::<Position>(player).map(|p| p.x), Some(10.0));
 }

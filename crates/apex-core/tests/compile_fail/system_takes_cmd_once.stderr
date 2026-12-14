@@ -1,0 +1,9 @@
+error: system! takes `Cmd` once - a second one would be a second `&mut` of the system's one command buffer
+ --> tests/compile_fail/system_takes_cmd_once.rs:4:1
+  |
+4 | / apex_core::system! {
+5 | |     fn two_buffers(a: Cmd, b: Cmd) {}
+6 | | }
+  | |_^
+  |
+  = note: this error originates in the macro `$crate::__system_impl` which comes from the expansion of the macro `apex_core::system` (in Nightly builds, run with -Z macro-backtrace for more info)

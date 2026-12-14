@@ -9,12 +9,16 @@ struct PipelineEntry {
 }
 
 /// Role of a system in the pipeline — used for AccessDescriptor validation.
+///
+/// There is no role that reads `E` and emits `E` again: such a system is refused when it is
+/// registered (PARAM-SELF-CONFLICT - a reader of a queue and a writer into it are two live borrows
+/// of it), and it would read back everything it emits, frame after frame. A system that turns events
+/// into other events is the consumer of one pipeline and the producer of the next:
+/// `event_pipeline::<Hit>()...consumed_by("armor")`, `event_pipeline::<Wound>().produced_by("armor")...`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineRole {
     /// Only emits the event — Emit<E> is required.
     Producer,
-    /// Reads and re-emits — Listen<E> + Emit<E> are required.
-    Transformer,
     /// Only reads — Listen<E> is required.
     Consumer,
 }
@@ -42,12 +46,6 @@ pub enum PipelineValidationError {
         system_name: String,
         event: &'static str,
     },
-    /// The system is declared as Transformer but lacks Listen<E> or Emit<E>.
-    TransformerIncomplete {
-        system_name: String,
-        event: &'static str,
-        missing: &'static str,
-    },
     /// The system was not found in the scheduler.
     SystemNotFound { system_name: String },
 }
@@ -66,16 +64,6 @@ impl std::fmt::Display for PipelineValidationError {
                 "Pipeline: system '{}' is declared as Consumer for '{}', \
                            but has no Listen<{}>. Add it to type Events.",
                 system_name, event, event
-            ),
-            Self::TransformerIncomplete {
-                system_name,
-                event,
-                missing,
-            } => write!(
-                f,
-                "Pipeline: system '{}' is declared as Transformer for '{}', \
-                           but lacks {}. A Transformer must have both: Listen<{}> + Emit<{}>.",
-                system_name, event, missing, event, event
             ),
             Self::SystemNotFound { system_name } => write!(
                 f,
@@ -101,15 +89,6 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
     pub fn produced_by(mut self, name: impl Into<String>) -> Self {
         self.entries.push(PipelineEntry {
             role: PipelineRole::Producer,
-            name: name.into(),
-        });
-        self
-    }
-
-    /// Add a transformer system (Listen<E> + Emit<E>).
-    pub fn transformed_by(mut self, name: impl Into<String>) -> Self {
-        self.entries.push(PipelineEntry {
-            role: PipelineRole::Transformer,
             name: name.into(),
         });
         self
@@ -150,7 +129,6 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
         }
 
         let mut last_barrier: Option<SystemId> = None;
-        let mut prev_consumer: Option<SystemId> = None;
 
         for (i, entry) in self.entries.iter().enumerate() {
             let id = ids[i];
@@ -160,23 +138,11 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
                         sched.add_dependency(id, barrier);
                     }
                     last_barrier = Some(id);
-                    prev_consumer = None;
-                }
-                PipelineRole::Transformer => {
-                    if let Some(barrier) = last_barrier {
-                        sched.add_dependency(id, barrier);
-                    }
-                    if let Some(prev) = prev_consumer {
-                        sched.add_dependency(id, prev);
-                    }
-                    last_barrier = Some(id);
-                    prev_consumer = None;
                 }
                 PipelineRole::Consumer => {
                     if let Some(barrier) = last_barrier {
                         sched.add_dependency(id, barrier);
                     }
-                    prev_consumer = Some(id);
                 }
             }
         }
@@ -228,24 +194,6 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
                         errors.push(PipelineValidationError::ConsumerMissingListen {
                             system_name: entry.name.clone(),
                             event: event_name,
-                        });
-                    }
-                }
-                PipelineRole::Transformer => {
-                    let has_read = access.reads_event.iter().any(|(id, _)| *id == event_tid);
-                    let has_write = access.writes_event.iter().any(|(id, _)| *id == event_tid);
-                    if !has_read {
-                        errors.push(PipelineValidationError::TransformerIncomplete {
-                            system_name: entry.name.clone(),
-                            event: event_name,
-                            missing: "Listen<E>",
-                        });
-                    }
-                    if !has_write {
-                        errors.push(PipelineValidationError::TransformerIncomplete {
-                            system_name: entry.name.clone(),
-                            event: event_name,
-                            missing: "Emit<E>",
                         });
                     }
                 }

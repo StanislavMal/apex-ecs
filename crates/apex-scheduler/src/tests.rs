@@ -1099,6 +1099,9 @@
     #[derive(Clone, Copy)]
     struct DamageEvent;
 
+    #[derive(Clone, Copy)]
+    struct WoundEvent;
+
     struct EmitDamage;
     impl ParSystem for EmitDamage {
         fn access() -> AccessDescriptor {
@@ -1112,7 +1115,7 @@
         fn access() -> AccessDescriptor {
             AccessDescriptor::new()
                 .read_event::<DamageEvent>()
-                .write_event::<DamageEvent>()
+                .write_event::<WoundEvent>()
         }
         fn run(&mut self, _: SystemContext<'_>) {}
     }
@@ -1121,6 +1124,14 @@
     impl ParSystem for ListenDamage {
         fn access() -> AccessDescriptor {
             AccessDescriptor::new().read_event::<DamageEvent>()
+        }
+        fn run(&mut self, _: SystemContext<'_>) {}
+    }
+
+    struct ListenWound;
+    impl ParSystem for ListenWound {
+        fn access() -> AccessDescriptor {
+            AccessDescriptor::new().read_event::<WoundEvent>()
         }
         fn run(&mut self, _: SystemContext<'_>) {}
     }
@@ -1147,11 +1158,16 @@
 
         let physics_id = sched.add_par_system("physics", EmitDamage);
         let armor_id = sched.add_par_system("armor", TransformDmg);
-        let health_id = sched.add_par_system("health", ListenDamage);
+        let health_id = sched.add_par_system("health", ListenWound);
 
+        // A system that turns events into other events is the consumer of one pipeline and
+        // the producer of the next (a reader and a writer of one type are refused).
         Scheduler::event_pipeline::<DamageEvent>()
             .produced_by("physics")
-            .transformed_by("armor")
+            .consumed_by("armor")
+            .build(&mut sched);
+        Scheduler::event_pipeline::<WoundEvent>()
+            .produced_by("armor")
             .consumed_by("health")
             .build(&mut sched);
 
