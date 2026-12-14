@@ -33,7 +33,7 @@
 | Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ✅ 2026-12-14 — три главы, тесты `entities_and_components` (6), `the_world` (9), `archetypes_and_storage` (4) |
 | Д.4 | Главы «Queries»: Queries, Filters, Change detection | ✅ 2026-12-14 — тесты `queries` (7), `filters` (5), `change_detection` (7); «не компилируется» — doctest-пары `compile_fail` + контроль в `book/code/src/lib.rs` |
 | Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | ✅ 2026-12-14 — тесты `systems` 4, `resources` 5, `events` 10, `commands` 6, `scheduler` 13, `parallelism` 4; ловушки `system!` — doctest-пары. Находки по пути — в реестр долга ядра: `EVENTS-FIRST-RUN`, `SCHED-TRANSITIVE-CYCLE`, `PRELUDE-FNSYSTEMEXT` |
-| Д.6 | «Beyond the basics»: Relations and hierarchies, Isolated worlds, Serialization, Hot reload, Scripting with Lua | ⏳ |
+| Д.6 | «Beyond the basics»: Relations and hierarchies, Serialization, Isolated worlds, Hot reload, Scripting with Lua | 🔨 Relations (тест `relations` 12), Serialization (`serialization` 12), Isolated worlds (`isolated_worlds` 6) написаны; порядок глав сменён — обмен сущностями между мирами построен на снимках. Находки — `EVENTS-OUTSIDE-SEND` 🔴, `SERDE-RELKIND` 🟡, дополнение к `EVENTS-FIRST-RUN`. Осталось: Hot reload, Scripting with Lua |
 | Д.7 | «Going further»: Performance (воспроизводимо, снимок с датой), Coming from Bevy | ⏳ |
 | Д.8 | README (лендинг крейта и книги) + документация крейтов `//!` + аудит публичного API на rustdoc (`missing_docs`) | ⏳ |
 | Д.9 | Удаление старого руководства; передача в `CRATES_IO_RESERVATION` (README/LICENSE/метаданные — её часть A) | ⏳ |
@@ -84,3 +84,19 @@
   детерминирована тривиально); перестроен по образцу `d8b_determinism` (принудительный параллельный путь,
   соответствие id → содержимое на 41 прогоне) — без флага падает 3 из 3. Мелочь `PRELUDE-FNSYSTEMEXT`:
   `.run_if` на обычной функции требует импорта мимо прелюдии — книга показывает его явно.
+- **2026-12-14 — Д.6, первые три главы.** Relations and hierarchies (виды, исключительность и каскад,
+  отказанные рёбра, порядок детей, хуки, системы, трансформы — в т.ч. «переподвешивание само не двигает»),
+  Serialization (схема — `WorldRegistrar`; документ — дословный `assert`; формы нагрузки и эволюция типов
+  на `apex_core::named`; `MapEntities` — инъекция без регистрации поймана; канонический снимок; диффы;
+  префабы), Isolated worlds (мост через поток, типизированные события, ограниченная очередь, `exchange` и
+  `apply_back`). Порядок глав: Serialization раньше Isolated worlds. **Находки ядра:**
+  `EVENTS-OUTSIDE-SEND` 🔴 — событие, присланное в мир извне систем (`send_event` между кадрами, мост,
+  `Removed<T>`), планировщик не делает читаемым: он сбрасывает только типы, объявленные писателями, и всё —
+  после стадии с эксклюзивной системой; без `flush_all_events` мост вообще не доставляет событий до
+  систем изолированного мира. `SERDE-RELKIND` 🟡 — `restore` в мир, не видевший вида связи (включая
+  `ChildOf`), теряет все его связи с `Ok` и warn в лог; док registrar ошибочно обещает авторегистрацию
+  `ChildOf`. Первый диагноз (расширить `EVENTS-FIRST-RUN`) был неверен — проба по восьми вариантам
+  развела два корня; в `EVENTS-FIRST-RUN` добавлено только наблюдение о вакуумном «все догнали». Главы
+  Events и Isolated worlds велят звать `flush_all_events` и честно называют ограничение; тесты-фиксаторы
+  упадут после починки. Старое руководство §12: пример `CloneableBridge` применял входящие тем же мостом,
+  что отправлял, — не прошёл бы.

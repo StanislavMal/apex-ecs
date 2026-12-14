@@ -63,8 +63,9 @@ than returning from it.
 
 ## Outside the scheduler
 
-The scheduler moves events along after every stage. Code that drives a world without a scheduler
-calls `advance_frame` once per frame, which does the same and advances the change tick:
+After each stage the scheduler makes the events its systems sent readable. Code that drives a world
+without a scheduler calls `advance_frame` once per frame, which does the same and advances the
+change tick:
 
 ```rust
 {{#include ../code/tests/events.rs:by_hand}}
@@ -72,6 +73,19 @@ calls `advance_frame` once per frame, which does the same and advances the chang
 
 `send_event` registers the type when it has to; `event_reader` does not, so a type that nothing
 has sent yet needs `add_event`.
+
+The scheduler makes readable only the types its systems declare they send, plus every type after a
+stage that holds an exclusive system. An event that no system sends - one sent into the world
+between frames, or arriving over a bridge from another world - waits until something flushes the
+queues. In the current release, call `flush_all_events` after sending it:
+
+```rust
+{{#include ../code/tests/events.rs:from_outside}}
+```
+
+```rust
+{{#include ../code/tests/events.rs:from_outside_run}}
+```
 
 ## Removals as events
 
@@ -82,3 +96,7 @@ them for a type; each removal, or despawn of an entity that had the component, b
 ```rust
 {{#include ../code/tests/events.rs:removed}}
 ```
+
+The world sends `Removed<T>` itself, so no system declares it, and today the scheduler does not make
+it readable: a system that reads `Removed<T>` receives nothing. Read removals as above, after
+`advance_frame` or `flush_all_events`. This is a known limitation of the current release.

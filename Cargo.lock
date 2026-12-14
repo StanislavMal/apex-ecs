@@ -87,8 +87,11 @@ name = "apex-book-code"
 version = "0.1.0"
 dependencies = [
  "apex-core",
+ "apex-isolated",
  "apex-macros",
  "apex-scheduler",
+ "apex-serialization",
+ "serde",
 ]
 
 [[package]]

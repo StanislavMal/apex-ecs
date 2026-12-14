@@ -257,3 +257,71 @@ fn a_despawn_is_a_removal() {
     let put_out: Vec<Entity> = reader.read().into_iter().map(|removed| removed.entity).collect();
     assert_eq!(put_out, vec![torch]);
 }
+
+// ANCHOR: from_outside
+fn log_hits(mut hits: EventReader<Hit>, mut log: ResMut<HitLog>) {
+    log.0.extend(hits.read().into_iter().map(|hit| hit.damage));
+}
+// ANCHOR_END: from_outside
+
+#[test]
+fn events_sent_from_outside_the_systems() {
+    // ANCHOR: from_outside_run
+    let mut world = World::new();
+    world.add_event::<Hit>();
+    world.insert_resource(HitLog::default());
+    let target = world.spawn(Health(1));
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, log_hits);
+
+    world.send_event(Hit { target, damage: 4 }); // from outside every system
+    world.flush_all_events(); // no system sends Hit, so no stage makes it readable
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<HitLog>().0, vec![4]);
+    // ANCHOR_END: from_outside_run
+}
+
+#[test]
+fn events_from_outside_wait_for_a_flush() {
+    let mut world = World::new();
+    world.add_event::<Hit>();
+    world.insert_resource(HitLog::default());
+    let target = world.spawn(Health(1));
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, log_hits);
+    scheduler.run(&mut world);
+
+    world.send_event(Hit { target, damage: 4 });
+    scheduler.run(&mut world);
+    scheduler.run(&mut world);
+    assert!(world.resource::<HitLog>().0.is_empty());
+}
+
+fn put_out(commands: &mut Commands, burning: Query<Entity, With<Burning>>) {
+    for torch in burning.iter() {
+        commands.entity(torch).remove::<Burning>();
+    }
+}
+
+#[derive(Default)]
+struct PutOut(usize);
+
+fn count_put_out(mut removed: EventReader<Removed<Burning>>, mut count: ResMut<PutOut>) {
+    count.0 += removed.read().into_iter().count();
+}
+
+#[test]
+fn removals_do_not_reach_systems_by_themselves() {
+    let mut world = World::new();
+    world.track_removals::<Burning>();
+    world.insert_resource(PutOut::default());
+    world.spawn(Burning);
+    world.spawn(Burning);
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, put_out);
+    scheduler.add_systems(StageLabel::PostUpdate, count_put_out);
+    for _ in 0..3 {
+        scheduler.run(&mut world);
+    }
+    assert_eq!(world.resource::<PutOut>().0, 0);
+}

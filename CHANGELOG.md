@@ -13,6 +13,10 @@
 - Главы «Queries»: Queries, Filters, Change detection (2026-12-14).
 - Главы «Systems», Resources, Events, Commands (2026-12-14). Найдено по пути: `EVENTS-FIRST-RUN` в реестре долга.
 - Главы The scheduler, Parallelism (2026-12-14). Найдено по пути: `SCHED-TRANSITIVE-CYCLE`, `PRELUDE-FNSYSTEMEXT`.
+- Главы Relations and hierarchies, Serialization, Isolated worlds (2026-12-14). Найдено по пути:
+  `EVENTS-OUTSIDE-SEND` (событие извне систем и `Removed<T>` не доходят до читателей без
+  `flush_all_events`), `SERDE-RELKIND` (`restore` в мир, не знающий вида связи, теряет связи с `Ok`).
+  Глава Events уточнена: какие события планировщик делает читаемыми сам.
 
 ### Changed — запрос из `QueryState` одалживает номера компонентов; плотный проход без проверки границ (2026-12-13)
 
