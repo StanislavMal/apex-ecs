@@ -1,11 +1,11 @@
-use crate::Position;
+use crate::{Position, Transform};
 use apex_core::prelude::*;
 use cgmath::{Matrix4, Rad, SquareMatrix, Transform as _, Vector3};
 
 // Wave-5 A/B harness (§7): fixed-chunk `par_for_each` vs adaptive-split
 // `par_for_each_split` on a SKEWED archetype-size distribution. Six marker
 // types give six archetypes of very different sizes, all matched by the query
-// (they share Matrix4 + Position). Per-element work (matrix inversions) is heavy
+// (they share Transform + Position). Per-element work (matrix inversions) is heavy
 // enough that scheduling/imbalance shows up over rayon overhead. If split does
 // not beat fixed here reproducibly, it is not restored (campaign rule).
 struct S0;
@@ -36,7 +36,7 @@ impl ParSkew {
         let mut world = World::new();
         let seed = || {
             (
-                Matrix4::<f32>::from_angle_x(Rad(1.2)),
+                Transform(Matrix4::<f32>::from_angle_x(Rad(1.2))),
                 Position(Vector3::unit_x()),
             )
         };
@@ -62,8 +62,8 @@ impl ParSkew {
     }
 
     #[inline]
-    fn heavy(mat: &Matrix4<f32>, pos: &mut Position) {
-        let mut m = *mat;
+    fn heavy(mat: &Transform, pos: &mut Position) {
+        let mut m = mat.0;
         for _ in 0..INVERSIONS {
             m = m.invert().unwrap_or(m);
         }
@@ -76,7 +76,7 @@ impl ParSkew {
         let mut world = World::new();
         world.spawn_many(7000, |_| {
             (
-                Matrix4::<f32>::from_angle_x(Rad(1.2)),
+                Transform(Matrix4::<f32>::from_angle_x(Rad(1.2))),
                 Position(Vector3::unit_x()),
             )
         });
@@ -88,7 +88,7 @@ impl ParSkew {
     /// uniform / ~2-3% skew) is archived in the plan; this monitors regressions.
     pub fn run(&mut self) {
         self.world
-            .query_mut::<(&Matrix4<f32>, &mut Position)>()
+            .query_mut::<(&Transform, &mut Position)>()
             .par_for_each_mut(|_, (mat, mut pos)| Self::heavy(mat, &mut pos));
     }
 }

@@ -370,9 +370,6 @@ pub trait Component: Send + Sync + 'static {
     fn register_requires(_registry: &mut ComponentRegistry) {}
 }
 
-#[cfg(feature = "cgmath")]
-impl Component for cgmath::Matrix4<f32> {}
-
 /// Marker: the component can be serialized/deserialized.
 ///
 /// # Example

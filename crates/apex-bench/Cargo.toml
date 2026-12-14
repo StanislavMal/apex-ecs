@@ -6,7 +6,7 @@ edition.workspace = true
 
 [features]
 default = ["apex"]
-apex = ["apex-core/cgmath"]
+apex = []
 flecs = []
 bevy = ["dep:bevy_ecs", "dep:bevy_tasks"]
 legion = ["dep:legion"]

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Security — the core's dependency policy (2026-12-14)
+
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and `crossbeam-epoch` 0.9.21
+  (RUSTSEC-2026-0204).
+- **Breaking:** the `cgmath` feature of `apex-core` is removed: `cgmath` is unmaintained and has an
+  unsound function, and the feature existed for one benchmark.
+- `deny.toml` of the core and a `cargo deny` job in CI on every push: known vulnerabilities, yanked
+  versions, licences from an explicit list, crates.io only. The comparison stand `apex-bench` is left
+  out of the graph, with the reason in the file.
+
 ### Added — русская книга (2026-12-14)
 
 - Книга переведена на русский через gettext (`book/po/ru.po`, правила и глоссарий — `book/po/README.md`):

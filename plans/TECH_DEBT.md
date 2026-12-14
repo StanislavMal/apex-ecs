@@ -255,14 +255,18 @@ criterion `fragmented_iter` от этого не сдвинулся (раскл�
 `apex_scheduler::prelude` экспортирует `FnSystemExt`: `.run_if` на обычной функции работает с одной
 прелюдией. Книга убрала отдельный импорт; без `FnSystemExt` в прелюдии она не компилируется (`E0599`).
 
-## 🟢 DEPS-ADVISORIES — граф ядра под политикой `deny` движка: 11 старых ошибок advisories
+## ✅ DEPS-ADVISORIES — ЗАКРЫТ (2026-12-14): своя политика `deny.toml`, граф публикуемых крейтов чист
 
-`cargo deny check` с `apex-engine/deny.toml` (у ядра своего нет; 2026-12-13): `cgmath` (не
-поддерживается + unsound `swap_columns`), `atty`, `instant`, `serde_cbor` — не поддерживаются,
-четыре уязвимости, два вынутых крейта (`async-executor`, `pin-project-lite`). Все были до
-обновления bevy (оно сняло одну — `spin`). Не разобрано, какие из них в графе ядра, а какие только
-в стенде (`cgmath` — зависимость `apex-bench` и фичи `apex-core/cgmath`). План: завести ядру свой
-`deny.toml`, разделить «ядро / стенд», ядро держать чистым.
+Одиннадцать ошибок разобраны по графу. Ядро само тянуло `serde_json` (RUSTSEC-2026-0649/0650/0659,
+исправлено в 1.0.157) и через rayon `crossbeam-epoch` (RUSTSEC-2026-0204, 0.9.21) — обновлены
+`cargo update -p`. `cgmath` (не поддерживается + unsound `swap_columns`) входил в граф `apex-core`
+фичей `cgmath`, которая жила ради одного `impl Component for Matrix4<f32>` для стенда: фича удалена,
+стенд кладёт матрицу обёрткой `Transform` (как сторона bevy — `Mat`; обёртка без цены). Остальное —
+`atty`, `serde_cbor` (criterion 0.3), `instant` (legion), вынутые `async-executor` и `pin-project-lite`
+(bevy 0.20) — только граф стенда `apex-bench`: он не публикуется, и от него никто не зависит.
+**Стало:** у ядра свой `deny.toml` (правила движка) с `exclude = ["apex-bench"]` и обоснованием рядом,
+игноров нет; джоб `deny` в CI ядра на каждый push. `cargo deny check`: advisories, bans, licenses,
+sources — ok.
 
 ## ✅ LEGACY-BINCODE — ЗАКРЫТ (2026-12-14, за три дня до срока)
 

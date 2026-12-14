@@ -1,0 +1,54 @@
+# cargo-deny: what the dependency graph of the core may contain. Gate: `cargo deny check` - in CI on
+# every push, and locally before a commit that touches a `Cargo.toml` or `Cargo.lock`. The same rules
+# as the engine's `deny.toml`; the core keeps its own because it is published on its own.
+
+[graph]
+all-features = true
+# `apex-bench` is the comparison stand: it builds the engines the core is measured against (bevy,
+# legion) and an old criterion, and their graphs are theirs - unmaintained `atty`, `instant` and
+# `serde_cbor`, yanked async crates of bevy. It is never published and nothing depends on it, so
+# it is left out; every crate a user of the core can get stays in.
+exclude = ["apex-bench"]
+
+[advisories]
+# A known vulnerability fails the gate; so does a yanked version. An advisory that does not apply is
+# ignored below by its id, with the reason next to it - never silently.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# An explicit list. A licence that is not here fails the gate, which is the point: a copyleft crate
+# (GPL, AGPL, LGPL linked statically) must not enter the graph unnoticed.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Crates of this workspace that are not published carry no licence field of their own.
+ignore = true
+
+[bans]
+# Two versions of one crate are a cost (build time, binary size), not a defect: reported, not failed.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

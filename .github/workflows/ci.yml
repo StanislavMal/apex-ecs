@@ -33,6 +33,18 @@ jobs:
       - name: frag_world guard (структурный assert архетипов; тайминги информативно)
         run: cargo run --release -p apex-bench --bin frag_world
 
+  # What the dependency graph of the published crates may contain: known vulnerabilities, yanked
+  # versions, licences from an explicit list, crates.io only (`deny.toml`). It runs on every push,
+  # so an advisory published today turns CI red without a change in the repository.
+  deny:
+    name: Dependencies (cargo deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   book:
     name: Book (mdBook build, English and Russian)
     runs-on: ubuntu-latest
