@@ -11,9 +11,6 @@ thousands of entities in Rust systems, and give Lua the logic that changes.
 {{#include ../code/tests/scripting.rs:imports}}
 ```
 
-`#[derive(Scriptable)]` generates code that names `mlua`, so a crate that uses it depends on `mlua`
-as well, with the same version and features as `apex-scripting`.
-
 ## Types for Lua
 
 A type that Lua reads or writes derives `Scriptable`, and is registered with the world and the

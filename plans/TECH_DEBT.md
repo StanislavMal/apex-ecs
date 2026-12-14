@@ -135,16 +135,13 @@ scheduler); scheduler.run(..)` — перерегистрирует Lua-сист
 
 ---
 
-## 🟡 SCRIPTABLE-MLUA-PATH — `#[derive(Scriptable)]` требует от пользователя своей зависимости `mlua`
+## ✅ SCRIPTABLE-MLUA-PATH — ЗАКРЫТ (2026-12-14)
 
-Найдено 2026-12-14 (DOCS_BOOK Д.6): деривация разворачивается в пути `mlua::…`
-(`apex-macros/src/lib.rs`, `expand_named_struct` и соседи), а `apex_scripting` реэкспортирует сам макрос
-(«чтобы писать `use apex_scripting::Scriptable`»), но не `mlua`. Крейт пользователя без `mlua` в
-зависимостях не компилируется (`cannot find module or crate mlua`), а `mlua` другой версии или с другими
-фичами даст несовпадение типов. Собственные тесты крейта этого не видят: у них `mlua` — зависимость
-самого пакета. **План:** `pub use mlua;` в `apex_scripting` и пути `::apex_scripting::mlua::…` в
-деривации. Книга добавляет `mlua` в dev-зависимости и называет требование в главе; после починки —
-убрать оба.
+`#[derive(Scriptable)]` разворачивался в пути `mlua::…`, а `apex_scripting` не реэкспортировал `mlua`:
+крейт пользователя без своей зависимости `mlua` (той же версии и с теми же фичами) не компилировался.
+**Стало:** `pub use mlua;` в `apex_scripting`, деривация пишет `::apex_scripting::mlua::…` (81 путь).
+**Гейт:** крейт книги и `apex-examples` больше не зависят от `mlua` — инъекция голых путей ломает
+сборку книги (16 × `cannot find module or crate mlua`).
 
 ---
 

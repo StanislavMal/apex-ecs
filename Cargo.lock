@@ -94,7 +94,6 @@ dependencies = [
  "apex-scripting",
  "apex-serialization",
  "apex-test-dir",
- "mlua",
  "serde",
 ]
 
@@ -138,7 +137,6 @@ dependencies = [
  "env_logger",
  "glam 0.32.1",
  "log",
- "mlua",
  "rayon",
  "serde",
  "serde_json",

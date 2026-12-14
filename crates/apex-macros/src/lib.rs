@@ -348,19 +348,19 @@ fn expand_named_struct(
             fn type_name_str() -> &'static str { #type_name }
             fn field_names() -> &'static [&'static str] { &[#(#field_names_arr),*] }
 
-            fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+            fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                 let t = lua.create_table()?;
                 #(#to_lua_stmts)*
-                Ok(mlua::Value::Table(t))
+                Ok(::apex_scripting::mlua::Value::Table(t))
             }
 
-            fn from_lua(val: &mlua::Value) -> ::std::option::Option<Self> {
+            fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
                 let t = val.as_table()?;
                 #(#from_lua_stmts)*
                 ::std::option::Option::Some(Self { #(#struct_fields),* })
             }
 
-            fn register_lua_type(lua: &mlua::Lua) -> mlua::Result<()> {
+            fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
                 let t = lua.create_table()?;
                 t.set("new", lua.create_function(|lua, (#(#reg_arg_names),*): (#(#field_types),*)| {
                     let t = lua.create_table()?;
@@ -371,16 +371,16 @@ fn expand_named_struct(
             }
         }
 
-        impl mlua::IntoLua for #ident {
-            fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+        impl ::apex_scripting::mlua::IntoLua for #ident {
+            fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                 <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
             }
         }
 
-        impl mlua::FromLua for #ident {
-            fn from_lua(value: mlua::Value, _lua: &mlua::Lua) -> mlua::Result<Self> {
+        impl ::apex_scripting::mlua::FromLua for #ident {
+            fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
                 <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                    .ok_or_else(|| mlua::Error::runtime(
+                    .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
                         ::std::format!("cannot convert Lua value to {}", #type_name)
                     ))
             }
@@ -413,19 +413,19 @@ fn expand_tuple_struct(
                 fn type_name_str() -> &'static str { #type_name }
                 fn field_names() -> &'static [&'static str] { &["0"] }
 
-                fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+                fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                     let t = lua.create_table()?;
                     t.set("_value", self.0.clone())?;
-                    Ok(mlua::Value::Table(t))
+                    Ok(::apex_scripting::mlua::Value::Table(t))
                 }
 
-                fn from_lua(val: &mlua::Value) -> ::std::option::Option<Self> {
+                fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
                     let t = val.as_table()?;
                     let inner: #ft = t.get("_value").ok()?;
                     ::std::option::Option::Some(Self(inner))
                 }
 
-                fn register_lua_type(lua: &mlua::Lua) -> mlua::Result<()> {
+                fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
                     let t = lua.create_table()?;
                     t.set("new", lua.create_function(|lua, v: #ft| {
                         let t = lua.create_table()?;
@@ -436,16 +436,16 @@ fn expand_tuple_struct(
                 }
             }
 
-            impl mlua::IntoLua for #ident {
-                fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+            impl ::apex_scripting::mlua::IntoLua for #ident {
+                fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                     <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
                 }
             }
 
-            impl mlua::FromLua for #ident {
-                fn from_lua(value: mlua::Value, _lua: &mlua::Lua) -> mlua::Result<Self> {
+            impl ::apex_scripting::mlua::FromLua for #ident {
+                fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
                     <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                        .ok_or_else(|| mlua::Error::runtime(
+                        .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
                             ::std::format!("cannot convert Lua value to {}", #type_name)
                         ))
                 }
@@ -495,19 +495,19 @@ fn expand_tuple_struct(
                 fn type_name_str() -> &'static str { #type_name }
                 fn field_names() -> &'static [&'static str] { &[#(#field_names_arr),*] }
 
-                fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+                fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                     let t = lua.create_table()?;
                     #(#to_lua_stmts)*
-                    Ok(mlua::Value::Table(t))
+                    Ok(::apex_scripting::mlua::Value::Table(t))
                 }
 
-                fn from_lua(val: &mlua::Value) -> ::std::option::Option<Self> {
+                fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
                     let t = val.as_table()?;
                     #(#from_lua_stmts)*
                     ::std::option::Option::Some(Self(#(#struct_fields),*))
                 }
 
-                fn register_lua_type(lua: &mlua::Lua) -> mlua::Result<()> {
+                fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
                     let t = lua.create_table()?;
                 t.set("new", lua.create_function(|lua, (#(#reg_arg_names),*): (#(#field_types),*)| {
                         let t = lua.create_table()?;
@@ -518,16 +518,16 @@ fn expand_tuple_struct(
                 }
             }
 
-            impl mlua::IntoLua for #ident {
-                fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+            impl ::apex_scripting::mlua::IntoLua for #ident {
+                fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                     <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
                 }
             }
 
-            impl mlua::FromLua for #ident {
-                fn from_lua(value: mlua::Value, _lua: &mlua::Lua) -> mlua::Result<Self> {
+            impl ::apex_scripting::mlua::FromLua for #ident {
+                fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
                     <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                        .ok_or_else(|| mlua::Error::runtime(
+                        .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
                             ::std::format!("cannot convert Lua value to {}", #type_name)
                         ))
                 }
@@ -546,30 +546,30 @@ fn expand_unit_struct(
             fn type_name_str() -> &'static str { #type_name }
             fn field_names() -> &'static [&'static str] { &[] }
 
-            fn to_lua(&self, _lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
-                Ok(mlua::Value::Boolean(true))
+            fn to_lua(&self, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
+                Ok(::apex_scripting::mlua::Value::Boolean(true))
             }
 
-            fn from_lua(_val: &mlua::Value) -> ::std::option::Option<Self> {
+            fn from_lua(_val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
                 ::std::option::Option::Some(Self)
             }
 
-            fn register_lua_type(lua: &mlua::Lua) -> mlua::Result<()> {
+            fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
                 let t = lua.create_table()?;
                 lua.globals().set(#type_name, t)
             }
         }
 
-        impl mlua::IntoLua for #ident {
-            fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+        impl ::apex_scripting::mlua::IntoLua for #ident {
+            fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                 <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
             }
         }
 
-        impl mlua::FromLua for #ident {
-            fn from_lua(value: mlua::Value, _lua: &mlua::Lua) -> mlua::Result<Self> {
+        impl ::apex_scripting::mlua::FromLua for #ident {
+            fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
                 <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                    .ok_or_else(|| mlua::Error::runtime(
+                    .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
                         ::std::format!("cannot convert Lua value to {}", #type_name)
                     ))
             }
@@ -611,12 +611,12 @@ fn expand_c_like_enum(
 
             fn field_names() -> &'static [&'static str] { &[] }
 
-            fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+            fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                 // Emit the real discriminant (matches from_lua and the Lua constants).
-                Ok(mlua::Value::Integer((*self as i64) as mlua::Integer))
+                Ok(::apex_scripting::mlua::Value::Integer((*self as i64) as ::apex_scripting::mlua::Integer))
             }
 
-            fn from_lua(val: &mlua::Value) -> ::std::option::Option<Self> {
+            fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
                 let v: i64 = val.as_i64()?;
                 match v {
                     #(#from_lua_arms),*,
@@ -624,23 +624,23 @@ fn expand_c_like_enum(
                 }
             }
 
-            fn register_lua_type(lua: &mlua::Lua) -> mlua::Result<()> {
+            fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
                 let t = lua.create_table()?;
                 #(#reg_entries)*
                 lua.globals().set(#type_name, t)
             }
         }
 
-        impl mlua::IntoLua for #ident {
-            fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+        impl ::apex_scripting::mlua::IntoLua for #ident {
+            fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
                 <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
             }
         }
 
-        impl mlua::FromLua for #ident {
-            fn from_lua(value: mlua::Value, _lua: &mlua::Lua) -> mlua::Result<Self> {
+        impl ::apex_scripting::mlua::FromLua for #ident {
+            fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
                 <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                    .ok_or_else(|| mlua::Error::runtime(
+                    .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
                         ::std::format!("cannot convert Lua value to {}", #type_name)
                     ))
             }

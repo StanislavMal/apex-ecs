@@ -86,6 +86,12 @@ pub use script_engine::ScriptEngine;
 // `use apex_scripting::Scriptable` instead of importing it separately
 pub use apex_macros::Scriptable;
 
+/// The Lua binding the scripting engine is built on, re-exported: the code
+/// `#[derive(Scriptable)]` generates names it as `::apex_scripting::mlua`, so a crate
+/// using the derive needs no `mlua` dependency of its own - and cannot pull in a
+/// different version or feature set than the engine's VM.
+pub use mlua;
+
 use apex_core::world::World;
 
 /// Extension trait: registers types in both World and ScriptEngine at once.
