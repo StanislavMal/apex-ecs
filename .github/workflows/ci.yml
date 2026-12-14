@@ -26,6 +26,10 @@ jobs:
         run: cargo test --workspace
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The bevy/legion references of apex-bench compile only under these features: without this step
+      # no gate reads their code (on 2026-12-14 they held 84 compiler warnings and 22 clippy ones).
+      - name: Clippy (bench references, deny warnings)
+        run: cargo clippy -p apex-bench --features "bevy legion" --all-targets -- -D warnings
       - name: frag_world guard (структурный assert архетипов; тайминги информативно)
         run: cargo run --release -p apex-bench --bin frag_world
 

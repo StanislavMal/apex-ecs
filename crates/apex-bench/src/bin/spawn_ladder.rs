@@ -147,7 +147,6 @@ fn print_ladder(title: &str, rows: &[(f64, f64)]) {
 /// `apex_macros` both export a `Component` derive, and a glob of one over the other is ambiguous.
 #[cfg(feature = "bevy")]
 mod reference {
-    use super::median_spread;
     use bevy_ecs::prelude::*;
     use std::time::Instant;
 

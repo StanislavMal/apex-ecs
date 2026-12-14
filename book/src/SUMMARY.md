@@ -35,5 +35,5 @@
 
 # Going further
 
-- [Performance]()
-- [Coming from Bevy]()
+- [Performance](performance.md)
+- [Coming from Bevy](coming-from-bevy.md)
