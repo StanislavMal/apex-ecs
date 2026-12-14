@@ -705,9 +705,14 @@ impl Scheduler {
                     if let (Some(&from), Some(&to)) =
                         (self.graph_nodes.get(&from_id), self.graph_nodes.get(&to_id))
                     {
-                        let need_cycle_check = !is_symmetric;
+                        // A symmetric conflict needs SOME order, any order. When the graph
+                        // already orders the pair the other way - through a chain of explicit
+                        // orders (`first -> update -> a` while `a` registered before `first`),
+                        // not only a direct one (D5 above) - that order serializes it, and the
+                        // registration-order edge would only close a false cycle
+                        // (SCHED-TRANSITIVE-CYCLE). An asymmetric conflict is checked the same way.
                         if !self.has_edge_between(from, to)
-                            && (!need_cycle_check || !self.dependency_graph.has_path(to, from))
+                            && !self.dependency_graph.has_path(to, from)
                         {
                             self.dependency_graph
                                 .add_edge(from, to, conflict_kind.clone());

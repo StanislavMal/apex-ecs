@@ -4,7 +4,6 @@
 // ANCHOR: imports
 use apex_core::prelude::*;
 use apex_scheduler::prelude::*;
-use apex_scheduler::FnSystemExt; // `.run_if` on a plain function
 // ANCHOR_END: imports
 
 /// Every system below writes its name here, so a test can read the order they ran in.
@@ -189,8 +188,9 @@ fn explicit_order() {
     // ANCHOR: chain
     let mut world = trace_world();
     let mut scheduler = Scheduler::new();
-    scheduler.add_systems(StageLabel::Update, (update.after(first), first));
     scheduler.add_systems(StageLabel::Update, (c, b, a).chain().after(update));
+    scheduler.add_systems(StageLabel::Update, update.after(first));
+    scheduler.add_systems(StageLabel::Update, first);
     scheduler.compile_with_world(&world).unwrap();
     scheduler.run(&mut world);
 

@@ -59,7 +59,8 @@ Within a stage, the scheduler orders systems by what they touch:
 
 When the order the data implies is not the one you want, say it. `.after(other)` and
 `.before(other)` take the other system itself, so a typo is a compile error; `.chain()` runs a tuple
-of systems in the order written:
+of systems in the order written. The orders combine, and the order you register the systems in
+does not matter once they are given:
 
 ```rust
 {{#include ../code/tests/scheduler.rs:chain}}
