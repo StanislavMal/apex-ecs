@@ -33,7 +33,7 @@
 | Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ✅ 2026-12-14 — три главы, тесты `entities_and_components` (6), `the_world` (9), `archetypes_and_storage` (4) |
 | Д.4 | Главы «Queries»: Queries, Filters, Change detection | ✅ 2026-12-14 — тесты `queries` (7), `filters` (5), `change_detection` (7); «не компилируется» — doctest-пары `compile_fail` + контроль в `book/code/src/lib.rs` |
 | Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | ✅ 2026-12-14 — тесты `systems` 4, `resources` 5, `events` 10, `commands` 6, `scheduler` 13, `parallelism` 4; ловушки `system!` — doctest-пары. Находки по пути — в реестр долга ядра: `EVENTS-FIRST-RUN`, `SCHED-TRANSITIVE-CYCLE`, `PRELUDE-FNSYSTEMEXT` |
-| Д.6 | «Beyond the basics»: Relations and hierarchies, Serialization, Isolated worlds, Hot reload, Scripting with Lua | 🔨 Relations (тест `relations` 12), Serialization (`serialization` 12), Isolated worlds (`isolated_worlds` 6) написаны; порядок глав сменён — обмен сущностями между мирами построен на снимках. Находки — `EVENTS-OUTSIDE-SEND` 🔴, `SERDE-RELKIND` 🟡, дополнение к `EVENTS-FIRST-RUN`. Осталось: Hot reload, Scripting with Lua |
+| Д.6 | «Beyond the basics»: Relations and hierarchies, Serialization, Isolated worlds, Hot reload, Scripting with Lua | ✅ 2026-12-14 — тесты `relations` 12, `serialization` 12, `isolated_worlds` 6, `hot_reload` 4, `scripting` 12 (+3 в `events`); порядок глав сменён — обмен сущностями между мирами построен на снимках. Находки — в реестр долга ядра: `EVENTS-OUTSIDE-SEND` 🔴, `SERDE-RELKIND` 🟡, `SCRIPT-RELOAD-LOOP` 🟡, `SCRIPTABLE-MLUA-PATH` 🟡, дополнение к `EVENTS-FIRST-RUN`. `QueryBuilder` (динамический запрос) — не глава: место в справочнике rustdoc (Д.8) |
 | Д.7 | «Going further»: Performance (воспроизводимо, снимок с датой), Coming from Bevy | ⏳ |
 | Д.8 | README (лендинг крейта и книги) + документация крейтов `//!` + аудит публичного API на rustdoc (`missing_docs`) | ⏳ |
 | Д.9 | Удаление старого руководства; передача в `CRATES_IO_RESERVATION` (README/LICENSE/метаданные — её часть A) | ⏳ |
@@ -100,3 +100,18 @@
   Events и Isolated worlds велят звать `flush_all_events` и честно называют ограничение; тесты-фиксаторы
   упадут после починки. Старое руководство §12: пример `CloneableBridge` применял входящие тем же мостом,
   что отправлял, — не прошёл бы.
+- **2026-12-14 — Д.6 закрыт: Hot reload, Scripting with Lua.** Hot reload: конфиги (три записи подряд — одна
+  перезагрузка; сломанный файл — `force_reload` даёт ошибку, старое значение остаётся, детерминированно, без
+  ожидания наблюдателя), свой загрузчик, префабы. Связка префабов в старом руководстве была неверной:
+  `HotReloadPlugin` и `PrefabPlugin` ведут РАЗНЫЕ `AssetRegistry`, и `reapply_asset(change.id)` по изменениям
+  первого брал чужие id; книга показывает рабочую — `FileWatcher` → `AssetRegistry::process_changes` →
+  `on_asset_changed` + `reapply_asset`. Lua: золотой путь — `system{}` в планировщике (план: Lua-система в
+  одной группе с непересекающейся Rust-системой, две Lua-системы — в разных; `Changed<Position>` в Rust
+  видит запись Lua в том же кадре), объявленный доступ (система с незарегистрированным компонентом
+  отвергнута, запись в необъявленный — отвергнута), эффекты, формы данных, ошибки, hot reload (тест
+  доказывает и замену: оставшаяся старая система дала бы прирост 11, а не 10), монолитный `run()`.
+  **Находки ядра:** `emit_event` из Lua — тот же класс `EVENTS-OUTSIDE-SEND` (собственный тест крейта
+  проверял длину буфера, а не читателя); `SCRIPT-RELOAD-LOOP` — `poll_hot_reload` молчит, цикл кадра
+  перерегистрирует Lua-системы каждый кадр, `remove_system` теряет `last_run` → `Changed:`/`Added:` в Lua
+  видят всё на каждом кадре (`[2, 2, 2]`), план пересобирается каждый кадр; `SCRIPTABLE-MLUA-PATH` —
+  деривация пишет `mlua::…`, пользователю нужна своя зависимость `mlua`.

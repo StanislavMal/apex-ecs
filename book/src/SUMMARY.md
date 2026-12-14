@@ -30,8 +30,8 @@
 - [Relations and hierarchies](relations.md)
 - [Serialization](serialization.md)
 - [Isolated worlds](isolated-worlds.md)
-- [Hot reload]()
-- [Scripting with Lua]()
+- [Hot reload](hot-reload.md)
+- [Scripting with Lua](scripting.md)
 
 # Going further
 

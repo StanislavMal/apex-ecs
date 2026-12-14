@@ -13,4 +13,10 @@ apex-macros    = { path = "../../crates/apex-macros" }
 apex-scheduler = { path = "../../crates/apex-scheduler" }
 apex-serialization = { path = "../../crates/apex-serialization" }
 apex-isolated  = { path = "../../crates/apex-isolated" }
+apex-hot-reload = { path = "../../crates/apex-hot-reload" }
+apex-scripting = { path = "../../crates/apex-scripting" }
+# `#[derive(Scriptable)]` expands to `::mlua` paths: a user of apex-scripting depends on mlua too.
+mlua           = { workspace = true }
+# Scratch directories the hot-reload chapter writes into, removed on drop.
+apex-test-dir  = { path = "../../crates/apex-test-dir" }
 serde          = { workspace = true }

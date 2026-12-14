@@ -17,6 +17,10 @@
   `EVENTS-OUTSIDE-SEND` (событие извне систем и `Removed<T>` не доходят до читателей без
   `flush_all_events`), `SERDE-RELKIND` (`restore` в мир, не знающий вида связи, теряет связи с `Ok`).
   Глава Events уточнена: какие события планировщик делает читаемыми сам.
+- Главы Hot reload, Scripting with Lua (2026-12-14) — «Beyond the basics» закончен. Найдено по пути:
+  `SCRIPT-RELOAD-LOOP` (перезагрузка скриптов каждый кадр сбрасывает `Changed:`/`Added:` Lua-систем),
+  `SCRIPTABLE-MLUA-PATH` (`#[derive(Scriptable)]` требует своей зависимости `mlua`); `emit_event` из Lua —
+  тот же класс, что `EVENTS-OUTSIDE-SEND`.
 
 ### Changed — запрос из `QueryState` одалживает номера компонентов; плотный проход без проверки границ (2026-12-13)
 

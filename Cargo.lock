@@ -87,10 +87,14 @@ name = "apex-book-code"
 version = "0.1.0"
 dependencies = [
  "apex-core",
+ "apex-hot-reload",
  "apex-isolated",
  "apex-macros",
  "apex-scheduler",
+ "apex-scripting",
  "apex-serialization",
+ "apex-test-dir",
+ "mlua",
  "serde",
 ]
 
