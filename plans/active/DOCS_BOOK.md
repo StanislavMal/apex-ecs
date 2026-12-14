@@ -120,3 +120,6 @@
   звать `flush_all_events`; фиксаторы дефекта (`events_from_outside_wait_for_a_flush` ×2,
   `removals_do_not_reach_systems_by_themselves`, `events_from_lua_wait_for_a_flush`) переписаны в
   утверждения правильного поведения; `gated_run` теперь начинает со спящего читателя (6, затем 10).
+- **2026-12-14 — `SERDE-RELKIND` закрыт в ядре.** Глава Serialization: свой вид связи `Tows` в схеме
+  вместо `ChildOf`; пример неизвестного вида — на `Tows`, с отчётом в обработчик ошибок мира; новый тест
+  `every_world_knows_the_hierarchy`; из схемы главы Isolated worlds регистрация `ChildOf` убрана.

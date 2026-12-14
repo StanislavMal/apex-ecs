@@ -38,14 +38,15 @@ shows.
 `restore` spawns fresh entities and returns a map from the saved ids to the new ones. It adds to
 the world it is given rather than replacing it. Relations come back with their order of children.
 
-A relation kind is part of the schema too. The world finds it by its type name, and a world that
-has never seen the kind skips its relations:
+A relation kind is part of the schema too. The world finds it by its type name. Every world knows
+the built-in kinds - `ChildOf`, `Owns`, `Likes` - so a hierarchy always comes back; a kind of your
+own must be registered, as `Tows` is in the schema above. A world that has never seen a kind still
+loads the document, drops the relations of that kind and reports the loss through its error
+handler (chapter *The world*):
 
 ```rust
 {{#include ../code/tests/serialization.rs:unknown_kind}}
 ```
-
-`register_relation_kind` in the schema, as above, prevents this.
 
 ## The document
 

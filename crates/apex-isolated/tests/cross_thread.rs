@@ -247,13 +247,10 @@ fn isolated_world_ticks_on_worker_thread() {
 /// to hand-roll (MainEntity / EditorIdMap).
 #[test]
 fn transfer_subtree_across_thread_remaps_relations() {
-    // A shared recipe registers the component serde AND the ChildOf relation kind
-    // on both worlds — relation kinds are schema too, so a receiver must know them
-    // or the relations are dropped on transfer.
+    // A shared recipe registers the component serde on both worlds; ChildOf, a built-in
+    // relation kind, is known to every world, so the transferred hierarchy keeps its relations.
     let mut recipe = WorldRegistrar::new();
-    recipe
-        .register_component_serde_json::<Tag>()
-        .register_relation_kind::<ChildOf>();
+    recipe.register_component_serde_json::<Tag>();
 
     let mut src = recipe.new_world();
     let parent = src.spawn((Tag(1),));

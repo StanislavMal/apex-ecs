@@ -27,6 +27,10 @@ struct GpuMesh(u64); // runtime state: rebuilt after a load, never saved
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Difficulty(u8);
+
+#[derive(Clone, Copy)]
+struct Tows; // a relation kind of our own: a tug tows a barge
+impl RelationKind for Tows {}
 // ANCHOR_END: types
 
 // ANCHOR: register
@@ -36,7 +40,7 @@ fn schema() -> WorldRegistrar {
         .register_component_serde_json::<Name>()
         .register_component_serde_json::<Health>()
         .register_component_serde_json::<Flagship>()
-        .register_relation_kind::<ChildOf>()
+        .register_relation_kind::<Tows>()
         .with(|world| world.register_resource_serde_json::<Difficulty>());
     schema
 }
@@ -145,16 +149,32 @@ fn save_and_load() -> Result<(), SerializationError> {
 
 #[test]
 fn a_world_that_does_not_know_the_kind_drops_its_relations() {
-    let world = ship_world();
+    let mut world = schema().new_world();
+    let tug = world.spawn(Name("Tug".into()));
+    let barge = world.spawn(Name("Barge".into()));
+    world.add_relation(tug, Tows, barge);
     // ANCHOR: unknown_kind
+    let snapshot = WorldSerializer::snapshot(&world).unwrap();
+    let mut loaded = World::new(); // registers the components, but not the kind
+    loaded.register_component_serde_json::<Name>();
+    WorldSerializer::restore(&mut loaded, &snapshot).unwrap();
+    let barge = find(&loaded, "Barge");
+    assert_eq!(loaded.targets_of(Tows, barge).count(), 0); // the relation is gone
+    assert_eq!(loaded.error_handler().counts().warn, 1); // and the loss is reported
+    // ANCHOR_END: unknown_kind
+}
+
+#[test]
+fn every_world_knows_the_hierarchy() {
+    let world = ship_world();
     let snapshot = WorldSerializer::snapshot(&world).unwrap();
     let mut loaded = World::new();
     loaded.register_component_serde_json::<Name>();
     loaded.register_component_serde_json::<Health>();
     WorldSerializer::restore(&mut loaded, &snapshot).unwrap();
     let ship = find(&loaded, "Ship");
-    assert_eq!(loaded.targets_of(ChildOf, ship).count(), 0); // and a warning in the log
-    // ANCHOR_END: unknown_kind
+    assert_eq!(loaded.targets_of(ChildOf, ship).count(), 2);
+    assert_eq!(loaded.error_handler().counts().total(), 0);
 }
 
 #[test]

@@ -742,6 +742,10 @@ impl WorldSerializer {
         }
 
         // ── Step 2: Relations ──────────────────────────────────
+        // Relations of a kind this world does not know, counted per kind (§0.2a): the document
+        // still loads - a kind removed by a newer build must not make old documents unreadable,
+        // as with resources - but the loss is reported, not just logged.
+        let mut unknown_kinds: Vec<(&str, usize)> = Vec::new();
         for rel_snap in &snapshot.relations {
             let subject = match entity_map.get(&rel_snap.subject_index) {
                 Some(&e) => e,
@@ -767,11 +771,18 @@ impl WorldSerializer {
             if let Some(kind_idx) = world.relation_registry().get_idx_by_name(&rel_snap.kind_name) {
                 world.add_relation_by_kind_idx(subject, kind_idx, target);
             } else {
-                log::warn!(
-                    "restore: relation kind '{}' not registered, skipping",
-                    rel_snap.kind_name
-                );
+                match unknown_kinds.iter_mut().find(|(k, _)| *k == rel_snap.kind_name) {
+                    Some((_, n)) => *n += 1,
+                    None => unknown_kinds.push((rel_snap.kind_name.as_str(), 1)),
+                }
             }
+        }
+        for (kind, dropped) in unknown_kinds {
+            apex_core::anomaly!(
+                world, apex_core::Severity::Warn, "WorldSerializer::restore",
+                None, Some(kind),
+                "{dropped} relation(s) dropped: this world does not know the relation kind - register it with World::register_relation_kind or WorldRegistrar::register_relation_kind before restoring"
+            );
         }
 
         // ── Step 3: Resources (E7) ─────────────────────────────
@@ -1420,21 +1431,56 @@ mod tests {
         restored_world.register_component_serde_json::<Position>();
         restored_world.register_component_serde_json::<Health>();
 
-        // Register ChildOf so that restore finds the kind
-        let p = restored_world.spawn((Position { x: 0.0, y: 0.0 },));
-        let c = restored_world.spawn((Position { x: 0.0, y: 0.0 },));
-        restored_world.add_relation(c, apex_core::relations::ChildOf, p);
-
         let restored_snap = WorldSnapshot::from_json(&json).unwrap();
         let entity_map = WorldSerializer::restore(&mut restored_world, &restored_snap).unwrap();
 
         assert!(!entity_map.is_empty());
+        // ChildOf is known to a fresh world: the hierarchy comes back (SERDE-RELKIND).
+        let (parent, child) = (entity_map[&0u32], entity_map[&1u32]);
+        assert_eq!(restored_world.targets_of(apex_core::relations::ChildOf, parent).collect::<Vec<_>>(), vec![child]);
 
         // Verify that Position was restored for the first entity
         let new_e1 = entity_map[&0u32]; // original_index of the first created entity
         let pos = restored_world.get::<Position>(new_e1).unwrap();
         assert!((pos.x - 10.0).abs() < 1e-6);
         assert!((pos.y - 20.0).abs() < 1e-6);
+    }
+
+    /// A kind the receiving world does not know: its relations are dropped, the document still
+    /// loads (a kind removed by a newer build must not make old documents unreadable), and the
+    /// loss is reported through the world's error handler, once per kind with the count. Once the
+    /// kind is registered, the same document restores them.
+    #[test]
+    fn a_relation_of_an_unknown_kind_is_dropped_and_reported() {
+        #[derive(Clone, Copy)]
+        struct Orbits;
+        impl apex_core::relations::RelationKind for Orbits {}
+
+        let mut world = World::new();
+        world.register_component_serde_json::<Position>();
+        let sun = world.spawn((Position { x: 0.0, y: 0.0 },));
+        for x in [1.0, 2.0] {
+            let planet = world.spawn((Position { x, y: 0.0 },));
+            world.add_relation(planet, Orbits, sun);
+            world.add_relation(planet, apex_core::relations::ChildOf, sun);
+        }
+        let snap = WorldSerializer::snapshot(&world).unwrap();
+
+        let mut unaware = World::new();
+        unaware.register_component_serde_json::<Position>();
+        unaware.error_handler_mut().set_mode(apex_core::ErrorMode::Silent);
+        let map = WorldSerializer::restore(&mut unaware, &snap).unwrap();
+        assert_eq!(unaware.targets_of(Orbits, map[&0]).count(), 0, "the unknown kind is dropped");
+        assert_eq!(unaware.targets_of(apex_core::relations::ChildOf, map[&0]).count(), 2, "the built-in kind is not");
+        assert_eq!(unaware.error_handler().counts().warn, 1, "reported once, for the one unknown kind");
+
+        let mut aware = World::new();
+        aware.register_component_serde_json::<Position>();
+        aware.register_relation_kind::<Orbits>();
+        aware.error_handler_mut().set_mode(apex_core::ErrorMode::Silent);
+        let map = WorldSerializer::restore(&mut aware, &snap).unwrap();
+        assert_eq!(aware.targets_of(Orbits, map[&0]).count(), 2);
+        assert_eq!(aware.error_handler().counts().total(), 0);
     }
 
     #[test]
@@ -1447,10 +1493,6 @@ mod tests {
         restored_world.register_component::<RenderHandle>();
         restored_world.register_component_serde_json::<Position>();
         restored_world.register_component_serde_json::<Health>();
-
-        let p = restored_world.spawn((Position { x: 0.0, y: 0.0 },));
-        let c = restored_world.spawn((Position { x: 0.0, y: 0.0 },));
-        restored_world.add_relation(c, apex_core::relations::ChildOf, p);
 
         let restored_snap = WorldSnapshot::from_binary(&binary).unwrap();
         let entity_map = WorldSerializer::restore(&mut restored_world, &restored_snap).unwrap();
@@ -2244,8 +2286,6 @@ mod tests {
         // pointing at its own entities.
         let mut loaded = World::new();
         register_squads(&mut loaded, false);
-        // A relation kind is part of the schema: restore finds it by name.
-        loaded.relation_registry_mut().get_or_register::<apex_core::relations::ChildOf>();
         loaded.spawn((Position { x: 9.0, y: 9.0 },)); // a different allocator state again
         let map = WorldSerializer::restore(&mut loaded, &snap).unwrap();
         let (unit1, unit2) = (map[&0], map[&1]);

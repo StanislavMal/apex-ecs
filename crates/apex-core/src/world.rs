@@ -337,7 +337,24 @@ impl World {
         world
             .archetype_index
             .insert(ArchetypeKey(SmallVec::new()), ArchetypeId::EMPTY);
+        // The built-in relation kinds are known to every world, so a document holding them
+        // restores into a fresh one (a kind registered only on first use was unknown there,
+        // and its relations were dropped - a hierarchy came back flat, SERDE-RELKIND).
+        world.relations.get_or_register::<crate::relations::ChildOf>();
+        world.relations.get_or_register::<crate::relations::Owns>();
+        world.relations.get_or_register::<crate::relations::Likes>();
         world
+    }
+
+    /// Make relation kind `R` known to this world before any relation of it exists.
+    ///
+    /// Restoring a snapshot, a transfer or a prefab finds a relation's kind by its name, so the
+    /// receiving world must know every kind the document holds; a kind it does not know is
+    /// dropped and reported through the [`error_handler`](Self::error_handler). The built-in
+    /// kinds (`ChildOf`, `Owns`, `Likes`) are known from [`World::new`]; register your own here
+    /// or in a [`WorldRegistrar`](crate::WorldRegistrar). Idempotent.
+    pub fn register_relation_kind<R: crate::relations::RelationKind>(&mut self) {
+        self.relations.get_or_register::<R>();
     }
 
     /// The world's unique id within the process (binds [`QueryState`]).

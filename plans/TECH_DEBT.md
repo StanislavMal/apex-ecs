@@ -232,21 +232,17 @@ ADR-025:** третий формат нагрузки — MessagePack с име�
   **Статус движка:** apex-engine больше от этого не зависит (ADR-076 хранит место внутри модели
   адресом, а не связью), но следующий потребитель наступит на то же место.
 
-- **SERDE-RELKIND 🟡 — `restore` в мир, не знающий вида связи, теряет все его связи с `Ok` и
-  `log::warn`** (`serializer.rs`, шаг 2 restore: `get_idx_by_name(kind_name)` → `None` → `continue`).
-  Найдено 2026-12-14 при написании главы «Serialization» книги (DOCS_BOOK Д.6): снимок мира с
-  иерархией, `restore` в `World::new()` с теми же регистрациями компонентов → у корабля **0** детей
-  вместо 2, `restore` вернул `Ok`. Касается и встроенного `ChildOf`: вид регистрируется лениво, при
-  первом `add_relation`, а док `WorldRegistrar::register_relation_kind` утверждает «only `ChildOf` is
-  auto-registered» — неправда. Собственный тест ядра
-  (`a_canonical_snapshot_does_not_depend_on_history`) обходит это вручную
-  (`relation_registry_mut().get_or_register::<ChildOf>()`). У `World` нет прямого
-  `register_relation_kind` — только через `WorldRegistrar` или `relation_registry_mut()`.
-  **План:** встроенные виды (`ChildOf`, `Owns`, `Likes`) регистрировать в `World::new`; дать
-  `World::register_relation_kind::<R>()`; restore считает пропущенные связи по `kind_name` и отдаёт
-  число (тот же принцип, что у SNAP-REL), а не только лог; исправить док registrar. Книга
-  (`book/code/tests/serialization.rs`, `a_world_that_does_not_know_the_kind_drops_its_relations`)
-  закрепляет текущее поведение; после починки — обобщить главу.
+- **SERDE-RELKIND ✅ ЗАКРЫТ (2026-12-14) — `restore` в мир, не знающий вида связи, терял все его связи
+  с `Ok` и строкой в логе.** Найдено при написании главы «Serialization»: иерархия, восстановленная в
+  `World::new()`, приходила плоской (встроенный `ChildOf` регистрировался лениво, при первом
+  `add_relation`; док registrar обещал обратное). **Стало:** встроенные виды (`ChildOf`, `Owns`,
+  `Likes`) регистрирует `World::new`; `World::register_relation_kind::<R>()`; связи неизвестного вида
+  по-прежнему пропускаются (вид, удалённый новой сборкой, не должен делать старые документы
+  нечитаемыми — та же политика, что у ресурсов), но пропуск считается по видам и уходит в
+  `ErrorHandler` мира (`anomaly!`, один отчёт на вид с числом) — строгий режим (`ErrorMode::Panic`) на нём останавливается.
+  Гейт `a_relation_of_an_unknown_kind_is_dropped_and_reported` + иерархия в `snapshot_restore_json_roundtrip`
+  (инъекции: без регистрации встроенных — 2 теста, без отчёта — 1). Обходы
+  (`get_or_register::<ChildOf>()`) убраны из тестов ядра и книги.
 
 ---
 

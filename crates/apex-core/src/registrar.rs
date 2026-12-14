@@ -82,13 +82,15 @@ impl WorldRegistrar {
     /// Record registration of a relation KIND `R` by name, so relations of that
     /// kind resolve on restore/transfer. Relation kinds are part of the schema:
     /// a world that receives a transferred subtree must know the kind by name or
-    /// its relations are dropped (only `ChildOf` is auto-registered). Chainable.
+    /// its relations are dropped and reported through the world's error handler.
+    /// The built-in kinds (`ChildOf`, `Owns`, `Likes`) are known to every world
+    /// from [`World::new`]; record your own here. Chainable.
     pub fn register_relation_kind<R>(&mut self) -> &mut Self
     where
         R: crate::relations::RelationKind + 'static,
     {
         self.steps.push(Box::new(|w: &mut World| {
-            w.relation_registry_mut().get_or_register::<R>();
+            w.register_relation_kind::<R>();
         }));
         self
     }

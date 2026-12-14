@@ -140,8 +140,7 @@ fn schema() -> WorldRegistrar {
     let mut schema = WorldRegistrar::new();
     schema
         .register_component_serde_json::<Name>()
-        .register_component_serde_json::<Health>()
-        .register_relation_kind::<ChildOf>();
+        .register_component_serde_json::<Health>(); // ChildOf is known to every world
     schema
 }
 // ANCHOR_END: schema

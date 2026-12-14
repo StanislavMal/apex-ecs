@@ -77,10 +77,9 @@ fn register_vocabulary(world: &mut World) {
     world.register_component_serde_json::<Health>();
     world.register_component_serde_json::<Frozen>();
     world.register_resource_serde::<GameConfig>();
-    // Relation kinds are resolved by name on restore; register both so a
-    // restored relation finds its kind instead of being skipped with a warn.
-    world.relation_registry_mut().get_or_register::<ChildOf>();
-    world.relation_registry_mut().get_or_register::<Follows>();
+    // Relation kinds are resolved by name on restore; `ChildOf` is known to every world, a
+    // kind of our own is registered so a restored relation finds it.
+    world.register_relation_kind::<Follows>();
 }
 
 /// Every restored component value must equal the original, for all types.
