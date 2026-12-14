@@ -32,7 +32,6 @@ pub mod prefab;
 pub mod snapshot;
 pub mod serializer;
 pub(crate) mod wire;
-pub(crate) mod legacy;
 
 pub use prefab::{PrefabManifest, PrefabComponent, PrefabChild, PrefabLoader, PrefabError};
 pub use snapshot::{

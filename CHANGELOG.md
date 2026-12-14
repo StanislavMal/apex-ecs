@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Removed — чтение документов wire v0–v3 и зависимость `bincode` (LEGACY-BINCODE, 2026-12-14)
+
+- **Ломающее для старых файлов:** снимок или дифф версии 3 и старше больше не читается — текстовый
+  документ даёт `VersionMismatch { expected: 4, found }`, двоичный без магического слова `APXW`/`APXD` —
+  `NotADocument`. Пересохранить такой документ — прочитать его сборкой до этого изменения и записать.
+- Удалены `ComponentInfo::legacy_bincode`, `ResourceSerdeFns::legacy_bincode`,
+  `World::restore_resource_serde_legacy_bincode`, `Resources::restore_serde_legacy_bincode`,
+  `DataFormat::LegacyBincode`, варианты `SerializationError::LegacyBincode` и `LegacyPayload`.
+  `bincode` 1.x (без сопровождения, RUSTSEC-2025-0141) больше не в графе зависимостей.
+
 ### Changed — публичный rustdoc `apex-core` без внутренних кодов (DOC-INTERNAL-REFS, 2026-12-14)
 
 - Из описаний 146 публичных элементов убраны коды аудита, волн и кампаний, `§0.2a`, движковые `TD-` и

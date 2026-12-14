@@ -283,8 +283,9 @@ pub enum SerializationError {
         type_name: String,
     },
 
-    /// The version cannot be read: a snapshot or document newer than this build, or a diff whose
-    /// version differs from the snapshot it is applied to.
+    /// The version cannot be read: a snapshot or document newer than this build or of wire version
+    /// 3 and older (no longer read), or a diff whose version differs from the snapshot it is
+    /// applied to.
     #[error("snapshot version {found} is not supported (expected {expected})")]
     VersionMismatch {
         /// The version this build reads; for a diff, the version of its base snapshot.
@@ -302,26 +303,12 @@ pub enum SerializationError {
     #[error("binary format error: {0}")]
     Binary(#[from] apex_core::binary::Error),
 
-    /// A document of wire version 3 or older, in the retired `bincode` encoding, does not decode.
-    #[error("legacy bincode document: {0}")]
-    LegacyBincode(#[from] Box<bincode::ErrorKind>),
-
     /// The data is not a world snapshot or diff of this library: a wrong format tag or magic word,
     /// or an index into its own string table that is out of range.
     #[error("not an apex world document: {reason}")]
     NotADocument {
         /// What did not match.
         reason: String,
-    },
-
-    /// A snapshot that still holds a payload in the retired `bincode` encoding was written with
-    /// `to_json` or `to_binary`. Restore it into a world and snapshot it again first.
-    #[error("{what} `{type_name}` holds a payload in the retired bincode encoding; restore the document into a world and snapshot it again before writing it")]
-    LegacyPayload {
-        /// What holds the payload: `"component"` or `"resource"`.
-        what: &'static str,
-        /// The type name of the payload.
-        type_name: String,
     },
 
     /// A JSON payload could not be put into the text document: its bytes are not UTF-8 text or not a
@@ -764,44 +751,30 @@ impl WorldSerializer {
                     // marker ever to grow). Here the type decides what bare presence means — a
                     // marker that grew reads it as its defaults — and a type that cannot read
                     // `null` still fails loudly, naming itself.
-                    match comp_snap.format {
-                        // A document of wire v3 or older: decode through the type's legacy reader.
-                        DataFormat::LegacyBincode => {
-                            let legacy = info.legacy_bincode.ok_or_else(|| SerializationError::DeserializeFailed {
-                                type_name: comp_snap.type_name.clone(),
-                                reason:    "the payload is in the retired bincode encoding, and the type is registered with context-dependent serde fns, which never wrote it".into(),
-                            })?;
-                            legacy(&comp_snap.data).map_err(|e| SerializationError::DeserializeFailed {
-                                type_name: comp_snap.type_name.clone(),
-                                reason:    e.to_string(),
-                            })?
-                        }
-                        // The payload is read by the type's fns of the payload's own format,
-                        // whichever format the registration named (ADR-024). A type that has no
-                        // reader for it (context-dependent fns exist in one format): name both,
-                        // rather than let the wrong reader report a parse error at column 1.
-                        format => {
-                            let text = format == DataFormat::Json;
-                            let reader = format.kind().and_then(|kind| info.serde_as(kind)).ok_or_else(|| SerializationError::DeserializeFailed {
-                                type_name: comp_snap.type_name.clone(),
-                                reason:    format!(
-                                    "the payload is {format:?}, the type is registered as {}",
-                                    serde_fns.format
-                                ),
-                            })?;
-                            let raw: &[u8] = if comp_snap.data.is_empty() && text {
-                                b"null"
-                            } else {
-                                &comp_snap.data
-                            };
+                    // The payload is read by the type's fns of the payload's own format,
+                    // whichever format the registration named (ADR-024). A type that has no
+                    // reader for it (context-dependent fns exist in one format): name both,
+                    // rather than let the wrong reader report a parse error at column 1.
+                    let format = comp_snap.format;
+                    let text = format == DataFormat::Json;
+                    let reader = info.serde_as(format.kind()).ok_or_else(|| SerializationError::DeserializeFailed {
+                        type_name: comp_snap.type_name.clone(),
+                        reason:    format!(
+                            "the payload is {format:?}, the type is registered as {}",
+                            serde_fns.format
+                        ),
+                    })?;
+                    let raw: &[u8] = if comp_snap.data.is_empty() && text {
+                        b"null"
+                    } else {
+                        &comp_snap.data
+                    };
 
-                            (reader.deserialize_fn)(raw, ctx)
-                                .map_err(|e| SerializationError::DeserializeFailed {
-                                    type_name: comp_snap.type_name.clone(),
-                                    reason:    e.to_string(),
-                                })?
-                        }
-                    }
+                    (reader.deserialize_fn)(raw, ctx)
+                        .map_err(|e| SerializationError::DeserializeFailed {
+                            type_name: comp_snap.type_name.clone(),
+                            reason:    e.to_string(),
+                        })?
                 };
 
                 world.insert_dyn(new_entity, component_id, component_bytes, tick);
@@ -873,7 +846,6 @@ impl WorldSerializer {
                 DataFormat::Json => world.restore_resource_serde(&res.type_name, SERDE_FORMAT_JSON, &res.data),
                 DataFormat::Binary => world.restore_resource_serde(&res.type_name, SERDE_FORMAT_POSTCARD, &res.data),
                 DataFormat::Named => world.restore_resource_serde(&res.type_name, SERDE_FORMAT_MSGPACK, &res.data),
-                DataFormat::LegacyBincode => world.restore_resource_serde_legacy_bincode(&res.type_name, &res.data),
             };
             match restored {
                 Ok(true) => {}
@@ -1702,19 +1674,18 @@ mod tests {
     /// directly restorable. Previously migrate() never ran here and the loaded
     /// snapshot kept its stale version, only to be rejected later by restore.
     #[test]
-    fn read_from_file_runs_migrate_on_load() {
-        let dir = apex_test_dir::TestDir::new("apex_serialization_migrate");
+    fn read_from_file_refuses_a_document_older_than_version_4() {
+        let dir = apex_test_dir::TestDir::new("apex_serialization_old_version");
         let path = dir.join("old.json");
 
-        // A v0 document (the inline form, written before versions existed in any other shape).
+        // A v0 document (the inline form, written before versions existed in any other shape):
+        // documents of wire version 3 and older are no longer read.
         std::fs::write(&path, br#"{"version":0,"tick":0,"entities":[],"relations":[]}"#).unwrap();
 
-        let loaded = WorldSerializer::read_from_file(&path).unwrap();
-        assert_eq!(
-            loaded.version,
-            WorldSnapshot::CURRENT_VERSION,
-            "read_from_file must migrate an older snapshot to the current version on load"
-        );
+        assert!(matches!(
+            WorldSerializer::read_from_file(&path),
+            Err(SerializationError::VersionMismatch { expected: 4, found: 0 })
+        ));
     }
 
     #[test]
@@ -1927,57 +1898,6 @@ mod tests {
         // An unchanged world diffs to nothing, resources included.
         let still = WorldSerializer::snapshot(&w2).unwrap();
         assert!(WorldSerializer::diff(&still, &w2).unwrap().is_empty());
-    }
-
-    /// A document written before wire v4 — `bincode` resource and binary component payloads —
-    /// restores through each type's legacy reader, whatever the type is registered as today, and
-    /// the next save writes the current format.
-    #[test]
-    fn a_v3_document_with_bincode_payloads_restores_and_saves_as_v4() {
-        #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-        struct Packed {
-            a: u32,
-            b: f32,
-        }
-        #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
-        struct Materials {
-            by_name: std::collections::BTreeMap<String, String>,
-        }
-        let materials = Materials { by_name: [("m1".to_string(), "{}".to_string())].into() };
-        let packed = Packed { a: 7, b: 0.5 };
-
-        let v3 = crate::legacy::InternedSnapshot {
-            version:      3,
-            tick:         1,
-            string_table: vec![std::any::type_name::<Packed>().into(), std::any::type_name::<Materials>().into()],
-            entities:     vec![crate::legacy::InternedEntity {
-                original_index: 0,
-                components:     vec![crate::legacy::InternedComponent {
-                    name_idx: 0,
-                    data:     bincode::serialize(&packed).unwrap(),
-                    format:   crate::legacy::LegacyDataFormat::Binary,
-                }],
-            }],
-            relations:    Vec::new(),
-            resources:    vec![crate::legacy::InternedResource { name_idx: 1, data: bincode::serialize(&materials).unwrap() }],
-        };
-
-        for bytes in [serde_json::to_vec_pretty(&v3).unwrap(), bincode::serialize(&v3).unwrap()] {
-            let snap = WorldSnapshot::from_json(&bytes).or_else(|_| WorldSnapshot::from_binary(&bytes)).unwrap();
-            let mut world = World::new();
-            world.register_component_serde::<Packed>();
-            world.register_resource_serde_json::<Materials>();
-            let map = WorldSerializer::restore(&mut world, &snap).unwrap();
-            assert_eq!(world.get::<Packed>(map[&0]), Some(&packed));
-            assert_eq!(world.try_resource::<Materials>(), Some(&materials));
-            // The pre-pass reader of a resource gets the same value without a world.
-            assert_eq!(snap.resources[0].decode::<Materials>().unwrap(), materials);
-
-            let saved = WorldSerializer::snapshot(&world).unwrap();
-            let text = String::from_utf8(saved.to_json().unwrap()).unwrap();
-            assert!(text.contains(r#""version": 4"#), "{text}");
-            assert!(text.contains(r#"{"by_name":{"m1":"{}"}}"#), "the resource is a readable value now: {text}");
-        }
     }
 
     /// A JSON-only type: context-dependent fns exist in the one format their author wrote.

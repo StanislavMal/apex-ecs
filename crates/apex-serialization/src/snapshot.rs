@@ -45,11 +45,6 @@ pub enum DataFormat {
     /// Self-describing binary bytes (`apex_core::named`: MessagePack, struct fields by name) —
     /// the binary payload a later build still reads.
     Named,
-    /// Bytes in the retired `bincode` encoding, read from a document of wire version 3 or older.
-    /// Restore decodes them through the type's legacy reader; writing them into a new document is
-    /// refused, because no reader of the new format could decode them. Reading such documents
-    /// is temporary: a later release removes it.
-    LegacyBincode,
 }
 
 impl DataFormat {
@@ -62,14 +57,12 @@ impl DataFormat {
         }
     }
 
-    /// The kind of serde fns that read these bytes; `None` for the retired encoding, which has
-    /// its own reader.
-    pub(crate) fn kind(self) -> Option<apex_core::PayloadKind> {
+    /// The kind of serde fns that read these bytes.
+    pub(crate) fn kind(self) -> apex_core::PayloadKind {
         match self {
-            DataFormat::Json => Some(apex_core::PayloadKind::Text),
-            DataFormat::Binary => Some(apex_core::PayloadKind::Binary),
-            DataFormat::Named => Some(apex_core::PayloadKind::Named),
-            DataFormat::LegacyBincode => None,
+            DataFormat::Json => apex_core::PayloadKind::Text,
+            DataFormat::Binary => apex_core::PayloadKind::Binary,
+            DataFormat::Named => apex_core::PayloadKind::Named,
         }
     }
 }
@@ -97,8 +90,6 @@ impl ResourceSnapshot {
             DataFormat::Json => serde_json::from_slice(&self.data).map_err(|e| e.to_string()),
             DataFormat::Binary => apex_core::binary::from_bytes(&self.data).map_err(|e| e.to_string()),
             DataFormat::Named => apex_core::named::from_slice(&self.data).map_err(|e| e.to_string()),
-            DataFormat::LegacyBincode => bincode::deserialize(&self.data)
-                .map_err(|e| format!("legacy bincode payload: {e}")),
         }
     }
 }
@@ -141,18 +132,14 @@ impl WorldSnapshot {
     // ── Text ─────────────────────────────────────────────────────
 
     /// Serialize the snapshot into the text document (JSON, current wire version).
-    ///
-    /// A payload still in the retired encoding ([`DataFormat::LegacyBincode`]) is refused: restore
-    /// the document into a world and snapshot it again.
     pub fn to_json(&self) -> Result<Vec<u8>, SerializationError> {
         crate::wire::snapshot_to_text(self)
     }
 
-    /// Deserialize the snapshot from a text document of any supported version.
+    /// Deserialize the snapshot from a text document of the current wire version.
     ///
-    /// The leading `version` dispatches: the current version parses the v4 document, an older one
-    /// goes through the legacy reader, a newer one is [`SerializationError::VersionMismatch`].
-    /// Migration to the current version happens at restore (or `read_from_file`).
+    /// A document of another version - newer than this build, or version 3 and older, which is no
+    /// longer read - is [`SerializationError::VersionMismatch`].
     pub fn from_json(data: &[u8]) -> Result<Self, SerializationError> {
         crate::wire::snapshot_from_text(data)
     }
@@ -160,13 +147,14 @@ impl WorldSnapshot {
     // ── Binary ───────────────────────────────────────────────────
 
     /// Serialize the snapshot into the binary form: the magic word `APXW`, then `postcard`
-    /// (version first). Same refusal of legacy payloads as [`to_json`](Self::to_json).
+    /// (version first).
     pub fn to_binary(&self) -> Result<Vec<u8>, SerializationError> {
         crate::wire::snapshot_to_binary(self)
     }
 
-    /// Deserialize the snapshot from binary bytes: the current form behind the magic word, or a
-    /// `bincode` snapshot of version 3 or older.
+    /// Deserialize the snapshot from binary bytes: the current form behind the magic word. Bytes
+    /// without it (a `bincode` snapshot of version 3 or older among them) are
+    /// [`SerializationError::NotADocument`].
     pub fn from_binary(data: &[u8]) -> Result<Self, SerializationError> {
         crate::wire::snapshot_from_binary(data)
     }
@@ -294,9 +282,8 @@ fn migration_for(version: u32) -> Option<MigrationFn> {
         1 => Some(|_data| Ok(())),
         // v2 → v3: the string table is a WIRE-only change; the in-memory snapshot is unchanged.
         2 => Some(|_data| Ok(())),
-        // v3 → v4: text values and `postcard` are WIRE-only changes. What changed for payloads —
-        // `bincode` bytes — the legacy reader already marked as `DataFormat::LegacyBincode`, and
-        // restore decodes them through the type's legacy reader; nothing to rewrite here.
+        // v3 → v4: text values and `postcard` are WIRE-only changes; the in-memory snapshot is
+        // unchanged.
         3 => Some(|_data| Ok(())),
         _ => None,
     }
@@ -363,7 +350,8 @@ impl WorldDiff {
         crate::wire::diff_to_binary(self)
     }
 
-    /// Deserialize a diff: the current binary form, or a `bincode` diff of version 3 or older.
+    /// Deserialize a diff from its binary form. Bytes without the magic word (a `bincode` diff of
+    /// version 3 or older among them) are [`SerializationError::NotADocument`].
     pub fn from_binary(data: &[u8]) -> Result<Self, SerializationError> {
         crate::wire::diff_from_binary(data)
     }
@@ -486,11 +474,6 @@ mod tests {
             format: DataFormat::Named,
             data: apex_core::named::to_vec(&value).unwrap(),
         };
-        let legacy = ResourceSnapshot {
-            type_name: "Config".into(),
-            format: DataFormat::LegacyBincode,
-            data: bincode::serialize(&value).unwrap(),
-        };
         assert_eq!(json.decode::<Config>().unwrap(), value);
         assert_eq!(binary.decode::<Config>().unwrap(), value);
         assert_eq!(named.decode::<Config>().unwrap(), value);
@@ -498,7 +481,6 @@ mod tests {
         // not each other's bytes.
         let wrong = ResourceSnapshot { format: DataFormat::Binary, ..named };
         assert!(wrong.decode::<Config>().is_err());
-        assert_eq!(legacy.decode::<Config>().unwrap(), value);
         // The same bytes read as another format are an error, not a value.
         let wrong = ResourceSnapshot { format: DataFormat::Json, ..binary };
         assert!(wrong.decode::<Config>().is_err());

@@ -337,10 +337,6 @@ pub struct ComponentInfo {
     /// Remap of Entity references on restore — `None` if the component does not
     /// hold any. Populated by `register_map_entities::<T>()`.
     pub map_entities: Option<MapEntitiesFn>,
-    /// Reader of this type's payloads in the retired `bincode` encoding (wire v3 and older) — set
-    /// by the plain serde registrations, `None` for context-dependent fns, whose bytes were never
-    /// plain bincode. Removed with the dependency (engine TD-608, 2026-12-17).
-    pub legacy_bincode: Option<LegacyBincodeDeserializeFn>,
 }
 
 impl ComponentInfo {
@@ -447,11 +443,6 @@ impl PayloadKind {
     }
 }
 
-/// Reads a component payload written by the retired binary encoding (`bincode` 1.x): the format
-/// of `Binary` component bytes in snapshots of wire version 3 and older. Kept only so such
-/// documents still open; removed together with the dependency (engine TD-608, 2026-12-17).
-pub type LegacyBincodeDeserializeFn = fn(&[u8]) -> DeserializeResult;
-
 /// Move a deserialized `T` into an aligned byte buffer for writing into a Column. The value is
 /// forgotten, not dropped: its heap parts are owned by the buffer's eventual column.
 fn pack_component<T>(val: T) -> Vec<u8> {
@@ -523,14 +514,6 @@ pub fn make_serde_fns_named<T: Serializable>() -> ComponentSerdeFns {
         },
         format: SERDE_FORMAT_MSGPACK,
     }
-}
-
-/// The legacy reader of a `Serializable` type: its value as the retired `bincode` 1.x wrote it.
-fn legacy_bincode_deserialize<T: Serializable>(bytes: &[u8]) -> DeserializeResult {
-    let val: T = bincode::deserialize(bytes).map_err(|e| {
-        ComponentSerdeError::DeserializationFailed(format!("legacy bincode payload: {e}"))
-    })?;
-    Ok(pack_component(val))
 }
 
 // ── JSON deep merge (RT-2) ─────────────────────────────────────
@@ -708,7 +691,6 @@ impl ComponentRegistry {
             serde: None,
             serde_alt: [None, None],
             map_entities: None,
-            legacy_bincode: None,
         });
         self.type_to_id.insert(type_id, id);
         // Register the required components (`#[require]`) EXACTLY ONCE — here, on the type's first
@@ -728,7 +710,6 @@ impl ComponentRegistry {
             if info.serde.is_none() {
                 info.serde = Some(make_serde_fns::<T>());
                 info.serde_alt = [Some(make_serde_fns_json::<T>()), Some(make_serde_fns_named::<T>())];
-                info.legacy_bincode = Some(legacy_bincode_deserialize::<T>);
             }
         }
         id
@@ -744,7 +725,6 @@ impl ComponentRegistry {
         if let Some(info) = self.by_id.get_mut(id.0 as usize) {
             info.serde = Some(fns);
             info.serde_alt = [None, None];
-            info.legacy_bincode = None;
         }
         id
     }
@@ -781,7 +761,6 @@ impl ComponentRegistry {
             if info.serde.is_none() {
                 info.serde = Some(make_serde_fns_json::<T>());
                 info.serde_alt = [Some(make_serde_fns::<T>()), Some(make_serde_fns_named::<T>())];
-                info.legacy_bincode = Some(legacy_bincode_deserialize::<T>);
             }
         }
         id

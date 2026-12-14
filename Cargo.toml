@@ -52,7 +52,6 @@ serde      = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 # Retired binary format: read-only, for documents written before wire v4 (engine TD-608,
 # removed 2026-12-17). New binary data is `postcard`.
-bincode    = "1.3"
 # Binary format of snapshots, diffs, binary components and events between worlds. The wire
 # format is stable across 1.x by its specification.
 postcard   = { version = "1.1", default-features = false, features = ["use-std"] }

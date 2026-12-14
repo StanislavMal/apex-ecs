@@ -1217,16 +1217,6 @@ impl World {
         self.resources.restore_serde(type_name, format, bytes, tick)
     }
 
-    /// Restore one resource from a payload in the retired `bincode` encoding (wire v3 and older).
-    /// This reader goes away together with the `bincode` dependency.
-    pub fn restore_resource_serde_legacy_bincode(
-        &mut self,
-        type_name: &str,
-        bytes: &[u8],
-    ) -> Result<bool, String> {
-        let tick = self.current_tick;
-        self.resources.restore_serde_legacy_bincode(type_name, bytes, tick)
-    }
 
     /// Opt resource `R` into the name-addressed read-only JSON view
     /// (dynamic consumers: reflective bindings, scripting, inspector-class

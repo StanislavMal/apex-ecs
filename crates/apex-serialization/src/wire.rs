@@ -1,5 +1,4 @@
-//! The current byte forms of a world snapshot and a diff (wire version 4), and the read dispatch
-//! over every supported version.
+//! The current byte forms of a world snapshot and a diff (wire version 4), and their reading.
 //!
 //! # Text document
 //! The document a person reads, diffs and, when needed, edits by hand:
@@ -25,15 +24,15 @@
 //! fields and a type named twice on one entity are errors, not silently dropped data.
 //!
 //! Up to version 3 the document stored every payload as an array of byte values (a 640 KB scene
-//! of which a person could read nothing), and resources as `bincode` bytes.
+//! of which a person could read nothing), and resources as `bincode` bytes. Those versions are no
+//! longer read: a text document older than version 4 is a version mismatch.
 //!
 //! # Binary form
 //! The magic word (`APXW` for a snapshot, `APXD` for a diff), then `postcard` 1.x, whose wire
 //! format is stable across 1.x by its specification. The first `postcard` field is the version, so
 //! a reader knows the layout before it parses the body. Type names are interned into a string
-//! table: a scene repeats the same few dozen names thousands of times. Without the magic word a
-//! `postcard` version (a variable-length integer) could not be told from the fixed-width leading
-//! word of a `bincode` file of version 3 or older.
+//! table: a scene repeats the same few dozen names thousands of times. Bytes without the magic
+//! word - a `bincode` file of version 3 or older among them - are not a document of this library.
 //!
 //! The in-memory structs (`crate::snapshot`) never meet these layouts except here.
 
@@ -156,9 +155,6 @@ struct TextRelation {
     kind:    String,
 }
 
-fn legacy_payload(what: &'static str, type_name: &str) -> SerializationError {
-    SerializationError::LegacyPayload { what, type_name: type_name.to_string() }
-}
 
 /// A JSON payload as a raw value: its bytes verbatim, empty bytes as `null`.
 fn raw_json(what: &'static str, type_name: &str, data: &[u8]) -> Result<Box<RawValue>, SerializationError> {
@@ -191,7 +187,6 @@ pub(crate) fn snapshot_to_text(snap: &WorldSnapshot) -> Result<Vec<u8>, Serializ
                 }
                 DataFormat::Binary => binary_components.push((c.type_name.clone(), c.data.clone())),
                 DataFormat::Named => msgpack_components.push((c.type_name.clone(), c.data.clone())),
-                DataFormat::LegacyBincode => return Err(legacy_payload("component", &c.type_name)),
             }
         }
         entities.push(TextEntity {
@@ -209,7 +204,6 @@ pub(crate) fn snapshot_to_text(snap: &WorldSnapshot) -> Result<Vec<u8>, Serializ
             DataFormat::Json => resources.push((r.type_name.clone(), raw_json("resource", &r.type_name, &r.data)?)),
             DataFormat::Binary => binary_resources.push((r.type_name.clone(), r.data.clone())),
             DataFormat::Named => msgpack_resources.push((r.type_name.clone(), r.data.clone())),
-            DataFormat::LegacyBincode => return Err(legacy_payload("resource", &r.type_name)),
         }
     }
     let doc = TextSnapshot {
@@ -284,7 +278,7 @@ fn text_v4_into_snapshot(data: &[u8]) -> Result<WorldSnapshot, SerializationErro
     Ok(WorldSnapshot { version: doc.version, tick: doc.tick, entities, relations, resources })
 }
 
-/// Read a text document of any supported version.
+/// Read a text document; only the current version is read.
 pub(crate) fn snapshot_from_text(data: &[u8]) -> Result<WorldSnapshot, SerializationError> {
     #[derive(Deserialize)]
     struct VersionPeek {
@@ -292,14 +286,10 @@ pub(crate) fn snapshot_from_text(data: &[u8]) -> Result<WorldSnapshot, Serializa
         version: u32,
     }
     let version = serde_json::from_slice::<VersionPeek>(data)?.version;
-    if version > WIRE_VERSION {
+    if version != WIRE_VERSION {
         return Err(SerializationError::VersionMismatch { expected: WIRE_VERSION, found: version });
     }
-    if version == WIRE_VERSION {
-        text_v4_into_snapshot(data)
-    } else {
-        crate::legacy::snapshot_from_json(data, version)
-    }
+    text_v4_into_snapshot(data)
 }
 
 // ── Binary form (v4) ─────────────────────────────────────────────
@@ -430,32 +420,25 @@ impl<'a> Interner<'a> {
         idx
     }
 
-    fn payload(
-        &mut self,
-        what: &'static str,
-        name: &'a str,
-        format: DataFormat,
-        data: &'a [u8],
-    ) -> Result<BinaryPayload<'a>, SerializationError> {
+    fn payload(&mut self, name: &'a str, format: DataFormat, data: &'a [u8]) -> BinaryPayload<'a> {
         let format = match format {
             DataFormat::Json => WireFormat::Json,
             DataFormat::Binary => WireFormat::Binary,
             DataFormat::Named => WireFormat::Named,
-            DataFormat::LegacyBincode => return Err(legacy_payload(what, name)),
         };
-        Ok(BinaryPayload { name: self.intern(name), format, data: Cow::Borrowed(data) })
+        BinaryPayload { name: self.intern(name), format, data: Cow::Borrowed(data) }
     }
 
-    fn components(&mut self, comps: &'a [ComponentSnapshot]) -> Result<Vec<BinaryPayload<'a>>, SerializationError> {
-        comps.iter().map(|c| self.payload("component", &c.type_name, c.format, &c.data)).collect()
+    fn components(&mut self, comps: &'a [ComponentSnapshot]) -> Vec<BinaryPayload<'a>> {
+        comps.iter().map(|c| self.payload(&c.type_name, c.format, &c.data)).collect()
     }
 
-    fn resources(&mut self, res: &'a [ResourceSnapshot]) -> Result<Vec<BinaryPayload<'a>>, SerializationError> {
-        res.iter().map(|r| self.payload("resource", &r.type_name, r.format, &r.data)).collect()
+    fn resources(&mut self, res: &'a [ResourceSnapshot]) -> Vec<BinaryPayload<'a>> {
+        res.iter().map(|r| self.payload(&r.type_name, r.format, &r.data)).collect()
     }
 
-    fn entity(&mut self, e: &'a EntitySnapshot) -> Result<BinaryEntity<'a>, SerializationError> {
-        Ok(BinaryEntity { index: e.original_index, components: self.components(&e.components)? })
+    fn entity(&mut self, e: &'a EntitySnapshot) -> BinaryEntity<'a> {
+        BinaryEntity { index: e.original_index, components: self.components(&e.components) }
     }
 
     fn relation(&mut self, r: &'a RelationSnapshot) -> BinaryRelation {
@@ -515,9 +498,9 @@ fn with_magic(magic: [u8; 4], body: &impl Serialize) -> Result<Vec<u8>, Serializ
 
 pub(crate) fn snapshot_to_binary(snap: &WorldSnapshot) -> Result<Vec<u8>, SerializationError> {
     let mut names = Interner::default();
-    let entities = snap.entities.iter().map(|e| names.entity(e)).collect::<Result<_, _>>()?;
+    let entities = snap.entities.iter().map(|e| names.entity(e)).collect();
     let relations = snap.relations.iter().map(|r| names.relation(r)).collect();
-    let resources = names.resources(&snap.resources)?;
+    let resources = names.resources(&snap.resources);
     let body = BinarySnapshot {
         version: WIRE_VERSION,
         tick: snap.tick,
@@ -527,6 +510,17 @@ pub(crate) fn snapshot_to_binary(snap: &WorldSnapshot) -> Result<Vec<u8>, Serial
         resources,
     };
     with_magic(SNAPSHOT_MAGIC, &body)
+}
+
+/// Bytes that do not start with the magic word of the form expected - another file, or a document
+/// of wire version 3 or older, which is no longer read.
+fn no_magic(what: &str, magic: [u8; 4]) -> SerializationError {
+    SerializationError::NotADocument {
+        reason: format!(
+            "a binary {what} starts with `{}`; documents of wire version 3 and older are no longer read",
+            String::from_utf8_lossy(&magic)
+        ),
+    }
 }
 
 /// The version behind a magic word, checked before the body is parsed: a newer layout is a
@@ -541,7 +535,7 @@ fn binary_version(body: &[u8]) -> Result<(), SerializationError> {
 
 pub(crate) fn snapshot_from_binary(data: &[u8]) -> Result<WorldSnapshot, SerializationError> {
     let Some(body) = data.strip_prefix(&SNAPSHOT_MAGIC) else {
-        return crate::legacy::snapshot_from_bincode(data);
+        return Err(no_magic("snapshot", SNAPSHOT_MAGIC));
     };
     binary_version(body)?;
     let doc: BinarySnapshot = apex_core::binary::from_bytes(body)?;
@@ -554,12 +548,12 @@ pub(crate) fn snapshot_from_binary(data: &[u8]) -> Result<WorldSnapshot, Seriali
 
 pub(crate) fn diff_to_binary(diff: &WorldDiff) -> Result<Vec<u8>, SerializationError> {
     let mut names = Interner::default();
-    let added_entities = diff.added_entities.iter().map(|e| names.entity(e)).collect::<Result<_, _>>()?;
+    let added_entities = diff.added_entities.iter().map(|e| names.entity(e)).collect();
     let added_components = diff
         .added_components
         .iter()
-        .map(|(idx, comps)| Ok((*idx, names.components(comps)?)))
-        .collect::<Result<_, SerializationError>>()?;
+        .map(|(idx, comps)| (*idx, names.components(comps)))
+        .collect();
     let removed_components = diff
         .removed_components
         .iter()
@@ -568,11 +562,11 @@ pub(crate) fn diff_to_binary(diff: &WorldDiff) -> Result<Vec<u8>, SerializationE
     let modified_components = diff
         .modified_components
         .iter()
-        .map(|(idx, comps)| Ok((*idx, names.components(comps)?)))
-        .collect::<Result<_, SerializationError>>()?;
+        .map(|(idx, comps)| (*idx, names.components(comps)))
+        .collect();
     let added_relations = diff.added_relations.iter().map(|r| names.relation(r)).collect();
     let removed_relations = diff.removed_relations.iter().map(|r| names.relation(r)).collect();
-    let changed_resources = names.resources(&diff.changed_resources)?;
+    let changed_resources = names.resources(&diff.changed_resources);
     let removed_resources = diff.removed_resources.iter().map(|t| names.intern(t)).collect();
     let body = BinaryDiff {
         version: WIRE_VERSION,
@@ -592,7 +586,7 @@ pub(crate) fn diff_to_binary(diff: &WorldDiff) -> Result<Vec<u8>, SerializationE
 
 pub(crate) fn diff_from_binary(data: &[u8]) -> Result<WorldDiff, SerializationError> {
     let Some(body) = data.strip_prefix(&DIFF_MAGIC) else {
-        return crate::legacy::diff_from_bincode(data);
+        return Err(no_magic("diff", DIFF_MAGIC));
     };
     binary_version(body)?;
     let doc: BinaryDiff = apex_core::binary::from_bytes(body)?;
@@ -777,17 +771,6 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_payload_is_refused_on_write_not_written_as_garbage() {
-        let mut snap = full_snapshot();
-        snap.resources[1].format = DataFormat::LegacyBincode;
-        assert!(matches!(snap.to_json(), Err(SerializationError::LegacyPayload { what: "resource", .. })));
-        assert!(matches!(snap.to_binary(), Err(SerializationError::LegacyPayload { what: "resource", .. })));
-        let mut snap = full_snapshot();
-        snap.entities[0].components[3].format = DataFormat::LegacyBincode;
-        assert!(matches!(snap.to_json(), Err(SerializationError::LegacyPayload { what: "component", .. })));
-    }
-
-    #[test]
     fn a_hand_edited_document_with_a_typo_or_a_twice_named_type_is_an_error() {
         let typo = br#"{"format":"apex-world","version":4,"tick":0,
             "entities":[{"id":1,"component":{"game::Name":"a"}}]}"#;
@@ -838,5 +821,22 @@ mod tests {
         assert!(WorldSnapshot::from_json(&snap.to_binary().unwrap()).is_err());
         assert!(WorldSnapshot::from_binary(b"\xff\xff\xff\xff garbage").is_err());
         assert!(WorldDiff::from_binary(&snap.to_binary().unwrap()).is_err(), "a snapshot is not a diff");
+    }
+
+    /// Documents of wire version 3 and older are refused by name, not misread: a text one is a
+    /// version mismatch, a binary one (a `bincode` file, without the magic word) is not a document.
+    #[test]
+    fn a_document_of_wire_version_3_is_refused() {
+        let v3 = br#"{"version":3,"tick":0,"string_table":[],"entities":[],"relations":[],"resources":[]}"#;
+        assert!(matches!(
+            WorldSnapshot::from_json(v3),
+            Err(SerializationError::VersionMismatch { expected: 4, found: 3 })
+        ));
+        let mut bincode_v3 = 3u32.to_le_bytes().to_vec();
+        bincode_v3.extend([0u8; 24]);
+        let err = WorldSnapshot::from_binary(&bincode_v3).unwrap_err();
+        assert!(matches!(err, SerializationError::NotADocument { .. }), "{err}");
+        assert!(err.to_string().contains("version 3 and older"), "{err}");
+        assert!(matches!(WorldDiff::from_binary(&bincode_v3), Err(SerializationError::NotADocument { .. })));
     }
 }

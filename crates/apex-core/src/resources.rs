@@ -52,9 +52,6 @@ pub struct ResourceSerdeFns {
     /// Deserialize bytes and insert the resource (stamping `tick` — a restore
     /// IS a change for change-detection consumers).
     pub deserialize: fn(&mut Resources, &[u8], Tick) -> Result<(), String>,
-    /// Reader of the retired `bincode` payload: every resource of wire v3 and older was written
-    /// so, whatever the type's registration today. Removed with engine TD-608 (2026-12-17).
-    pub legacy_bincode: fn(&mut Resources, &[u8], Tick) -> Result<(), String>,
     /// The same resource in the OTHER formats (ADR-024, ADR-025): both registrations fill both,
     /// because every format comes from the type's one `serde` implementation.
     pub others: [Option<ResourceCodec>; 2],
@@ -105,7 +102,6 @@ impl ResourceSerdeFns {
             format: own.format,
             serialize: own.serialize,
             deserialize: own.deserialize,
-            legacy_bincode: de_resource_legacy_bincode::<R>,
             others: [Some(other), Some(named)],
         }
     }
@@ -175,15 +171,6 @@ fn de_resource_named<R: serde::de::DeserializeOwned + Send + Sync + 'static>(
     tick: Tick,
 ) -> Result<(), String> {
     let r: R = crate::named::from_slice(bytes).map_err(|e| e.to_string())?;
-    res.insert(r, tick);
-    Ok(())
-}
-fn de_resource_legacy_bincode<R: serde::de::DeserializeOwned + Send + Sync + 'static>(
-    res: &mut Resources,
-    bytes: &[u8],
-    tick: Tick,
-) -> Result<(), String> {
-    let r: R = bincode::deserialize(bytes).map_err(|e| format!("legacy bincode payload: {e}"))?;
     res.insert(r, tick);
     Ok(())
 }
@@ -325,24 +312,6 @@ impl Resources {
                     format!("the payload is {format}, the type is registered as {}", f.format)
                 })?;
                 (codec.deserialize)(self, bytes, tick)?;
-                Ok(true)
-            }
-            None => Ok(false),
-        }
-    }
-
-    /// E7: [`restore_serde`](Self::restore_serde) for a payload in the retired `bincode` encoding
-    /// (every resource of wire v3 and older), whatever the type's registration today.
-    pub fn restore_serde_legacy_bincode(
-        &mut self,
-        type_name: &str,
-        bytes: &[u8],
-        tick: Tick,
-    ) -> Result<bool, String> {
-        let fns = self.serde.values().find(|f| f.type_name == type_name).cloned();
-        match fns {
-            Some(f) => {
-                (f.legacy_bincode)(self, bytes, tick)?;
                 Ok(true)
             }
             None => Ok(false),

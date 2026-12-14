@@ -264,13 +264,17 @@ criterion `fragmented_iter` от этого не сдвинулся (раскл�
 в стенде (`cgmath` — зависимость `apex-bench` и фичи `apex-core/cgmath`). План: завести ядру свой
 `deny.toml`, разделить «ядро / стенд», ядро держать чистым.
 
-## 🟢 LEGACY-BINCODE — чтение документов wire v0–v3 до 2026-12-17 (ADR-018, движковый TD-608)
+## ✅ LEGACY-BINCODE — ЗАКРЫТ (2026-12-14, за три дня до срока)
 
-`bincode` 1.x без сопровождения (RUSTSEC-2025-0141). Запись переведена на `postcard` и текстовые
-значения (wire v4); чтение старого держат `apex-serialization/src/legacy.rs`,
-`ComponentInfo::legacy_bincode`, `ResourceSerdeFns::legacy_bincode` и зависимость `bincode` в
-`apex-core`/`apex-serialization`. **2026-12-17** — удалить их вместе с игнором RUSTSEC-2025-0141 в
-`apex-engine/deny.toml`; движковые документы к этой дате пересохранены (TD-608).
+Чтение документов wire v0–v3 и зависимость `bincode` удалены: `apex-serialization/src/legacy.rs`,
+`ComponentInfo::legacy_bincode`, `ResourceSerdeFns::legacy_bincode`, `World/Resources::restore_*_legacy_bincode`,
+`DataFormat::LegacyBincode`, ошибки `LegacyBincode`/`LegacyPayload`. Текстовый документ версии ниже 4 —
+`VersionMismatch`, двоичный без магического слова — `NotADocument` с причиной «версии 3 и старше больше
+не читаются» (тест `a_document_of_wire_version_3_is_refused`). Раньше срока — потому что проверено, что
+читать нечего: сцены движка пересохранены 2026-09-17 (TD-608); проекты-потребители ядра на этой машине
+(`null-ark` начат 2026-10-15, после перехода записи на v4; `Banners & Bargains`, `apex-malin`, `clade`,
+`APEX/*` не зависят от `apex-serialization`) — сканер документов v0–v3 (`target/ab/scan_legacy.py`) не
+нашёл ни одного. В движке снят игнор RUSTSEC-2025-0141 в `deny.toml`.
 
 ---
 
