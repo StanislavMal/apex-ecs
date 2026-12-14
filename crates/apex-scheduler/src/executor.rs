@@ -16,10 +16,6 @@ impl Scheduler {
         &self.scratch_arch_indices[..n]
     }
 
-    /// Run one scheduler iteration.
-    /// Uses Rayon for parallel execution.
-    ///
-    /// The Startup stage runs only on the first `run()` call.
     /// Open a stage's change-detection window (TD-52 cross-stage fix). Advances `current_tick` so this
     /// stage's writes get a fresh, higher tick. Each system then reads its OWN window (D6), which
     /// reaches back to when it last ran — including writes by later stages of the previous frame,
@@ -131,6 +127,18 @@ impl Scheduler {
         self.stage_ran_seq[stage_idx] = ran_seq;
     }
 
+    /// Runs one frame: every stage in order, groups of parallel systems on the rayon pool.
+    ///
+    /// Compiles first when there is no plan (on the first call, and after systems were added or
+    /// removed). The `Startup` stage runs only on the first call. Between stages the commands of
+    /// the stage that ended are applied and its events moved; at the end the world's change tick
+    /// advances, so `Changed<T>` next frame sees only what changed since.
+    ///
+    /// # Panics
+    ///
+    /// Panics if compiling fails (a cycle, an unknown system name, an order against the stage
+    /// order); call [`compile`](Self::compile) first to get the error as a value. Also panics
+    /// when a system panics, or when a system reads through its context data it did not declare.
     pub fn run(&mut self, world: &mut World) {
         if main_prof_enabled() {
             main_prof_world_stats(world);
@@ -157,14 +165,12 @@ impl Scheduler {
         self.startup_completed = true;
     }
 
-    /// Sequential execution — for tests and non-parallel builds.
+    /// Runs one frame like [`run`](Self::run), but every system on the calling thread, one at a
+    /// time in plan order — for tests and debugging. The result is the same as with `run`.
     ///
-    /// Takes a safe `&mut World` (A5: no raw pointer on the public surface).
-    /// Internally a raw pointer is re-derived because a `SubWorld` (read-only
-    /// view) and `Commands` application (`&mut World`) are juggled at once, which
-    /// cannot be expressed through a single `&mut World` without reborrow
-    /// conflicts — the exclusive `&mut World` receiver makes that re-derivation
-    /// sound (no other view is live).
+    /// # Panics
+    ///
+    /// Panics if compiling fails, as [`run`](Self::run) does.
     pub fn run_sequential(&mut self, world: &mut World) {
         // MIRI-CD: derive ONE raw pointer and route every access through it — the read
         // view (SubWorld, built from `world_ptr`) and the interleaved `&mut World` writes
@@ -420,7 +426,7 @@ impl Scheduler {
                     if let SystemKind::NonSend { system, .. } = &mut self.systems[sys_idx].kind {
                         nonsend_infos.push((
                             sys_id,
-                            &mut **system as *mut dyn NonSendSystem,
+                            system as &mut dyn NonSendSystem as *mut dyn NonSendSystem,
                             last_run,
                         ));
                     }

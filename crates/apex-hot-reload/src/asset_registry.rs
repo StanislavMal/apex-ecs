@@ -11,7 +11,9 @@ pub struct AssetId(pub u32);
 /// An asset change — the result of `AssetRegistry::process_changes`.
 #[derive(Debug, Clone)]
 pub struct AssetChange {
+    /// The asset whose file changed.
     pub id:   AssetId,
+    /// The changed path, as the watcher reported it.
     pub path: PathBuf,
 }
 
@@ -25,6 +27,7 @@ pub struct AssetRegistry {
 }
 
 impl AssetRegistry {
+    /// An empty registry.
     pub fn new() -> Self {
         Self {
             path_to_asset: FxHashMap::default(),
@@ -66,11 +69,14 @@ impl AssetRegistry {
             .collect()
     }
 
+    /// The path `id` was registered with; `None` for an id this registry did not give out.
     pub fn path_of(&self, id: AssetId) -> Option<&PathBuf> {
         self.asset_to_path.get(&id.0)
     }
 
+    /// The number of registered paths.
     pub fn len(&self)      -> usize { self.path_to_asset.len() }
+    /// Whether no path is registered.
     pub fn is_empty(&self) -> bool  { self.path_to_asset.is_empty() }
 }
 

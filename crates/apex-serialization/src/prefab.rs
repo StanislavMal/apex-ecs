@@ -3,6 +3,10 @@
 //! Lets you describe entities and their hierarchies in JSON files,
 //! load them via [`PrefabLoader`] and spawn them into a [`World`].
 //!
+//! Component values are JSON, read and written through the JSON pair of each component's serde
+//! functions: `register_component_serde` and `register_component_serde_json` both provide one,
+//! and context-dependent functions provide one when their format is JSON.
+//!
 //! # Format
 //!
 //! ```json
@@ -99,8 +103,18 @@ impl PrefabManifest {
     /// [`Self::CURRENT_VERSION`]. This is the single load choke point — every
     /// consumer (loader cache, asset loader, editor diff reads) should go through
     /// it so no path skips migration (mirrors `WorldSerializer::restore` for snapshots).
+    ///
+    /// A manifest written by a newer build than this one is refused with
+    /// [`PrefabError::NewerPrefabVersion`]: its format may mean something this build would
+    /// misread.
     pub fn from_json_str(json: &str) -> Result<Self, PrefabError> {
         let mut manifest: PrefabManifest = serde_json::from_str(json)?;
+        if manifest.version > Self::CURRENT_VERSION {
+            return Err(PrefabError::NewerPrefabVersion {
+                version: manifest.version,
+                supported: Self::CURRENT_VERSION,
+            });
+        }
         manifest.migrate()?;
         Ok(manifest)
     }
@@ -109,8 +123,8 @@ impl PrefabManifest {
     ///
     /// v0 → v1 is a no-op: v0 is the pre-versioning shape, structurally identical
     /// to v1 (the `version` field was simply absent). Future format changes add a
-    /// step here. A newer, unmigratable version is left as-is (loaders may still
-    /// reject it); like snapshots, this only steps UP toward current.
+    /// step here. A newer version is left as it is - [`Self::from_json_str`] refuses it;
+    /// like snapshots, this only steps UP toward current.
     pub fn migrate(&mut self) -> Result<(), PrefabError> {
         while self.version < Self::CURRENT_VERSION {
             match self.version {
@@ -127,32 +141,73 @@ impl PrefabManifest {
 
 // ── Errors ────────────────────────────────────────────────────────
 
+/// An error of loading or instantiating a prefab.
 #[derive(Debug, thiserror::Error)]
 pub enum PrefabError {
+    /// The manifest is not JSON of the prefab shape, or a component value could not be encoded as
+    /// JSON bytes.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// Reading a prefab file failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// A component type name in the prefab is not registered in the world.
     #[error("component `{type_name}` not registered in world")]
-    ComponentNotRegistered { type_name: String },
+    ComponentNotRegistered {
+        /// The type name as the prefab spells it.
+        type_name: String,
+    },
 
+    /// A component of the prefab is registered without serde functions, so its value cannot be read.
     #[error("component `{type_name}` has no serde (de)serializer")]
-    ComponentNotSerializable { type_name: String },
+    ComponentNotSerializable {
+        /// The component's full type name.
+        type_name: String,
+    },
 
+    /// A child refers to a sub-prefab by a name that is not loaded into the [`PrefabLoader`].
     #[error("sub-prefab `{name}` not found in cache")]
-    SubPrefabNotFound { name: String },
+    SubPrefabNotFound {
+        /// The name of the sub-prefab.
+        name: String,
+    },
 
+    /// Named sub-prefabs refer to each other in a cycle.
     #[error("prefab reference cycle: {chain}")]
-    CycleDetected { chain: String },
+    CycleDetected {
+        /// The prefab names along the cycle, joined with ` -> `.
+        chain: String,
+    },
 
+    /// Children are nested deeper than the limit.
     #[error("prefab nesting exceeds the depth limit ({limit})")]
-    DepthLimitExceeded { limit: usize },
+    DepthLimitExceeded {
+        /// The deepest nesting allowed.
+        limit: usize,
+    },
 
-    #[error("prefab version {version} is newer than supported and cannot be migrated")]
-    UnmigratablePrefabVersion { version: u32 },
+    /// A manifest older than [`PrefabManifest::CURRENT_VERSION`] has a version with no migration
+    /// step to the current one.
+    #[error("prefab version {version} has no migration to the current version")]
+    UnmigratablePrefabVersion {
+        /// The manifest's version.
+        version: u32,
+    },
 
+    /// A manifest was written by a newer build: its version is above
+    /// [`PrefabManifest::CURRENT_VERSION`], and this build may misread its format.
+    #[error("prefab version {version} is newer than this build reads (version {supported})")]
+    NewerPrefabVersion {
+        /// The manifest's version.
+        version: u32,
+        /// The newest version this build reads, [`PrefabManifest::CURRENT_VERSION`].
+        supported: u32,
+    },
+
+    /// A component value of the prefab did not read into its type
+    /// ([`SerializationError::DeserializeFailed`]).
     #[error("serialization error: {0}")]
     Serialization(#[from] SerializationError),
 }
@@ -174,6 +229,7 @@ pub struct PrefabLoader {
 }
 
 impl PrefabLoader {
+    /// An empty loader.
     pub fn new() -> Self {
         Self { cache: FxHashMap::default() }
     }
@@ -208,6 +264,7 @@ impl PrefabLoader {
         self.cache.len()
     }
 
+    /// Whether no prefab is loaded.
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
     }
@@ -240,14 +297,13 @@ impl PrefabLoader {
         self.instantiate_with(world, manifest, overrides, parent, params, &mut apex_core::NoContext)
     }
 
-    /// `instantiate` with a **(de)serialization context** (TD-44): prefab components with external refs
+    /// `instantiate` with a **(de)serialization context**: prefab components with external refs
     /// (asset Handle, etc.) resolve them through `ctx` — consistently with snapshots. The context is
     /// threaded through the whole hierarchy. Ordinary components ignore `ctx`.
     ///
     /// **Atomic:** on any error (unregistered component, missing sub-prefab, cycle, depth) every
-    /// entity spawned so far is despawned before the error returns — a failed instantiation must not
-    /// leave a partial hierarchy in the world (the editor observed orphaned sub-tree fragments from
-    /// exactly such a midway failure).
+    /// entity spawned so far is despawned before the error returns — a failed instantiation does not
+    /// leave a partial hierarchy in the world.
     #[allow(clippy::too_many_arguments)]
     pub fn instantiate_with(
         &self,
@@ -412,12 +468,22 @@ impl PrefabLoader {
                     type_name: (*type_name).to_string(),
                 }),
             };
-            let serde_fns = match &info.serde {
+            let registered = match &info.serde {
                 Some(s) => s,
                 None => return Err(PrefabError::ComponentNotSerializable {
                     type_name: (*type_name).to_string(),
                 }),
             };
+            // A prefab holds JSON values, so it is read by the type's text pair - not by the
+            // pair it was registered with first, which may be binary and would misread the text.
+            let serde_fns = info.serde_as(apex_core::PayloadKind::Text).ok_or_else(|| {
+                PrefabError::Serialization(SerializationError::PayloadFormat {
+                    what: "component",
+                    type_name: (*type_name).to_string(),
+                    wanted: apex_core::PayloadKind::Text.name(),
+                    registered: registered.format,
+                })
+            })?;
 
             // Serialize JSON Value → JSON string → bytes → deserialize_fn via context (TD-44):
             // components with external refs resolve them; ordinary components ignore `ctx`.
@@ -519,6 +585,22 @@ mod tests {
         assert_eq!(restored.name, "Test");
         assert_eq!(restored.components.len(), 1);
         assert_eq!(restored.components[0].type_name, "apex_core::Health");
+    }
+
+    /// A manifest from a newer build is refused by name, not loaded as if this build could read it.
+    #[test]
+    fn a_prefab_from_a_newer_build_is_refused() {
+        let json = format!(
+            r#"{{ "name": "Future", "version": {}, "components": [] }}"#,
+            PrefabManifest::CURRENT_VERSION + 1
+        );
+        match PrefabManifest::from_json_str(&json) {
+            Err(PrefabError::NewerPrefabVersion { version, supported }) => {
+                assert_eq!(version, PrefabManifest::CURRENT_VERSION + 1);
+                assert_eq!(supported, PrefabManifest::CURRENT_VERSION);
+            }
+            other => panic!("expected NewerPrefabVersion, got {other:?}"),
+        }
     }
 
     /// A pre-versioning prefab file (no `version` field) reads as v0 and migrates

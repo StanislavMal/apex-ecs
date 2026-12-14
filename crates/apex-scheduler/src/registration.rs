@@ -1,6 +1,7 @@
 use super::*;
 
 impl Scheduler {
+    /// Creates an empty scheduler with the standard stage order.
     pub fn new() -> Self {
         static NEXT_SCHEDULER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
@@ -128,17 +129,17 @@ impl Scheduler {
         }
     }
 
-    /// D8b overflow frontier: how many times a stage-system's spawn spike exhausted its
-    /// id block + escrow and fell to the shared, non-deterministic allocator path
-    /// (§0.2a — the same event that fires a throttled `warn_once!`). Steady-state is 0;
-    /// a non-zero count means those frames' overflow entity ids were not run-to-run
-    /// deterministic. Exposed for tests/diagnostics.
+    /// With [deterministic spawning](Self::set_deterministic_spawn) on: how many times a
+    /// system spawned more entities than its id block (and reserve) could hold, so the extra
+    /// ids came from the shared allocator and were not deterministic. Each time also logs a
+    /// throttled warning. Stays 0 while spawning is deterministic. For tests and diagnostics.
     #[inline]
     pub fn deterministic_overflow_count(&self) -> u64 {
         self.deterministic_overflow_count
     }
 
-    /// Sh2/ADR-003: select the SEQ-vs-PAR dispatch policy.
+    /// Sets how the scheduler decides whether a group of parallel systems runs on several
+    /// threads or on one.
     ///
     /// [`ParallelPolicy::CostModel`] (default) lets the measured dispatch-time EMA
     /// decide once warm. [`ParallelPolicy::Fixed`] opts out of the EMA gates and
@@ -151,27 +152,27 @@ impl Scheduler {
         self
     }
 
-    /// Sh2/ADR-003: the active SEQ-vs-PAR dispatch policy.
+    /// The active [`ParallelPolicy`].
     #[inline]
     pub fn parallel_policy(&self) -> ParallelPolicy {
         self.parallel_policy
     }
 
-    /// D8b: enable/disable deterministic parallel-spawn entity-id assignment.
+    /// Turns deterministic entity-id assignment for parallel spawning on or off.
     ///
-    /// When on, parallel `Commands::spawn` from stage systems assign identical
-    /// entity ids run-to-run given the same start snapshot + inputs (see the
-    /// per-system block scheme). This is the record/replay / rollback foundation;
-    /// Bevy does not guarantee it. Off by default: each command-emitting system
-    /// reserves a per-frame id block, so opting in trades a modest id-space /
-    /// memory cost (and, under heavy despawn+respawn churn, id-space growth — a
-    /// documented frontier) for determinism.
+    /// Systems that run in parallel and spawn through `Commands` reserve ids at the same time,
+    /// so by default which entity gets which id can differ from run to run. When on, each
+    /// command-emitting system draws its ids from a block of its own, and the same world with
+    /// the same inputs gets the same ids on every run - for replays, rollback networking and
+    /// reproducible tests. It costs some id space (more under heavy despawn and respawn), so it
+    /// is off by default. See [`deterministic_overflow_count`](Self::deterministic_overflow_count)
+    /// for the case a block runs out.
     pub fn set_deterministic_spawn(&mut self, on: bool) -> &mut Self {
         self.deterministic_spawn = on;
         self
     }
 
-    /// D8b: is deterministic parallel-spawn id assignment enabled?
+    /// Whether [deterministic spawning](Self::set_deterministic_spawn) is on.
     #[inline]
     pub fn deterministic_spawn(&self) -> bool {
         self.deterministic_spawn
@@ -583,8 +584,13 @@ impl Scheduler {
     // exactly as for any hand-written `AccessDescriptor` (`add_par_access`).
 
     /// Register a `Send` runner with an explicit access — dispatched to a rayon
-    /// worker like any parallel system. Runs in `default_stage_label`. Returns the
-    /// new system's [`SystemId`] (for `before`/`after` wiring or later removal).
+    /// worker like any parallel system. For systems whose access is known only at run time
+    /// (scripts, tools). Runs in `StageLabel::Update`. Returns the new system's [`SystemId`]
+    /// (for later removal).
+    ///
+    /// `access` must declare everything the runner touches: the scheduler orders and
+    /// parallelizes it by that declaration alone. A read through the context of data it does
+    /// not declare panics.
     pub fn add_dynamic_system<F>(
         &mut self,
         name: impl Into<String>,
@@ -597,7 +603,7 @@ impl Scheduler {
         self.add_dynamic_system_to_stage(name, access, runner, self.default_stage_label.clone())
     }
 
-    /// `add_dynamic_system` in a specific stage.
+    /// [`add_dynamic_system`](Self::add_dynamic_system) in a specific stage.
     pub fn add_dynamic_system_to_stage<F>(
         &mut self,
         name: impl Into<String>,
@@ -622,12 +628,17 @@ impl Scheduler {
         )
     }
 
-    /// Register a `!Send` main-thread runner with an explicit access (see
-    /// [`NonSendSystem`]). It runs on the main thread; its access still drives
-    /// conflict detection, so the scheduler serializes it against conflicting
-    /// systems (and, via a shared marker-resource write, against other NonSend
-    /// systems). Storing one makes the `Scheduler` `!Send`. Runs in
-    /// `default_stage_label`. Returns the new system's [`SystemId`].
+    /// Register a runner that need not be `Send`, with an explicit access. It runs on the thread
+    /// that registers it, never on a worker; its access still drives conflict detection,
+    /// so the scheduler serializes it against conflicting systems (and against other systems
+    /// of this kind). Runs in `StageLabel::Update`. Returns the new system's [`SystemId`].
+    ///
+    /// As for [`add_dynamic_system`](Self::add_dynamic_system), `access` must declare
+    /// everything the runner touches.
+    ///
+    /// The scheduler stays `Send`. If it is moved to another thread, [`run`](Self::run) panics
+    /// there when it reaches this system, and dropping the scheduler there leaks the runner
+    /// instead of running its destructor off its own thread.
     pub fn add_dynamic_nonsend_system<F>(
         &mut self,
         name: impl Into<String>,
@@ -645,7 +656,7 @@ impl Scheduler {
         )
     }
 
-    /// `add_dynamic_nonsend_system` in a specific stage.
+    /// [`add_dynamic_nonsend_system`](Self::add_dynamic_nonsend_system) in a specific stage.
     pub fn add_dynamic_nonsend_system_to_stage<F>(
         &mut self,
         name: impl Into<String>,
@@ -661,9 +672,10 @@ impl Scheduler {
         let name = name.into();
         let declared = Box::new(apex_core::world::DeclaredReads::new(name.clone(), &access));
         let system = FnNonSendSystem { func: Box::new(runner), access: access.clone(), declared };
+        let system = crate::NonSendBox::new(Box::new(system), name.to_string());
         self.push_descriptor(
             name,
-            SystemKind::NonSend { system: Box::new(system), access },
+            SystemKind::NonSend { system, access },
             stage_label,
             has_deferred,
         )
@@ -965,13 +977,16 @@ impl Scheduler {
         }
     }
 
-    /// `a` runs before `b`. Equivalent to `add_dependency(b, a)`.
+    /// `a` runs before `b`, by registered name.
     ///
     /// An explicit order takes precedence over automatically detected read-write
     /// conflicts: if the scheduler sees `BidirectionalWriteRead` between `a` and `b`,
     /// the edge contradicting the explicit order is suppressed (no cycle).
     ///
-    /// Systems are named as passed to `add_auto_system` / `add_system`.
+    /// A name is the one a system was registered under (a function's own name); the last
+    /// `::` segment alone also matches when it names exactly one system. Returns
+    /// [`SchedulerError::SystemNotFound`] for an unknown name. For ordering known at build
+    /// time, prefer `.before()` / `.after()` on the system ([`IntoScheduleConfigs`]).
     pub fn before(&mut self, a_name: &str, b_name: &str) -> Result<(), SchedulerError> {
         let a_id = self.find_id_by_name(a_name)?;
         let b_id = self.find_id_by_name(b_name)?;
@@ -979,13 +994,11 @@ impl Scheduler {
         Ok(())
     }
 
-    /// `a` runs after `b`. Equivalent to `add_dependency(a, b)`.
+    /// `a` runs after `b`, by registered name (see [`before`](Self::before)).
     ///
     /// An explicit order takes precedence over automatically detected read-write
     /// conflicts: if the scheduler sees `BidirectionalWriteRead` between `a` and `b`,
     /// the edge contradicting the explicit order is suppressed (no cycle).
-    ///
-    /// Systems are named as passed to `add_auto_system` / `add_system`.
     pub fn after(&mut self, a_name: &str, b_name: &str) -> Result<(), SchedulerError> {
         let a_id = self.find_id_by_name(a_name)?;
         let b_id = self.find_id_by_name(b_name)?;
@@ -1037,7 +1050,7 @@ impl Scheduler {
     /// a direction, fixing it deterministically (system registration order).
     ///
     /// Difference from Bevy `ambiguous_with`: that allows an ARBITRARY order (non-determinism); we
-    /// keep determinism (important for replay/netcode — see the guide §6.3).
+    /// keep determinism (important for replays and networking).
     ///
     /// For N names it covers all pairs. Systems are named (as in `before`/`after`/`chain`).
     pub fn independent(&mut self, names: &[&str]) -> Result<(), SchedulerError> {
@@ -1068,32 +1081,13 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Set a custom StageLabel order for compile().
-    ///
-    /// By default stages are ordered by priority:
-    /// `Startup(0) → First(1) → PreUpdate(2) → FixedUpdate(3) → Update(4) → PostUpdate(5) → Last(6)
-    /// → Custom(7)`; `Custom` labels share a priority, so without this method the graph interleaves
-    /// their stages.
-    ///
-    /// To change the order (e.g. `First` after `Update`), use this method:
-    ///
-    /// ```ignore
-    /// # use apex_scheduler::stage::StageLabel::*;
-    /// let mut scheduler = Scheduler::new();
-    /// scheduler.configure_stages(vec![Startup, Update, First, PreUpdate, PostUpdate, Last]);
-    /// ```
-    ///
-    /// Stages not listed in `order` are appended at the end in ascending priority order (`Custom`
-    /// ones by name) - so `order` names every stage whose place matters. To place one stage of
-    /// your own next to a standard one, use [`insert_stage_before`](Self::insert_stage_before) /
-    /// [`insert_stage_after`](Self::insert_stage_after).
-    ///
-    /// The stage order is an ordering in its own right (ADR-021): two systems in stages it ranks
-    /// run in stage order and need no `before`/`after`/`chain` between them, whatever data they
-    /// share; an explicit ordering against it is `SchedulerError::OrderingAgainstStages`.
     /// Put `stage` right before `anchor` in the stage order, every other stage keeping its place:
     /// `insert_stage_before(StageLabel::Update, StageLabel::tag("ai"))`. Starts from the order set
-    /// so far, or from [`StageLabel::standard_order`]. Panics if `anchor` is not in that order.
+    /// so far, or from [`StageLabel::standard_order`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `anchor` is not in that order.
     pub fn insert_stage_before(&mut self, anchor: StageLabel, stage: StageLabel) {
         self.insert_stage(anchor, stage, 0);
     }
@@ -1117,6 +1111,29 @@ impl Scheduler {
         self.configure_stages(order);
     }
 
+    /// Set the order of the stages for compile().
+    ///
+    /// By default stages are ordered by priority:
+    /// `Startup(0) → First(1) → PreUpdate(2) → FixedUpdate(3) → Update(4) → PostUpdate(5) → Last(6)
+    /// → Custom(7)`; `Custom` labels share a priority, so without this method the graph interleaves
+    /// their stages.
+    ///
+    /// To change the order (e.g. `First` after `Update`), use this method:
+    ///
+    /// ```ignore
+    /// # use apex_scheduler::stage::StageLabel::*;
+    /// let mut scheduler = Scheduler::new();
+    /// scheduler.configure_stages(vec![Startup, Update, First, PreUpdate, PostUpdate, Last]);
+    /// ```
+    ///
+    /// Stages not listed in `order` are appended at the end in ascending priority order (`Custom`
+    /// ones by name) - so `order` names every stage whose place matters. To place one stage of
+    /// your own next to a standard one, use [`insert_stage_before`](Self::insert_stage_before) /
+    /// [`insert_stage_after`](Self::insert_stage_after).
+    ///
+    /// The stage order is an ordering in its own right: two systems in stages it ranks
+    /// run in stage order and need no `before`/`after`/`chain` between them, whatever data they
+    /// share; an explicit ordering against it is [`SchedulerError::OrderingAgainstStages`].
     pub fn configure_stages(&mut self, order: Vec<StageLabel>) {
         if self.stage_order.as_ref() != Some(&order) {
             // The graph's cross-stage edges depend on which stages the order ranks (ADR-021).
@@ -1225,7 +1242,7 @@ impl Scheduler {
     /// # }
     /// ```
     ///
-    /// # Ordering (the golden path)
+    /// # Ordering
     ///
     /// Dependencies are declared right on the configs via `.before()`/`.after()`
     /// (by system name) and `.chain()` (positionally, by tuple order). Names
@@ -1241,7 +1258,7 @@ impl Scheduler {
     /// ));
     /// sched.compile().unwrap();
     /// ```
-    /// For DYNAMIC ordering (by string name, from the editor/scripts)
+    /// For ordering by names known only at run time
     /// use `Scheduler::before`/`after`/`chain`.
     pub fn add_systems<M>(
         &mut self,
@@ -1407,21 +1424,27 @@ impl Scheduler {
     /// run before systems with `Listen<E>` within a single frame.
     ///
     /// When `false`: the Emit/Listen order is not defined by the scheduler.
-    /// Use only for backward compatibility or if
-    /// the order does not matter and you want to maximize parallelism.
+    /// Use only if the order does not matter and you want to maximize parallelism.
+    /// Two readers of one event type are serialized either way. It may be changed at any time;
+    /// the next compile builds the plan under the new setting.
     pub fn enable_event_ordering(&mut self, enabled: bool) -> &mut Self {
-        self.event_ordering_enabled = enabled;
+        if self.event_ordering_enabled != enabled {
+            self.event_ordering_enabled = enabled;
+            // The edges an event order laid down (or left out) are in the incremental graph,
+            // which only ever adds: rebuild it under the new setting.
+            self.reset_graph();
+        }
         self.invalidate_plan();
         self
     }
 
-    /// Create an event pipeline for type E.
+    /// Create an event pipeline for type E: an explicit order from the systems that send `E`
+    /// to the systems that read it, by registered name.
     ///
     /// # Example
     /// ```ignore
-    /// let physics_id = sched.add_auto_system("physics", PhysicsSystem); // emits Hit
-    /// let armor_id   = sched.add_auto_system("armor",   ArmorSystem);   // reads Hit, emits Wound
-    /// let health_id  = sched.add_auto_system("health",  HealthSystem);  // reads Wound
+    /// sched.add_systems(StageLabel::Update, (physics, armor, health));
+    /// // physics sends Hit; armor reads Hit and sends Wound; health reads Wound
     ///
     /// Scheduler::event_pipeline::<Hit>()
     ///     .produced_by("physics")

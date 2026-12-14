@@ -4,14 +4,12 @@ use thunderdome::Index;
 use crate::{Graph, GraphError};
 
 impl<N, W> Graph<N, W> {
-    /// Checks whether a path exists from `from` to `to` (BFS).
+    /// Returns `true` if a directed path leads from `from` to `to`.
     ///
-    /// Used to prevent creating cycles when adding edges.
-    /// Checks whether a path exists from `from` to `to` (BFS).
-    ///
-    /// Used to prevent creating cycles when adding edges.
-    /// Optimization: reuses the `bfs_visited` and `bfs_queue` buffers from Graph
-    /// instead of allocating on each call.
+    /// A node always reaches itself, so `has_path(a, a)` is `true` (even when `a` is not a live
+    /// node). Otherwise returns `false` when either node is not live. Before adding an edge
+    /// `a -> b`, `has_path(b, a)` tells whether that edge would close a cycle. Takes `&mut self`
+    /// only to reuse internal search buffers.
     pub fn has_path(&mut self, from: Index, to: Index) -> bool {
         if from == to {
             return true;
@@ -64,10 +62,11 @@ impl<N, W> Graph<N, W> {
         false
     }
 
-    /// Topological sort (Kahn's algorithm) with caching.
+    /// Returns all live nodes in topological order: every edge points from an earlier node to a
+    /// later one.
     ///
-    /// Returns nodes in dependency order.
-    /// Correct in the presence of removals (holes in slot-space).
+    /// The result is cached until the graph is next modified. Returns
+    /// [`GraphError::CycleDetected`] if the graph has a cycle (a self-loop counts).
     pub fn topological_sort(&mut self) -> Result<&[Index], GraphError> {
         if self.dirty || self.cached_topological.is_none() {
             let result = self.compute_topological_sort()?;
@@ -77,10 +76,10 @@ impl<N, W> Graph<N, W> {
         Ok(self.cached_topological.as_ref().unwrap())
     }
 
-    /// Internal implementation of the topological sort (without caching).
+    /// Computes the topological order without reading or writing the cache.
     ///
-    /// Optimization: in_degree is taken from adjacency_in[slot].len(),
-    /// i.e. without scanning all edges.
+    /// Same result as [`Self::topological_sort`], but takes `&self` and allocates a new vector
+    /// on each call.
     pub fn compute_topological_sort(&self) -> Result<Vec<Index>, GraphError> {
         let live_nodes = self.nodes.len();
         if live_nodes == 0 {
@@ -151,10 +150,9 @@ impl<N, W> Graph<N, W> {
         }
     }
 
-    /// BFS traversal from the given node.
+    /// Returns the nodes reachable from `start`, `start` included, in breadth-first order.
     ///
-    /// Optimization: visited = Vec<bool> over slot-space (faster than HashSet).
-    /// Reuses the `bfs_visited` and `bfs_queue` buffers from Graph.
+    /// Returns an empty vector if `start` is not a live node.
     pub fn bfs(&mut self, start: Index) -> Vec<Index> {
         if self.nodes.get(start).is_none() {
             return Vec::new();
@@ -203,9 +201,12 @@ impl<N, W> Graph<N, W> {
         result
     }
 
-    /// DFS traversal from the given node (iterative, no recursion).
+    /// Returns the nodes reachable from `start`, `start` included, in depth-first preorder.
     ///
-    /// Reuses the `dfs_visited` and `dfs_stack` buffers from Graph.
+    /// Successors are visited in the order of the node's outgoing edge list (the order the
+    /// edges were added, until an edge of that node is removed). The traversal is iterative, so
+    /// deep graphs do not overflow the stack. Returns an empty vector if `start` is not a
+    /// live node.
     pub fn dfs(&mut self, start: Index) -> Vec<Index> {
         if self.nodes.get(start).is_none() {
             return Vec::new();
@@ -249,9 +250,12 @@ impl<N, W> Graph<N, W> {
         result
     }
 
-    /// Parallel levels — groups of nodes that can be executed simultaneously.
+    /// Groups the nodes into levels such that every edge points to a later level.
     ///
-    /// Uses the cached topological sort (via topological_sort()).
+    /// Level 0 holds the nodes without incoming edges; every other node sits one level after
+    /// its deepest predecessor. Nodes of one level have no path between them, so they can be
+    /// processed at the same time. Returns an empty vector for an empty graph and
+    /// [`GraphError::CycleDetected`] if the graph has a cycle.
     pub fn parallel_levels(&mut self) -> Result<Vec<Vec<Index>>, GraphError> {
         // Clone the slice into a Vec<Index> to break the borrow
         let sorted = self.topological_sort()?.to_vec(); // Vec<Index>
@@ -306,12 +310,14 @@ impl<N, W> Graph<N, W> {
         }
     }
 
-    /// Check whether a cycle is present.
+    /// Returns `true` if the graph contains a cycle.
     pub fn has_cycle(&mut self) -> bool {
         self.topological_sort().is_err()
     }
 
-    /// All nodes reachable from start.
+    /// Returns the set of nodes reachable from `start`, `start` included.
+    ///
+    /// Empty if `start` is not a live node.
     pub fn reachable_from(&mut self, start: Index) -> FxHashSet<Index> {
         self.bfs(start).into_iter().collect()
     }

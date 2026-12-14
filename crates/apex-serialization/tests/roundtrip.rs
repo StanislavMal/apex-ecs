@@ -351,7 +351,7 @@ fn future_version_is_rejected_by_restore() {
     }
 }
 
-/// Apply-back / merge (В4): a snapshot entity resolved to an EXISTING entity
+/// Apply-back / merge (B4): a snapshot entity resolved to an EXISTING entity
 /// updates it in place (component overwritten) instead of spawning a duplicate;
 /// an unresolved entity is spawned fresh. This is the primitive the editor's
 /// preview-transaction apply-back keys on `EditorId`.

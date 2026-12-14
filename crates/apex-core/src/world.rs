@@ -155,9 +155,13 @@ impl QueryCache {
 /// (W3-5).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ArchetypeStats {
+    /// Number of archetypes, empty ones included.
     pub archetypes: usize,
+    /// Number of archetypes that hold no entity at the moment.
     pub empty_archetypes: usize,
+    /// Number of rows across all archetypes: the entities stored in them.
     pub total_rows: usize,
+    /// The largest number of rows in one archetype.
     pub max_rows_in_archetype: usize,
     /// Allocated for component data (Σ capacity × item_size).
     pub component_bytes: usize,
@@ -202,6 +206,11 @@ impl std::borrow::Borrow<[ComponentId]> for ArchetypeKey {
 /// Starts at 1: id 0 is reserved as "nobody's" (a fresh QueryState).
 static WORLD_ID_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// The container of everything: entities and their components, resources, events, and the
+/// relations between entities.
+///
+/// Systems get their data from it, and a program usually has one main world. Components need no
+/// registration: a type is registered the first time the world sees it.
 pub struct World {
     /// Unique within the process; `QueryState` checks it so state from one world
     /// is not applied to another (main vs render vs isolated).
@@ -310,6 +319,10 @@ impl Drop for BulkSpawnRollback<'_> {
 }
 
 impl World {
+    /// An empty world: no entities, no resources, no event queues.
+    ///
+    /// The components declared with `#[derive(Component)]` are registered, and the built-in
+    /// relation kinds ([`ChildOf`](crate::relations::ChildOf), `Owns`, `Likes`) are known.
     pub fn new() -> Self {
         let mut registry = ComponentRegistry::new();
         registry.register_all_auto();
@@ -465,7 +478,7 @@ impl World {
     /// Set the change-detection base (`Changed<T>`/`Added<T>` compare a row's
     /// change-tick against it). **Internal scheduler API:** it sets this before
     /// each STAGE equal to the tick at which that stage last ran. Together with
-    /// advancing `current_tick` between stages ([`tick`]) this gives **cross-stage
+    /// advancing `current_tick` between stages ([`tick`](Self::tick)) this gives **cross-stage
     /// change detection**: a write in a late stage of frame N is visible to an
     /// earlier stage of frame N+1 (closing the per-frame-tick blind spot, TD-52).
     /// Direct use outside the scheduler is usually unnecessary.
@@ -528,15 +541,19 @@ impl World {
         self.advance_change_tick();
     }
 
+    /// The world's change tick: what a write made now is stamped with.
     pub fn current_tick(&self) -> Tick {
         self.current_tick
     }
+    /// The number of live entities.
     pub fn entity_count(&self) -> usize {
         self.entities.len()
     }
+    /// The number of archetypes, empty ones included.
     pub fn archetype_count(&self) -> usize {
         self.archetypes.len()
     }
+    /// The number of present resources.
     pub fn resource_count(&self) -> usize {
         self.resources.len()
     }
@@ -603,10 +620,17 @@ impl World {
         }
     }
 
+    /// Register component `T` (if it is not yet) and return its id.
+    ///
+    /// Not required: a component is registered the first time the world sees it.
     pub fn register_component<T: Component>(&mut self) -> ComponentId {
         self.registry.register::<T>()
     }
 
+    /// Register component `T` with serialization in the binary format, and return its id.
+    ///
+    /// The type's JSON and MessagePack forms come along. A component that already has
+    /// serialization functions keeps them.
     pub fn register_component_serde<T: crate::component::Serializable>(&mut self) -> ComponentId {
         self.registry.register_serde::<T>()
     }
@@ -633,7 +657,8 @@ impl World {
 
     /// Register Entity-reference remapping for component `T` (E6): on snapshot
     /// `restore`, old Entity ids INSIDE `T` (e.g. `Target(Entity)`) are updated to
-    /// the new ones by a second restore pass via [`MapEntities::map_entities`].
+    /// the new ones by a second restore pass via
+    /// [`MapEntities::map_entities`](crate::component::MapEntities::map_entities).
     /// Without this, Entity references point into the void after restore.
     pub fn register_map_entities<T: Component + crate::component::MapEntities>(
         &mut self,
@@ -1036,6 +1061,7 @@ impl World {
         }
     }
 
+    /// The component registry: every component type this world knows, with its id and layout.
     pub fn registry(&self) -> &ComponentRegistry {
         &self.registry
     }
@@ -1045,6 +1071,7 @@ impl World {
         &mut self.registry
     }
 
+    /// Every archetype of the world, empty ones included, indexed by archetype id.
     pub fn archetypes(&self) -> &[Archetype] {
         &self.archetypes
     }
@@ -1077,10 +1104,12 @@ impl World {
         stats
     }
 
+    /// The relation kinds this world knows.
     pub fn relation_registry(&self) -> &RelationRegistry {
         &self.relations
     }
 
+    /// Mutable access to the relation kinds this world knows.
     pub fn relation_registry_mut(&mut self) -> &mut RelationRegistry {
         &mut self.relations
     }
@@ -1117,6 +1146,10 @@ impl World {
 
     // ── Resources ──────────────────────────────────────────────
 
+    /// Insert a resource, stamping the current tick as its change tick.
+    ///
+    /// Over a present `T` the old value is dropped and the resource counts as changed, not
+    /// added.
     pub fn insert_resource<T: Send + Sync + 'static>(&mut self, value: T) {
         let tick = self.current_tick;
         self.resources.insert(value, tick);
@@ -1273,6 +1306,11 @@ impl World {
         self.resources.changed_tick_by_type(&fns.type_id)
     }
 
+    /// The resource of type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If no `T` is present; [`try_resource`](Self::try_resource) returns `None` instead.
     #[track_caller]
     pub fn resource<T: Send + Sync + 'static>(&self) -> &T {
         self.resources.get::<T>()
@@ -1294,6 +1332,7 @@ impl World {
         })
     }
 
+    /// The resource of type `T`, or `None` if none is present.
     pub fn try_resource<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.resources.try_get::<T>()
     }
@@ -1310,16 +1349,22 @@ impl World {
         Some(unsafe { crate::system_param::ResMut::from_raw_parts(ptr, tick, last_run, this_run) })
     }
 
+    /// Take the resource of type `T` out of the world; `None` if none is present.
     pub fn remove_resource<T: Send + Sync + 'static>(&mut self) -> Option<T> {
         self.resources.remove::<T>()
     }
 
+    /// Whether a resource of type `T` is present.
     pub fn has_resource<T: Send + Sync + 'static>(&self) -> bool {
         self.resources.contains::<T>()
     }
 
     // ── Events ─────────────────────────────────────────────────
 
+    /// Register event type `T`: give the world a queue for it. Does nothing if it has one.
+    ///
+    /// A type must be registered before anything reads or writes it; only
+    /// [`send_event`](Self::send_event) registers one on its own.
     pub fn add_event<T: Send + Sync + 'static>(&mut self) {
         self.events.register::<T>();
     }
@@ -1362,11 +1407,21 @@ impl World {
         }
     }
 
+    /// The queue of event type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If `T` was not registered with [`add_event`](Self::add_event).
     #[track_caller]
     pub fn events<T: Send + Sync + 'static>(&self) -> &crate::events::Events<T> {
         self.events.get::<T>()
     }
 
+    /// Mutable access to the queue of event type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If `T` was not registered with [`add_event`](Self::add_event).
     #[track_caller]
     pub fn events_mut<T: Send + Sync + 'static>(&mut self) -> &mut crate::events::Events<T> {
         self.events.get_mut::<T>()
@@ -1495,7 +1550,7 @@ impl World {
     }
 
     /// Entity reserver descriptor (shares the atomic high-water with the
-    /// allocator). Cloned into [`Commands`](crate::commands::Commands) so that
+    /// allocator). Cloned into [`Commands`] so that
     /// `commands.spawn().id()` yields a real `Entity` from a parallel system (1:1
     /// Bevy `Entities::reserve_entity`).
     #[inline]
@@ -1507,7 +1562,7 @@ impl World {
     /// (freed slots first, then fresh ones) and return a bound reserver. The
     /// scheduler calls this on the main thread in the rank order of the stage's
     /// systems → block bases/slices are deterministic, and reuse bounds the id
-    /// space under churn (see [`EntityReserver`],
+    /// space under churn (see [`EntityReserver`](crate::entity::EntityReserver),
     /// [`reclaim_entity_block_tail`](Self::reclaim_entity_block_tail)).
     #[inline]
     pub fn reserve_entity_block(&self, size: u32) -> crate::entity::EntityReserver {
@@ -1600,7 +1655,10 @@ impl World {
             .push(entity);
         // `write_into_batch` is the SAME write as `write_into` (data + ticks + `col.len`), only
         // with the column index already known instead of re-derived per component.
-        bundle.write_into_batch(self, archetype_id, row, tick, &cols);
+        // SAFETY: `archetype_id` is the bundle's cached archetype, `cols` its cached column
+        // indices in `static_component_ids` order, and `row` the length of its entity list before
+        // this push - the length of every column too, which the archetype keeps equal.
+        unsafe { bundle.write_into_batch(self, archetype_id, row, tick, &cols) };
         self.bundle_cols_scratch = cols;
         self.write_required_defaults(slot, archetype_id, row, tick, true);
         self.entities.set_location(
@@ -1677,7 +1735,9 @@ impl World {
                     let row = start_row + i;
                     let bundle = make_bundle(i);
                     world.archetypes[arch_idx].entities.push(entity);
-                    bundle.write_data_into_batch(world, archetype_id, row, tick, &col_indices);
+                    // SAFETY: the columns of `col_indices` were reserved for `count` rows from
+                    // `start_row` above; ticks and lengths are set for the whole batch below.
+                    unsafe { bundle.write_data_into_batch(world, archetype_id, row, tick, &col_indices) };
                     world.write_required_defaults(slot, archetype_id, row, tick, false);
                 }
             }
@@ -1724,6 +1784,12 @@ impl World {
         entities
     }
 
+    /// Spawn `count` entities with bundles of one type, the `i`-th built by `make_bundle(i)`,
+    /// and return their ids in order.
+    ///
+    /// The composition, archetype and columns are resolved once for the whole batch, so this
+    /// is the cheap way to spawn many entities of one kind. `make_bundle` is called exactly once
+    /// per entity, in order.
     pub fn spawn_many<B, F>(&mut self, count: usize, make_bundle: F) -> Vec<Entity>
     where
         B: Bundle,
@@ -1732,6 +1798,7 @@ impl World {
         self.spawn_many_inner(count, make_bundle)
     }
 
+    /// [`spawn_many`](Self::spawn_many) for a caller that does not need the ids.
     pub fn spawn_many_silent<B, F>(&mut self, count: usize, make_bundle: F)
     where
         B: Bundle,
@@ -1834,7 +1901,9 @@ impl World {
                     let bundle = next(i);
                     let row = start_row + i;
                     world.archetypes[arch_idx].entities.push(entity);
-                    bundle.write_data_into_batch(world, archetype_id, row, tick, &col_indices);
+                    // SAFETY: the columns of `col_indices` were reserved for `count` rows from
+                    // `start_row` above; ticks and lengths are set for the whole batch below.
+                    unsafe { bundle.write_data_into_batch(world, archetype_id, row, tick, &col_indices) };
                     world.write_required_defaults(slot, archetype_id, row, tick, false);
                 }
             }
@@ -1889,8 +1958,8 @@ impl World {
     /// ```
     ///
     /// Internally collects the iterator into a `Vec` and calls `spawn` for each
-    /// element. For bulk-spawning **identical** bundles use [`spawn_many`] — it is
-    /// optimized via bulk-copy.
+    /// element. For many bundles of one type, [`spawn_many`](Self::spawn_many) is cheaper:
+    /// it resolves the composition once for the whole batch.
     pub fn spawn_batch<I>(&mut self, iter: I) -> Vec<Entity>
     where
         I: IntoIterator,
@@ -1906,6 +1975,13 @@ impl World {
 
     // ── Component ops ──────────────────────────────────────────
 
+    /// Insert `component` into `entity`.
+    ///
+    /// If the entity has a `T`, the old value is dropped and replaced, which is a change, not
+    /// an addition. Otherwise the entity moves to the archetype with `T`, together with the
+    /// components `T` requires that it lacks. Hooks of `T` run as for any insert. Inserting
+    /// into a dead entity drops `component` and reports a warning through the world's error
+    /// handler.
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) {
         let component_id = self.registry.get_or_register::<T>();
         if self.registry.any_flags()
@@ -2268,6 +2344,11 @@ impl World {
         true
     }
 
+    /// Remove component `T` from `entity`, dropping its value; `true` if it was removed.
+    ///
+    /// `false` if the entity lacks `T`, or is dead (then a warning is reported through the
+    /// world's error handler). The `on_replace` and `on_remove` hooks of `T` run before the
+    /// value goes.
     pub fn remove<T: Component>(&mut self, entity: Entity) -> bool {
         let component_id = match self.registry.get_id::<T>() {
             Some(id) => id,
@@ -2418,6 +2499,7 @@ impl World {
 
     // ── Read / Write ───────────────────────────────────────────
 
+    /// The entity's component `T`; `None` if the entity is dead or has no `T`.
     #[inline]
     pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
         let component_id = self.registry.get_id::<T>()?;
@@ -2464,11 +2546,11 @@ impl World {
         self.component_json_with(entity, name, &mut crate::component::NoContext)
     }
 
-    /// The same read, through a caller's [`SerdeContext`].
+    /// The same read, through a caller's [`SerdeContext`](crate::SerdeContext).
     ///
     /// **A component may need one to be readable at all.** A type whose document form is a
     /// reference — an asset PATH where the live component holds a handle — can only name that
-    /// reference through a context that knows the project; handed [`NoContext`] it has nothing to
+    /// reference through a context that knows the project; handed [`NoContext`](crate::NoContext) it has nothing to
     /// write and must say so. Before this pair existed, the context-free door was the ONLY door,
     /// so every such component was read through a context that could not name its references, and
     /// what came back looked like a component whose reference was EMPTY.
@@ -2531,7 +2613,7 @@ impl World {
         self.set_component_json_with(entity, name, value, &mut crate::component::NoContext)
     }
 
-    /// The same write, through a caller's [`SerdeContext`] — see
+    /// The same write, through a caller's [`SerdeContext`](crate::SerdeContext) — see
     /// [`component_json_with`](Self::component_json_with) for why a component may need one.
     ///
     /// This is the half that can DESTROY authored work rather than merely misreport it: a
@@ -2577,7 +2659,7 @@ impl World {
         self.apply_component_json_with(entity, name, partial, &mut none)
     }
 
-    /// The same partial edit, through a caller's [`SerdeContext`].
+    /// The same partial edit, through a caller's [`SerdeContext`](crate::SerdeContext).
     ///
     /// **The most dangerous of the three doors**, because it is the only one that READS and WRITES
     /// in one gesture: the base tree is read, the partial is merged into it, and the result is
@@ -2609,7 +2691,7 @@ impl World {
     /// Stamps the world's current tick → `Changed<T>` fires (as with a mutation
     /// through `Query<&mut T>`/`&mut T`, C1).
     #[inline]
-    /// Mutable access with LAZY change-detection (A13): the returned [`Mut<T>`]
+    /// Mutable access with LAZY change-detection (A13): the returned [`Mut<T>`](crate::query::Mut)
     /// stamps the change-tick only when the caller actually mutates it (via
     /// `DerefMut` / `set_changed`), not on mere access. Previously `get_mut`
     /// stamped eagerly, marking components `Changed<T>` even for read-only
@@ -2692,6 +2774,7 @@ impl World {
         })
     }
 
+    /// Whether `entity` is alive: spawned and not despawned since (its generation is current).
     #[inline]
     pub fn is_alive(&self, entity: Entity) -> bool {
         self.entities.is_alive(entity)
@@ -3055,6 +3138,7 @@ impl Default for World {
 pub struct MainWorld(pub World);
 
 impl MainWorld {
+    /// The wrapped main world.
     pub fn world(&self) -> &World {
         &self.0
     }
@@ -3085,6 +3169,8 @@ unsafe impl Sync for MainWorld {}
 // MIN_CHUNK_SIZE and MAX_CHUNK_SIZE are no longer used.
 // Kept only for backward compatibility, if needed.
 
+/// Default of [`ChunkConfig::max_chunk_size`]: the most entities one task of a parallel
+/// iteration gets.
 pub const DEFAULT_MAX_CHUNK_SIZE: usize = 65536;
 
 /// Configuration of the parallel chunking strategy.
@@ -3121,12 +3207,13 @@ pub struct ChunkConfig {
     /// Dynamic minimum chunk size — protection against rayon micro-tasks. If the
     /// computed chunk size is smaller than this value, it is raised to it.
     ///
-    /// Default: 128/32/64 (depends on world size, as before the refactoring).
+    /// Default: 64.
     pub dynamic_min_chunk: usize,
 
     /// Maximum chunk size (a growth limiter for huge worlds).
     ///
-    /// Default: 65536 (or from `PAR_CHUNK_SIZE`, if set).
+    /// Default: [`DEFAULT_MAX_CHUNK_SIZE`]; [`ChunkConfig::from_env`] reads
+    /// `APEX_PAR_CHUNK_SIZE` into it.
     pub max_chunk_size: usize,
 
     /// If `true` — always use a single chunk for `N < min_entities_per_thread *
@@ -3376,6 +3463,12 @@ fn undeclared_read(system: &str, name: &str) -> ! {
     )
 }
 
+/// A system's view of the world for one run: the sub-worlds it covers, its change-detection
+/// window, its command buffer and, when its runner installs it, the declared access its reads
+/// are checked against.
+///
+/// The scheduler builds one per system run. Once the declared access is installed, a read the
+/// system did not declare panics, so it cannot race a system that writes the same data.
 pub struct SystemContext<'w> {
     /// The SubWorlds this system sees. Usually one SubWorld, but there may be
     /// several if the system works with multiple groups of archetypes.
@@ -3420,6 +3513,11 @@ unsafe impl Send for SystemContext<'_> {}
 unsafe impl Sync for SystemContext<'_> {}
 
 impl<'w> SystemContext<'w> {
+    /// A context over `sub_worlds`, with the world's own change-detection window and a command
+    /// buffer of its own; its reads are not checked against any declared access.
+    ///
+    /// The context reads the world of the first sub-world; most of its methods panic if
+    /// `sub_worlds` is empty.
     pub fn new(sub_worlds: &'w [crate::sub_world::SubWorld<'w>]) -> Self {
         Self {
             last_run: Self::default_last_run(sub_worlds),
@@ -3860,6 +3958,7 @@ impl<'w> SystemContext<'w> {
         }
     }
 
+    /// The number of live entities in the whole world, not only in this context's sub-worlds.
     #[inline]
     pub fn entity_count(&self) -> usize {
         self.world().entity_count()
@@ -3951,6 +4050,8 @@ impl<'w> SystemContext<'w> {
 
 // ── ParallelWorld ──────────────────────────────────────────────
 
+/// A shared view of a world for read-only access from several threads, made by
+/// [`World::as_parallel_world`].
 pub struct ParallelWorld<'w> {
     pub(crate) world: *const World,
     pub(crate) _marker: std::marker::PhantomData<&'w World>,
@@ -4298,10 +4399,28 @@ impl World {
 
 // ── Bundle ─────────────────────────────────────────────────────
 
-/// `'static` is what lets a bundle be cached by its own type ([`BundleCache`]); it costs
+/// A set of components spawned together: a tuple of components, or a struct with
+/// `#[derive(Bundle)]`.
+///
+/// `'static` is what lets a bundle be cached by its own type (`BundleCache`); it costs
 /// nothing, since `Component: Send + Sync + 'static` already, and it matches the reference
 /// (bevy's `Bundle: DynamicBundle + Send + Sync + 'static`).
-pub trait Bundle: Sized + 'static {
+///
+/// # Safety
+///
+/// The world picks the columns a bundle is written into from what the bundle says about
+/// itself, and copies bytes into them unchecked. An implementation must therefore:
+///
+/// - push in [`static_component_ids`](Self::static_component_ids) the id of every component
+///   the `write_*` methods write, in the order they write them, and no other id;
+///   [`component_count`](Self::component_count) is the number of those ids;
+/// - write each component into the column of its own id, once, as the methods' own safety
+///   sections describe;
+/// - return `true` from [`needs_drop`](Self::needs_drop) when any of its components needs drop.
+///
+/// Every component, every tuple of bundles and every `#[derive(Bundle)]` struct meets these;
+/// there is rarely a reason to write an implementation by hand.
+pub unsafe trait Bundle: Sized + 'static {
     /// The bundle composition in DECLARATION order WITHOUT constructing a value
     /// (§10.10): derive/tuples know it statically from the types. This removes the
     /// `make_bundle(0)` probe footgun in `spawn_many` (the closure no longer has
@@ -4309,7 +4428,8 @@ pub trait Bundle: Sized + 'static {
     ///
     /// The order is DECLARATION order, NOT sorted: `col_indices` for
     /// `write_into_batch` must be in traversal order (otherwise a write to the
-    /// wrong column — UB). The sorted archetype key is given by [`component_ids`].
+    /// wrong column — UB). The sorted archetype key is given by
+    /// [`component_ids`](Self::component_ids).
     fn static_component_ids(
         registry: &mut ComponentRegistry,
         out: &mut SmallVec<[ComponentId; 8]>,
@@ -4329,7 +4449,18 @@ pub trait Bundle: Sized + 'static {
         out
     }
 
-    fn write_into(self, world: &mut World, archetype_id: ArchetypeId, row: usize, tick: Tick);
+    /// Move the bundle's components into row `row` of archetype `archetype_id`, stamping `tick`
+    /// as their added and change tick.
+    ///
+    /// The world calls it while it spawns. It writes the columns only, not the archetype's
+    /// entity list, so it is not a way to spawn.
+    ///
+    /// # Safety
+    ///
+    /// `archetype_id` must name an archetype of `world` with a column for every component of the
+    /// bundle, and `row` must be the row being appended to those columns: equal to the length
+    /// of each of them.
+    unsafe fn write_into(self, world: &mut World, archetype_id: ArchetypeId, row: usize, tick: Tick);
 
     /// The number of components in this Bundle (statically, for splitting
     /// col_indices).
@@ -4340,7 +4471,13 @@ pub trait Bundle: Sized + 'static {
     /// By default calls `write_into`. Overridden for optimization: uses the passed
     /// `col_indices` instead of repeatedly calling `get_or_register` and
     /// `column_index` for each entity.
-    fn write_into_batch(
+    ///
+    /// # Safety
+    ///
+    /// As for [`write_into`](Self::write_into), and `col_indices` must hold, for each id of
+    /// [`static_component_ids`](Self::static_component_ids) in that order, the index of that
+    /// component's column in the archetype.
+    unsafe fn write_into_batch(
         self,
         world: &mut World,
         archetype_id: ArchetypeId,
@@ -4348,10 +4485,11 @@ pub trait Bundle: Sized + 'static {
         tick: Tick,
         _col_indices: &[usize],
     ) {
-        self.write_into(world, archetype_id, row, tick);
+        // SAFETY: the caller upholds `write_into`'s contract, which this one includes.
+        unsafe { self.write_into(world, archetype_id, row, tick) }
     }
 
-    /// Write component data for a batch spawn ([`spawn_many`]). OVERRIDDEN
+    /// Write component data for a batch spawn ([`World::spawn_many`]). OVERRIDDEN
     /// (leaf/tuple/derive) to be data-only: writes ONLY data (without change/added
     /// ticks and without `col.len`), while the caller sets ticks/`len` PER-COLUMN
     /// once per batch (much cheaper than `count×ncols` pushes). The **default**
@@ -4360,7 +4498,14 @@ pub trait Bundle: Sized + 'static {
     /// (`start_row+count`) for `resize`/`len`, so ticks/len already set by the
     /// default are a no-op, and for a data-only override they are filled in.
     /// `tick` is used by the default and ignored by overrides.
-    fn write_data_into_batch(
+    ///
+    /// # Safety
+    ///
+    /// `archetype_id` must name an archetype of `world`, `col_indices` must be as for
+    /// [`write_into_batch`](Self::write_into_batch), and each of those columns must have
+    /// capacity reserved for `row`. The caller then sets the ticks and the length of the
+    /// columns for every row written this way.
+    unsafe fn write_data_into_batch(
         self,
         world: &mut World,
         archetype_id: ArchetypeId,
@@ -4368,7 +4513,8 @@ pub trait Bundle: Sized + 'static {
         tick: Tick,
         col_indices: &[usize],
     ) {
-        self.write_into_batch(world, archetype_id, row, tick, col_indices);
+        // SAFETY: the caller upholds `write_into_batch`'s contract, which this one includes.
+        unsafe { self.write_into_batch(world, archetype_id, row, tick, col_indices) }
     }
 
     /// Returns true if at least one component of the Bundle has Drop (needed for
@@ -4383,7 +4529,7 @@ pub trait Bundle: Sized + 'static {
 
 // ── Blanket impl: any Component is a Bundle (of a single component) ──
 
-impl<T: Component> Bundle for T {
+unsafe impl<T: Component> Bundle for T {
     #[inline(always)]
     fn component_count() -> usize {
         1
@@ -4398,7 +4544,7 @@ impl<T: Component> Bundle for T {
     }
 
     #[inline(always)]
-    fn write_into(self, world: &mut World, archetype_id: ArchetypeId, row: usize, tick: Tick) {
+    unsafe fn write_into(self, world: &mut World, archetype_id: ArchetypeId, row: usize, tick: Tick) {
         let cid = world.registry.get_or_register::<T>();
         if let Some(ci) = world.archetypes[archetype_id.0 as usize].column_index(cid) {
             unsafe {
@@ -4430,7 +4576,7 @@ impl<T: Component> Bundle for T {
     }
 
     #[inline(always)]
-    fn write_into_batch(
+    unsafe fn write_into_batch(
         self,
         world: &mut World,
         archetype_id: ArchetypeId,
@@ -4461,7 +4607,7 @@ impl<T: Component> Bundle for T {
     }
 
     #[inline(always)]
-    fn write_data_into_batch(
+    unsafe fn write_data_into_batch(
         self,
         world: &mut World,
         archetype_id: ArchetypeId,
@@ -4499,7 +4645,7 @@ impl<T: Component> Bundle for T {
 macro_rules! impl_bundle {
     ($($T:ident),+) => {
         #[allow(non_snake_case)]
-        impl<$($T: Bundle),+> Bundle for ($($T,)+) {
+        unsafe impl<$($T: Bundle),+> Bundle for ($($T,)+) {
             #[inline]
             fn component_count() -> usize {
                 0usize $( + $T::component_count() )+
@@ -4522,7 +4668,7 @@ macro_rules! impl_bundle {
             }
 
             #[inline]
-            fn write_into(
+            unsafe fn write_into(
                 self,
                 world:        &mut World,
                 archetype_id: ArchetypeId,
@@ -4531,11 +4677,12 @@ macro_rules! impl_bundle {
             ) {
                 #[allow(non_snake_case)]
                 let ($($T,)+) = self;
-                $( $T.write_into(world, archetype_id, row, tick); )+
+                // SAFETY: each element writes its own components under this call's contract.
+                $( unsafe { $T.write_into(world, archetype_id, row, tick) }; )+
             }
 
             #[inline]
-            fn write_into_batch(
+            unsafe fn write_into_batch(
                 self,
                 world:        &mut World,
                 archetype_id: ArchetypeId,
@@ -4548,13 +4695,14 @@ macro_rules! impl_bundle {
                 let mut _offset = 0usize;
                 $(
                     let _cnt = $T::component_count();
-                    $T.write_into_batch(world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]);
+                    // SAFETY: each element gets the slice of `col_indices` for its own components.
+                    unsafe { $T.write_into_batch(world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]) };
                     _offset += _cnt;
                 )+
             }
 
             #[inline]
-            fn write_data_into_batch(
+            unsafe fn write_data_into_batch(
                 self,
                 world:        &mut World,
                 archetype_id: ArchetypeId,
@@ -4567,7 +4715,8 @@ macro_rules! impl_bundle {
                 let mut _offset = 0usize;
                 $(
                     let _cnt = $T::component_count();
-                    $T.write_data_into_batch(world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]);
+                    // SAFETY: as above, for the data-only write.
+                    unsafe { $T.write_data_into_batch(world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]) };
                     _offset += _cnt;
                 )+
             }
@@ -4594,7 +4743,7 @@ impl_bundle!(A, B, C, D, E, F, G, H, I, J, K);
 impl_bundle!(A, B, C, D, E, F, G, H, I, J, K, L);
 // ── impl Bundle for () ────────────────────────────────────────
 
-impl Bundle for () {
+unsafe impl Bundle for () {
     fn component_count() -> usize {
         0
     }
@@ -4605,7 +4754,7 @@ impl Bundle for () {
     ) {
     }
 
-    fn write_into(self, _world: &mut World, _archetype_id: ArchetypeId, _row: usize, _tick: Tick) {
+    unsafe fn write_into(self, _world: &mut World, _archetype_id: ArchetypeId, _row: usize, _tick: Tick) {
         // ()
     }
 
@@ -4712,7 +4861,7 @@ impl<'w> EntityWorldMut<'w> {
         self.world.get::<T>(self.entity)
     }
 
-    /// Read component T mutably (lazy change-detection — [`Mut<T>`], A13).
+    /// Read component T mutably (lazy change-detection — [`Mut<T>`](crate::query::Mut), A13).
     pub fn get_mut<T: Component>(&mut self) -> Option<crate::query::Mut<'_, T>> {
         self.world.get_mut::<T>(self.entity)
     }
@@ -4926,7 +5075,8 @@ impl World {
 
     /// Create an entity from a registered template with parameters.
     ///
-    /// If the template returns `Some(parent)` from [`EntityTemplate::parent()`],
+    /// If the template returns `Some(parent)` from
+    /// [`EntityTemplate::parent()`](crate::template::EntityTemplate::parent),
     /// then after spawn `ChildOf(parent)` is set automatically. The counterpart to
     /// [`spawn_template`](Self::spawn_template) (default parameters), following the
     /// `_with` canon (see `docs/CONVENTIONS.md`).
@@ -5917,7 +6067,7 @@ mod tests {
         hp: Hp,
     }
 
-    impl crate::Bundle for PlayerBase {
+    unsafe impl crate::Bundle for PlayerBase {
         fn component_count() -> usize {
             2
         }
@@ -5930,7 +6080,7 @@ mod tests {
             <Hp as crate::Bundle>::static_component_ids(registry, out);
         }
 
-        fn write_into(
+        unsafe fn write_into(
             self,
             world: &mut crate::World,
             archetype_id: crate::ArchetypeId,
@@ -5952,7 +6102,7 @@ mod tests {
         armor: Armor,
     }
 
-    impl crate::Bundle for ArmedPlayer {
+    unsafe impl crate::Bundle for ArmedPlayer {
         fn component_count() -> usize {
             4
         }
@@ -5966,7 +6116,7 @@ mod tests {
             <Armor as crate::Bundle>::static_component_ids(registry, out);
         }
 
-        fn write_into(
+        unsafe fn write_into(
             self,
             world: &mut crate::World,
             archetype_id: crate::ArchetypeId,

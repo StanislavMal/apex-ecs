@@ -77,6 +77,17 @@ fn the_plan() {
             vec!["census"],                        // the whole world: alone
         ]
     );
+
+    // The chapter prints this plan as a text block, which no include can hold: keep it equal to
+    // what `debug_plan` prints.
+    let chapter = include_str!("../../src/parallelism.md").replace('\r', "");
+    let after_include = chapter.split("parallelism.rs:plan}}").nth(1).expect("the plan include");
+    let shown = after_include
+        .split("```text\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the text block after the plan include");
+    assert_eq!(shown.trim_end(), scheduler.debug_plan().trim_end(), "book/src/parallelism.md shows another plan");
 }
 
 // ANCHOR: par_for_each

@@ -31,16 +31,19 @@ mod no_clock {
     pub struct Instant;
 
     impl Instant {
+        /// The one instant there is.
         #[inline]
         pub fn now() -> Self {
             Instant
         }
 
+        /// Always zero: no time passes on this target's clock.
         #[inline]
         pub fn elapsed(&self) -> Duration {
             Duration::ZERO
         }
 
+        /// Always zero, like every interval on this target's clock.
         #[inline]
         pub fn duration_since(&self, _earlier: Instant) -> Duration {
             Duration::ZERO

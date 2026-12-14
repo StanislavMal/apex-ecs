@@ -1,73 +1,64 @@
-//! apex-scripting — Lua scripting integration with Apex ECS.
+//! Lua scripting for an Apex ECS world: Lua 5.4 (through `mlua`) for gameplay logic, triggers,
+//! quests and tuning - code that changes often and gains from reloading without a rebuild.
 //!
-//! # Architecture
-//!
-//! ```text
-//! ScriptEngine
-//!   ├── mlua::Lua             — Lua 5.4 VM
-//!   ├── ScriptContext         — World ↔ Lua bridge (Rc<RefCell<>>)
-//!   ├── HashMap<name, RegistryKey> — compiled scripts
-//!   └── FileWatcher           — hot-reload of .lua files
-//!
-//! ScriptContext
-//!   ├── delta_time: f32
-//!   ├── world_ptr:  NonNull<World>   — lives ≤ ScriptEngine::run() / a system run
-//!   └── deferred_{despawns,spawns}   — drained into a Commands buffer afterwards
-//! ```
+//! A script declares systems with `system{}`: a name, the query that declares what the system
+//! touches, and the function to run. [`ScriptEngine::register_systems`] turns them into systems
+//! of the scheduler, which orders them next to the Rust ones by what their queries declare. A
+//! Lua VM runs on one thread, and calls into it cost more than Rust code does: keep the work over
+//! thousands of entities in Rust systems, and give Lua the logic that changes.
 //!
 //! # Usage
 //!
 //! ```ignore
 //! use std::path::Path;
-//! use apex_scripting::{ScriptEngine, Scriptable};
+//! use apex_core::prelude::*;
+//! use apex_scheduler::Scheduler;
+//! use apex_scripting::{ScriptEngine, Scriptable, WorldScriptingExt};
 //!
-//! // Register components as Scriptable
-//! #[derive(Clone, Copy, Scriptable)]
+//! #[derive(Component, Scriptable, Clone)]
 //! struct Position { x: f32, y: f32 }
 //!
-//! #[derive(Clone, Copy, Scriptable)]
+//! #[derive(Component, Scriptable, Clone)]
 //! struct Velocity { x: f32, y: f32 }
 //!
-//! // Create the engine with a scripts directory
+//! let mut world = World::new();
+//! // Load the scripts of a directory and watch it for changes.
 //! let mut engine = ScriptEngine::with_dir(Path::new("scripts/"));
+//! // Register the types scripts use in the world and the engine at once, before loading.
+//! world.register_scriptable::<Position>(&mut engine);
+//! world.register_scriptable::<Velocity>(&mut engine);
+//! engine.load_scripts()?;
 //!
-//! // Register components for access from scripts
-//! engine.register_component::<Position>(&world);
-//! engine.register_component::<Velocity>(&world);
-//!
-//! // Load .lua files
-//! engine.load_scripts().expect("failed to load scripts");
-//!
-//! // Game loop
+//! let mut scheduler = Scheduler::new();
 //! loop {
 //!     engine.poll_hot_reload();
-//!     engine.run(dt, &mut world);
-//!     world.tick();
+//!     engine.register_systems(&mut scheduler); // does nothing unless a script changed
+//!     engine.set_delta_time(dt);
+//!     scheduler.run(&mut world);
 //! }
 //! ```
 //!
-//! # Script example (scripts/game.lua)
+//! # Script example (scripts/movement.lua)
 //!
 //! ```lua
-//! function run()
-//!     local dt = delta_time()
-//!
-//!     for entity in query({"Read:Position", "Write:Velocity"}) do
-//!         entity.velocity.x = entity.velocity.x * 0.99
-//!         entity.velocity.y = entity.velocity.y * 0.99
-//!         entity.position.x = entity.position.x + entity.velocity.x * dt
-//!         entity.position.y = entity.position.y + entity.velocity.y * dt
-//!         commit(entity)
-//!     end
-//!
-//!     if entity_count() < 10 then
-//!         spawn_entity({
-//!             position = Position.new(0.0, 0.0),
-//!             velocity = Velocity.new(1.0, 0.5),
-//!         })
-//!     end
-//! end
+//! system{
+//!     name  = "movement",
+//!     query = {"Read:Velocity", "Write:Position"},
+//!     fn = function()
+//!         local dt = delta_time()
+//!         for e in query({"Read:Velocity", "Write:Position"}) do
+//!             e.position.x = e.position.x + e.velocity.x * dt
+//!             e.position.y = e.position.y + e.velocity.y * dt
+//!             commit(e)
+//!         end
+//!     end,
+//! }
 //! ```
+//!
+//! In Lua a component is a table under the type's name in lowercase (`e.position.x`), and every
+//! registered type has a constructor (`Position.new(x, y)`). Spawns, despawns, resource writes
+//! and events from a script are deferred, like `Commands`, and applied after the stage.
+#![warn(missing_docs)]
 
 pub mod context;
 pub mod error;
@@ -98,22 +89,28 @@ use apex_core::world::World;
 ///
 /// Removes the need for double registration:
 /// ```ignore
-/// // Before:
+/// // Instead of:
 /// world.register_component::<Position>();
 /// engine.register_component::<Position>(&world);
 ///
-/// // After:
+/// // write:
 /// world.register_scriptable::<Position>(&mut engine);
 /// ```
 pub trait WorldScriptingExt {
+    /// Registers component `T` in the world, then for scripts in `engine`
+    /// ([`ScriptEngine::register_component`]).
     fn register_scriptable<T>(&mut self, engine: &mut ScriptEngine)
     where
         T: ScriptableRegistrar + apex_core::component::Component;
 
+    /// Registers resource `T` for scripts in `engine` ([`ScriptEngine::register_resource`]). The
+    /// world needs no registration of its own; the resource is inserted as usual.
     fn register_scriptable_resource<T>(&mut self, engine: &mut ScriptEngine)
     where
         T: ScriptableRegistrar + Send + Sync + 'static;
 
+    /// Adds event `T` to the world, then registers it for scripts in `engine`
+    /// ([`ScriptEngine::register_event`]).
     fn register_scriptable_event<T>(&mut self, engine: &mut ScriptEngine)
     where
         T: ScriptableRegistrar + Send + Sync + 'static;

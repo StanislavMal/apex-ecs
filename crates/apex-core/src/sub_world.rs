@@ -165,11 +165,14 @@ impl<'w> SubWorld<'w> {
         unsafe { &*self.world }
     }
 
+    /// The indices, into the world's archetype list, of the archetypes this view covers.
     #[inline]
     pub fn archetype_indices(&self) -> &[usize] {
         self.archetype_indices_slice()
     }
 
+    /// The row constraints `(archetype index, start row, end row)`; empty when the view covers
+    /// every row of its archetypes.
     #[inline]
     pub fn row_ranges(&self) -> &[(usize, usize, usize)] {
         self.row_ranges_slice()
@@ -192,6 +195,12 @@ impl<'w> SubWorld<'w> {
 
     // ── Resource API ────────────────────────────
 
+    /// Read access to the resource of type `T`; change detection compares against the world's
+    /// window.
+    ///
+    /// # Panics
+    ///
+    /// If no `T` is present.
     #[inline]
     pub fn resource<T: Send + Sync + 'static>(&self) -> Res<'_, T> {
         let world = self.world_ref();
@@ -200,6 +209,12 @@ impl<'w> SubWorld<'w> {
         })
     }
 
+    /// Write access to the resource of type `T`, through the shared view: the contract under
+    /// which the view was built makes the access exclusive.
+    ///
+    /// # Panics
+    ///
+    /// If no `T` is present.
     #[inline]
     pub fn resource_mut<T: Send + Sync + 'static>(&self) -> ResMut<'_, T> {
         unsafe {
@@ -222,6 +237,12 @@ impl<'w> SubWorld<'w> {
     // non-aliasing access to `T`'s queue per the system's DECLARED access. So the
     // `World: Sync` safe-reachable race that S3 closes cannot arise for a SubWorld.
 
+    /// A reader of events of type `T` with a fresh cursor of its own: it sees every event in the
+    /// readable buffer, and its cursor is freed when it is dropped.
+    ///
+    /// # Panics
+    ///
+    /// If the event type `T` was not registered.
     #[inline]
     pub fn event_reader<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         unsafe {
@@ -233,6 +254,11 @@ impl<'w> SubWorld<'w> {
         }
     }
 
+    /// A writer of events of type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If the event type `T` was not registered.
     #[inline]
     pub fn event_writer<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
         unsafe {

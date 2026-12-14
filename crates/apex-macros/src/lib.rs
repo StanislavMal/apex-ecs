@@ -1,9 +1,17 @@
-//! apex-macros — procedural macros for Apex ECS.
+//! Derive macros of ApexForge_ECS: `Component`, `Bundle` and `Scriptable`.
+//!
+//! Use them through the crates that re-export them: `apex_core::Component`,
+//! `apex_core::BundleDerive` and `apex_scripting::Scriptable`. The generated code names
+//! `::apex_core` (and `::apex_scripting` for `Scriptable`), so the crate that derives must
+//! depend on those crates directly.
 //!
 //! # `#[derive(Component)]`
 //!
-//! Implements the `Component` trait and adds a static registrar via
-//! `linkme::distributed_slice`, invoked when `World::new()` is created.
+//! Implements the `Component` trait. For a non-generic type it also adds a static registrar
+//! via `linkme::distributed_slice`, run when `World::new()` builds the registry; on wasm32,
+//! under Miri and for generic types the component is registered on first use instead.
+//! `#[require(A, B, …)]` names components that are inserted with their `Default` when
+//! missing.
 //!
 //! ```ignore
 //! #[derive(Component, Debug, Clone)]
@@ -12,9 +20,9 @@
 //!
 //! # `#[derive(Bundle)]`
 //!
-//! Implements the `Bundle` trait for a struct with named fields.
-//! Supports an arbitrary number of fields (no 8-component limit)
-//! and nested Bundles (sub-Bundle fields are expanded recursively).
+//! Implements the `Bundle` trait for a struct (named, tuple or unit). Supports any number
+//! of fields (tuple bundles stop at 12 elements) and nested Bundles (sub-Bundle fields are
+//! expanded recursively).
 //!
 //! ```ignore
 //! #[derive(Bundle)]
@@ -36,21 +44,26 @@
 //!
 //! # `#[derive(Scriptable)]`
 //!
-//! Generates a `ScriptableRegistrar` trait implementation for a struct with named fields.
+//! Generates a `ScriptableRegistrar` trait implementation, which converts the type to and
+//! from Lua values. Supports structs with named fields, tuple structs with at least one
+//! field, unit structs and enums whose variants carry no data.
 //!
 //! ```ignore
 //! #[derive(Clone, Copy, Scriptable)]
 //! struct Position { x: f32, y: f32 }
 //! ```
 //!
-//! - `ScriptableRegistrar::to_lua(&self, lua)` — struct → mlua::Table
-//! - `ScriptableRegistrar::from_lua(val)` — mlua::Table → struct (Option)
-//! - `ScriptableRegistrar::register_lua_type(lua)` — the `Position.new(x, y)` constructor in Lua
+//! - `ScriptableRegistrar::to_lua(&self, lua)` — value → `mlua::Value` (a table for a struct
+//!   with fields, `true` for a unit struct, the discriminant for an enum)
+//! - `ScriptableRegistrar::from_lua(val)` — `mlua::Value` → value (`None` if it does not fit)
+//! - `ScriptableRegistrar::register_lua_type(lua)` — a Lua global named after the type: the
+//!   `Position.new(x, y)` constructor for a struct, the variant constants for an enum
 //! - `ScriptableRegistrar::field_names()` — the list of field names
 //! - `ScriptableRegistrar::type_name_str()` — the type name as &'static str
 //!
 //! Also generates `IntoLua` and `FromLua` for the type,
 //! so that the component's fields can be used with `table.set()` directly.
+#![warn(missing_docs)]
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -66,7 +79,10 @@ use syn::{parse_macro_input, DeriveInput, Data, Fields, Type};
 /// - `impl Component for Type {}` (a trait with `Send + Sync + 'static` bounds)
 /// - a static registrar in `COMPONENT_REGISTRARS`, invoked on `World::new()`
 ///
-/// # `#[require(A, B, …)]` — required components (D2-4, analogous to Bevy 0.15+)
+/// Generic types get no static registrar; each concrete type is registered on first use,
+/// as is every component on wasm32 and under Miri.
+///
+/// # `#[require(A, B, …)]` — required components (like Bevy's `#[require]`)
 ///
 /// ```ignore
 /// #[derive(Component)]
@@ -155,8 +171,9 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
 
 /// `#[derive(Bundle)]` — implements the `Bundle` trait for a struct.
 ///
-/// Supports a struct with named fields and an arbitrary number of components
-/// (unlike `impl_bundle!`, which is limited to 12).
+/// Supports a struct with named fields, a tuple struct or a unit struct, with any number
+/// of components (tuples implement `Bundle` only up to 12 elements). Generic structs are
+/// supported. Fields are written in declaration order.
 ///
 /// Fields may be:
 /// - components (any type with `Component` — automatically a Bundle)
@@ -198,7 +215,9 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let expanded = quote! {
-        impl #impl_generics ::apex_core::Bundle for #name #ty_generics #where_clause {
+        // SAFETY: the ids are the fields' own ids in field order, and every write method
+        // hands each field the slice of columns for its own components.
+        unsafe impl #impl_generics ::apex_core::Bundle for #name #ty_generics #where_clause {
             fn component_count() -> usize {
                 0usize #( + <#field_types as ::apex_core::Bundle>::component_count() )*
             }
@@ -216,7 +235,7 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
                 )*
             }
 
-            fn write_into(
+            unsafe fn write_into(
                 self,
                 world: &mut ::apex_core::World,
                 archetype_id: ::apex_core::ArchetypeId,
@@ -224,11 +243,11 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
                 tick: ::apex_core::Tick,
             ) {
                 #(
-                    ::apex_core::Bundle::write_into(#field_accessors, world, archetype_id, row, tick);
+                    unsafe { ::apex_core::Bundle::write_into(#field_accessors, world, archetype_id, row, tick) };
                 )*
             }
 
-            fn write_data_into_batch(
+            unsafe fn write_data_into_batch(
                 self,
                 world: &mut ::apex_core::World,
                 archetype_id: ::apex_core::ArchetypeId,
@@ -239,9 +258,11 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
                 let mut _offset = 0usize;
                 #(
                     let _cnt = <#field_types as ::apex_core::Bundle>::component_count();
-                    ::apex_core::Bundle::write_data_into_batch(
-                        #field_accessors, world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]
-                    );
+                    unsafe {
+                        ::apex_core::Bundle::write_data_into_batch(
+                            #field_accessors, world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]
+                        )
+                    };
                     _offset += _cnt;
                 )*
             }
@@ -256,6 +277,20 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
 
 // ── Scriptable derive ───────────────────────────────────────────
 
+/// `#[derive(Scriptable)]` — implements `apex_scripting::ScriptableRegistrar` and mlua's
+/// `IntoLua` / `FromLua` for the type, so scripts can read and write it.
+///
+/// The Lua form depends on the shape of the type:
+/// - a struct with named fields becomes a table keyed by field name; every field type must be
+///   `Clone`, `IntoLua` and `FromLua`
+/// - a tuple struct with one field becomes `{ _value = ... }`; with several fields, a table
+///   keyed `"0"`, `"1"`, …
+/// - a unit struct becomes `true`
+/// - an enum whose variants carry no data becomes its discriminant as an integer; the type
+///   must be `Copy`, and the Lua global holds one constant per variant
+///
+/// Enums with data, tuple structs without fields and unions are rejected with a compile
+/// error.
 #[proc_macro_derive(Scriptable)]
 pub fn derive_scriptable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

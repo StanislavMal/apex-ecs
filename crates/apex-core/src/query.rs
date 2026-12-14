@@ -18,6 +18,7 @@ pub type IdBuf = smallvec::SmallVec<[ComponentId; 8]>;
 
 /// Component roles in the query cache key (high bits above ComponentId).
 pub const KEY_ROLE_WITHOUT: u64 = 1 << 32;
+/// Role of an optional component (`Maybe`/`MaybeWrite`) in the query cache key.
 pub const KEY_ROLE_OPTIONAL: u64 = 2 << 32;
 /// Structural markers for an `Or<>` group in the cache key (W2-5). They carry no
 /// ComponentId and are SKIPPED when reconstructing ids from the key (see
@@ -25,10 +26,17 @@ pub const KEY_ROLE_OPTIONAL: u64 = 2 << 32;
 /// must produce different cache entries — they have different match semantics
 /// for the same ids.
 pub const KEY_OR_OPEN: u64 = 4 << 32;
+/// Structural marker that closes an `Or<>` group in the cache key (see [`KEY_OR_OPEN`]).
 pub const KEY_OR_CLOSE: u64 = 5 << 32;
 /// Bit "the key entry is a structural marker, not a component".
 pub const KEY_MARKER_BIT: u64 = 4 << 32;
 
+/// The shape of a query: what it reads or writes for each entity, and which entities it keeps.
+///
+/// Implemented for `&T`, `&mut T`, `Entity`, `Maybe<T>`, `MaybeWrite<T>`, the filters `With`,
+/// `Without`, `Changed`, `Added` and `Or`, `()` and tuples of all of these. Code that is generic
+/// over queries names it as a bound; implementing it is for the crate's own shapes.
+///
 /// # Safety
 ///
 /// The implementation is part of the unsafe iteration contract (safe code in
@@ -43,7 +51,11 @@ pub const KEY_MARKER_BIT: u64 = 4 << 32;
 /// - `component_count()` = the number of entries that `fill_ids`/`fill_cache_key`
 ///   push, and equals the number of segments `fetch_state` expects.
 pub unsafe trait WorldQuery: Sized {
+    /// What the shape yields for one entity: `&T` for `&T`, `Mut<T>` for `&mut T`, `()` for a
+    /// filter, a tuple of items for a tuple.
     type Item<'w>;
+    /// What the shape takes from an archetype once, before its rows: column pointers and the
+    /// ticks it compares. Valid only until the next structural change.
     type State: Copy;
 
     /// Read-only projection of this shape: every `&mut T` / `Mut<T>` becomes
@@ -54,6 +66,9 @@ pub unsafe trait WorldQuery: Sized {
     /// no mutable component access.
     type ReadOnly: ReadOnlyWorldQuery;
 
+    /// How many entries the shape takes in the query's component-id list: 1 for each
+    /// component it names, filters included; 0 for `Entity` and `()`; the sum for a tuple or an
+    /// `Or`.
     fn component_count() -> usize;
 
     /// Fills the ComponentId of the shape. INVARIANT (W2): every shape pushes
@@ -83,7 +98,7 @@ pub unsafe trait WorldQuery: Sized {
     /// Query cache key (CR-M2b): one `u64` per component — ComponentId in the low
     /// 32 bits, the role in the high bits ([`KEY_ROLE_WITHOUT`]/[`KEY_ROLE_OPTIONAL`];
     /// required — 0). Unambiguously encodes the match semantics of the query shape
-    /// ((&A, &B) ≠ (&A, Without<B>) ≠ (&A, Maybe<B>)).
+    /// (`(&A, &B)` ≠ `(&A, Without<B>)` ≠ `(&A, Maybe<B>)`).
     ///
     /// IMPORTANT: the sequence of low 32 bits must match `fill_ids` (CachedQuery
     /// reconstructs the ids from the key without a second registry pass). A single
@@ -96,12 +111,16 @@ pub unsafe trait WorldQuery: Sized {
     /// `Added`/`Or`), `Entity` and `()` borrow no component data, so the default
     /// is a no-op; data-yielding forms (`Read`/`Write`/`&T`/`&mut T`/`Maybe`/
     /// `MaybeWrite`) and tuples override / union. Used by
-    /// [`Query`](crate::query::Query) constructors to reject shapes that would
+    /// [`Query`] constructors to reject shapes that would
     /// alias one row's data (e.g. `Query<(&mut T, &mut T)>`).
     fn fill_data_access(world: &World, out: &mut smallvec::SmallVec<[(ComponentId, bool); 8]>) {
         let _ = (world, out);
     }
 
+    /// Whether the archetype can hold entities of this shape, decided by its component set
+    /// alone. `ids` is this shape's segment of the query's id list (see
+    /// [`fill_ids`](Self::fill_ids)). Per-row filters (`Changed`, `Added`) only require their
+    /// component here and decide row by row later.
     fn matches_archetype(arch: &Archetype, ids: &[ComponentId]) -> bool;
 
     /// Captures per-archetype state for iteration.
@@ -138,7 +157,7 @@ pub unsafe trait WorldQuery: Sized {
 
     /// Settle whatever a `SCOPED` fetch deferred out of the row loop — for write
     /// shapes, raise the PE-C2 column aggregate if any row of this archetype was
-    /// actually stamped (see [`settle_column_aggregate`]). MUST run once per
+    /// actually stamped (see `settle_column_aggregate`). MUST run once per
     /// state fetched with `SCOPED = true`, including on unwind; `ScopedState` is
     /// the only thing that calls it, so a driver cannot forget. A no-op for
     /// every shape that defers nothing.
@@ -185,7 +204,7 @@ pub unsafe trait WorldQuery: Sized {
     }
 
     /// Bring the per-block tick bounds this shape reads up to date for `arch`
-    /// ([`Column::catch_up_blocks`](crate::archetype::Column::catch_up_blocks)). A driver
+    /// (`Column::catch_up_blocks`). A driver
     /// that skips blocks calls it once per archetype BEFORE fetching any state - a parallel
     /// driver before it splits, never inside a leaf, where the catch-up's tick reads would race
     /// with a neighbouring leaf's writes. Purely a perf step: without it the bounds of rows
@@ -230,11 +249,13 @@ pub unsafe trait WorldQuery: Sized {
         Self::fetch_item::<SCOPED>(state, row).unwrap_unchecked()
     }
 
+    /// Whether the shape is a pure filter that yields no data (`With`, `Without`, `Changed`,
+    /// `Added`, `Or`). Default `false`.
     fn is_filter() -> bool {
         false
     }
     /// Returns true for components that MUST be present.
-    /// For Without<T> returns false.
+    /// For `Without<T>` returns false.
     fn is_positive() -> bool {
         true
     }
@@ -768,6 +789,9 @@ impl WorldQuerySystemAccess for Entity {
 
 // ── With<T> ────────────────────────────────────────────────────
 
+/// Filter: keeps the entities that have `T`, without reading it.
+///
+/// Decided by archetype. A `T` the world has never registered matches nothing.
 pub struct With<T: Component>(std::marker::PhantomData<T>);
 
 unsafe impl<T: Component> WorldQuery for With<T> {
@@ -818,6 +842,9 @@ impl<T: Component + 'static> WorldQuerySystemAccess for With<T> {
 
 // ── Without<T> ─────────────────────────────────────────────────
 
+/// Filter: keeps the entities that do not have `T`.
+///
+/// Decided by archetype. A `T` the world has never registered matches everything.
 pub struct Without<T: Component>(std::marker::PhantomData<T>);
 
 unsafe impl<T: Component> WorldQuery for Without<T> {
@@ -889,6 +916,8 @@ impl<T: Component + 'static> WorldQuerySystemAccess for Without<T> {
 /// ```
 pub struct Maybe<T: Component>(std::marker::PhantomData<T>);
 
+/// The per-archetype [`WorldQuery::State`] of [`Maybe`]: where `T`'s column is, if the archetype
+/// has one.
 #[derive(Clone, Copy)]
 pub struct MaybeState {
     data: *const u8,
@@ -997,6 +1026,8 @@ impl<T: Component + 'static> WorldQuerySystemAccess for Maybe<T> {
 /// Always iterates every entity: if the component is absent — returns `None`.
 pub struct MaybeWrite<T: Component>(std::marker::PhantomData<T>);
 
+/// The per-archetype [`WorldQuery::State`] of [`MaybeWrite`]: where `T`'s column and its change
+/// ticks are, if the archetype has them.
 #[derive(Clone, Copy)]
 pub struct MaybeMutState {
     data: *mut u8,
@@ -1153,8 +1184,18 @@ impl<T: Component + 'static> WorldQuerySystemAccess for MaybeWrite<T> {
 
 // ── Changed<T> ─────────────────────────────────────────────────
 
+/// Filter: keeps the entities whose `T` was written after the reader's starting tick.
+///
+/// In a system the starting tick is the system's last run; outside the scheduler `world.query`
+/// and `Query::new` start at the end of the last frame, and `Query::new_with_tick` at the tick
+/// it is given. A write is a write through `Mut<T>` (whether or not the value
+/// differs) or an `insert` of `T`; adding `T` counts as a change too. The entity must have `T`.
+/// Decided row by row, so it does not go with dense iteration
+/// ([`DenseQuery`](crate::dense::DenseQuery)).
 pub struct Changed<T: Component>(std::marker::PhantomData<T>);
 
+/// The per-archetype [`WorldQuery::State`] of [`Changed`]: the change ticks of `T`'s column and
+/// the tick they are compared with.
 #[derive(Clone, Copy)]
 pub struct ChangedState {
     ticks: *const Tick,
@@ -1273,6 +1314,8 @@ impl<T: Component + 'static> WorldQuerySystemAccess for Changed<T> {
 /// iteration ([`DenseQuery`](crate::dense::DenseQuery)).
 pub struct Added<T: Component>(std::marker::PhantomData<T>);
 
+/// The per-archetype [`WorldQuery::State`] of [`Added`]: the added ticks of `T`'s column and the
+/// tick they are compared with.
 #[derive(Clone, Copy)]
 pub struct AddedState {
     added: *const Tick,
@@ -2561,6 +2604,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
         self.iter_raw().count()
     }
 
+    /// Whether the query matches no entity. Stops at the first match.
     pub fn is_empty(&self) -> bool {
         if self.match_verified && self.row_ranges.is_empty() && !<(D, F)>::has_row_filter() {
             return self
@@ -2604,7 +2648,7 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
 
     /// Dense (chunk) iteration: the callback receives the entities slice and whole
     /// archetype column SLICES — no per-row `fetch_item`. Available only to
-    /// non-filtering shapes ([`DenseQuery`]); `Changed<T>` does not compile.
+    /// non-filtering shapes ([`DenseQuery`](crate::DenseQuery)); `Changed<T>` does not compile.
     /// Read-only shape; write — [`for_each_chunk_mut`](Self::for_each_chunk_mut).
     pub fn for_each_chunk<Func>(&self, f: Func)
     where
@@ -2838,7 +2882,9 @@ impl<'w, D: WorldQuery, F: WorldQuery> std::ops::DerefMut for Single<'w, D, F> {
 /// Error from [`Query::single`] (Bevy parity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuerySingleError {
+    /// No entity matches the query.
     NoEntities,
+    /// More than one entity matches the query.
     MultipleEntities,
 }
 
@@ -3115,6 +3161,8 @@ pub struct QueryBuilder<'w> {
 }
 
 impl<'w> QueryBuilder<'w> {
+    /// A builder with no terms, over `world`. The same as
+    /// [`World::query_builder`](crate::World::query_builder).
     pub fn new(world: &'w World) -> Self {
         Self {
             world,
@@ -3330,6 +3378,8 @@ pub struct QueryBuilderMut<'w> {
 }
 
 impl<'w> QueryBuilderMut<'w> {
+    /// A builder with no terms, borrowing `world` exclusively. The same as
+    /// [`World::query_builder_mut`].
     pub fn new(world: &'w mut World) -> Self {
         Self {
             world: world.as_unsafe_world_cell(),
@@ -3580,6 +3630,7 @@ impl<'w> DynQuery<'w> {
         }
     }
 
+    /// Whether no entity matches. Stops at the first match.
     pub fn is_empty(&self) -> bool {
         if self.relations.is_empty() && self.change_terms.is_empty() {
             self.arch_ids.iter().all(|&i| self.world.archetypes()[i].is_empty())
@@ -3716,16 +3767,19 @@ impl std::fmt::Debug for DynItem<'_> {
 }
 
 impl<'w> DynItem<'w> {
+    /// The entity.
     #[inline]
     pub fn entity(&self) -> Entity {
         self.entity
     }
 
+    /// The archetype that holds the entity.
     #[inline]
     pub fn archetype(&self) -> &'w Archetype {
         self.arch
     }
 
+    /// The entity's row in its archetype.
     #[inline]
     pub fn row(&self) -> usize {
         self.row
@@ -3868,6 +3922,8 @@ impl<'w> DynQueryMut<'w> {
         n
     }
 
+    /// Whether no entity matches. Counts all matches when the query has relation or change
+    /// terms.
     pub fn is_empty(&self) -> bool {
         self.count() == 0
     }
@@ -3969,16 +4025,19 @@ impl std::fmt::Debug for DynItemMut<'_> {
 }
 
 impl<'a> DynItemMut<'a> {
+    /// The entity.
     #[inline]
     pub fn entity(&self) -> Entity {
         self.entity
     }
 
+    /// The archetype that holds the entity.
     #[inline]
     pub fn archetype(&self) -> &'a Archetype {
         self.arch
     }
 
+    /// The entity's row in its archetype.
     #[inline]
     pub fn row(&self) -> usize {
         self.row

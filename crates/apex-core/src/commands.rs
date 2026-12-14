@@ -385,7 +385,7 @@ fn insert_target(cmd: &Command) -> Option<Entity> {
 /// Command queue — buffers structural changes to apply after iteration.
 ///
 /// Spawn and Insert use a chunk-based bump arena instead of per-command
-/// Box<dyn Trait> allocations. At 10k+ commands this saves ~10k heap allocations.
+/// `Box<dyn Trait>` allocations. At 10k+ commands this saves ~10k heap allocations.
 ///
 /// # Example
 /// ```ignore
@@ -423,6 +423,10 @@ pub struct Commands {
 }
 
 impl Commands {
+    /// An empty queue not bound to a world's entity reserver.
+    ///
+    /// A [`spawn`](Self::spawn) recorded here gets its entity id when the queue is applied, so
+    /// its `id()` is a placeholder; the queue a system gets from its context reserves real ids.
     pub fn new() -> Self {
         Self {
             queue: Vec::new(),
@@ -432,6 +436,7 @@ impl Commands {
         }
     }
 
+    /// An empty queue with room for `cap` commands before it reallocates.
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             queue: Vec::with_capacity(cap),
@@ -573,13 +578,15 @@ impl Commands {
         });
     }
 
-    /// Arbitrary command
     /// Deferred insertion of a resource (1:1 Bevy `Commands::insert_resource`).
     /// Applied at the sync point together with the rest of the commands.
     pub fn insert_resource<T: Send + Sync + 'static>(&mut self, resource: T) {
         self.add(move |world: &mut World| world.insert_resource(resource));
     }
 
+    /// Queue an arbitrary closure that runs with `&mut World` when the queue is applied.
+    ///
+    /// The closure runs in its place among the other commands.
     pub fn add<F: FnOnce(&mut World) + Send + 'static>(&mut self, f: F) {
         self.queue.push(Command::Apply(Box::new(f)));
     }
@@ -902,10 +909,12 @@ impl Commands {
         }
     }
 
+    /// The number of queued commands not yet applied.
     #[inline]
     pub fn len(&self) -> usize {
         self.queue.len()
     }
+    /// Whether no command is queued.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()

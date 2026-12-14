@@ -21,10 +21,14 @@ impl Entity {
         Self { index, generation }
     }
 
+    /// The slot index of the entity. A slot is reused after its entity is despawned, with the
+    /// next generation.
     #[inline]
     pub fn index(self) -> u32 {
         self.index
     }
+    /// The generation of the slot this entity lives in: how many times the slot was freed
+    /// before. It tells this entity apart from earlier and later ones with the same index.
     #[inline]
     pub fn generation(self) -> u32 {
         self.generation
@@ -39,9 +43,15 @@ impl std::fmt::Display for Entity {
 
 const NO_LOCATION: u64 = u64::MAX;
 
+/// Where an entity's components are stored: an archetype and a row in it.
+///
+/// Valid until the next structural change of that archetype; a move or a despawn of any of its
+/// entities can change it.
 #[derive(Clone, Copy, Debug)]
 pub struct EntityLocation {
+    /// The archetype that holds the entity.
     pub archetype_id: crate::archetype::ArchetypeId,
+    /// The entity's row in the archetype's columns.
     pub row: u32,
 }
 
@@ -173,6 +183,12 @@ struct AbandonQueue {
     indices: Mutex<Vec<u32>>,
 }
 
+/// A handle that reserves entity ids without access to the world, from any thread.
+///
+/// Got from [`World::entity_reserver`](crate::world::World::entity_reserver) and cloned into
+/// [`Commands`](crate::Commands): it is how `commands.spawn(..).id()` knows the entity before the
+/// commands are applied. A reserved id is not alive until something places it in an archetype;
+/// the world takes the reservations into its allocator at its next flush.
 #[derive(Clone)]
 pub struct EntityReserver {
     high_water: Arc<AtomicU32>,
@@ -241,12 +257,12 @@ impl EntityReserver {
     }
 
     /// B5: return reserved-but-un-applied `Entity`s to the owning allocator's
-    /// abandoned queue so their id-space is reclaimed. Called by [`Commands`] when it
+    /// abandoned queue so their id-space is reclaimed. Called by [`Commands`](crate::Commands) when it
     /// is dropped or cleared with un-applied `spawn().id()` reservations still queued
     /// — those ids advanced the shared high-water / consumed lease slots but were
     /// never materialized, so without this they leak the id-space (TD-40 fixed only
     /// the count). `PLACEHOLDER`s (standalone `Commands` with no reserver) carry no
-    /// reservation and are skipped. The allocator drains the queue in [`flush`] AFTER
+    /// reservation and are skipped. The allocator drains the queue in [`flush`](EntityAllocator::flush) AFTER
     /// growing `records`, pushing the indices back to `free_list` WITHOUT a generation
     /// bump (they were never alive — same rationale as
     /// [`reclaim_block_tail`](EntityAllocator::reclaim_block_tail)).
@@ -379,6 +395,7 @@ pub struct EntityAllocator {
 }
 
 impl EntityAllocator {
+    /// An empty allocator: no entity allocated or reserved.
     pub fn new() -> Self {
         let lease = Arc::new(ReserveLease {
             cursor: AtomicI64::new(0),
@@ -395,7 +412,7 @@ impl EntityAllocator {
         }
     }
 
-    /// A reserver handle sharing high-water AND the current lease. Cloned into [`Commands`] (see
+    /// A reserver handle sharing high-water AND the current lease. Cloned into [`Commands`](crate::Commands) (see
     /// [`World::entity_reserver`](crate::world::World::entity_reserver)).
     #[inline]
     pub fn reserver(&self) -> EntityReserver {
@@ -697,6 +714,12 @@ impl EntityAllocator {
         }
     }
 
+    /// Free the entity's slot: the entity stops being alive and the slot is reused for a new
+    /// entity of the next generation.
+    ///
+    /// Returns `false`, and changes nothing, when the handle is stale (its slot already has
+    /// another generation) or its index was never allocated. A slot whose generation reaches
+    /// `u32::MAX` is retired instead of reused, so no generation of a slot is handed out twice.
     pub fn free(&mut self, entity: Entity) -> bool {
         let record = match self.records.get_mut(entity.index as usize) {
             Some(r) => r,
@@ -725,6 +748,8 @@ impl EntityAllocator {
         true
     }
 
+    /// Whether the entity is alive: its generation is the slot's current one and it has a
+    /// location. A reserved id that was never placed in an archetype is not alive.
     #[inline]
     pub fn is_alive(&self, entity: Entity) -> bool {
         self.records
@@ -733,6 +758,8 @@ impl EntityAllocator {
             .unwrap_or(false)
     }
 
+    /// Where the entity's components are stored, or `None` if the handle is stale or the entity
+    /// has no location yet.
     #[inline]
     pub fn get_location(&self, entity: Entity) -> Option<EntityLocation> {
         self.records
@@ -741,6 +768,11 @@ impl EntityAllocator {
             .and_then(|r| r.location())
     }
 
+    /// Record where the entity's components are stored. An entity without a location becomes
+    /// alive. Does nothing if the handle is stale or its index was never allocated.
+    ///
+    /// The allocator does not check the location: a wrong one makes the world read another
+    /// entity's row.
     #[inline]
     pub fn set_location(&mut self, entity: Entity, location: EntityLocation) {
         let mut became_live = false;
@@ -762,10 +794,13 @@ impl EntityAllocator {
         self.live as usize
     }
 
+    /// Whether no entity is alive.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// The live entity in slot `index`, with the slot's current generation, or `None` if the slot
+    /// was never allocated or holds no live entity.
     pub fn get_by_index(&self, index: u32) -> Option<Entity> {
         let record = self.records.get(index as usize)?;
         if record.has_location() {

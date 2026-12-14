@@ -29,15 +29,12 @@
 //! # Usage in the Scheduler
 //!
 //! ```ignore
-//! use apex_core::transform::{LocalTransform, GlobalTransform, TransformPlugin};
-//! use apex_scheduler::stage::StageLabel;
+//! use apex_core::transform::propagate_transforms;
+//! use apex_scheduler::prelude::*;
 //!
-//! TransformPlugin::register_components(&mut world);
-//!
-//! scheduler.add_system_to_stage(
-//!     "propagate_transforms",
-//!     apex_core::transform::propagate_transforms,
+//! scheduler.add_systems(
 //!     StageLabel::PostUpdate,
+//!     seq("propagate_transforms", propagate_transforms),
 //! );
 //! ```
 
@@ -103,8 +100,11 @@ impl IndexStamp {
 /// decay with distance from the origin. This is the UE5 LWC split.
 #[derive(Debug, Clone, Copy, PartialEq, apex_macros::Component)]
 pub struct LocalTransform {
+    /// Position relative to the parent, f64 (see the precision model above).
     pub translation: DVec3,
+    /// Orientation relative to the parent.
     pub rotation: Quat,
+    /// Scale along each local axis.
     pub scale: Vec3,
 }
 
@@ -116,6 +116,7 @@ impl LocalTransform {
         scale: Vec3::ONE,
     };
 
+    /// A transform that only moves: translation `t`, identity rotation, unit scale.
     pub fn from_translation(t: DVec3) -> Self {
         Self {
             translation: t,
@@ -137,6 +138,7 @@ impl LocalTransform {
         Self::from_translation(t.as_dvec3())
     }
 
+    /// A transform that only rotates: rotation `r`, zero translation, unit scale.
     pub fn from_rotation(r: Quat) -> Self {
         Self {
             rotation: r,
@@ -144,6 +146,7 @@ impl LocalTransform {
         }
     }
 
+    /// A transform that only scales: scale `s`, zero translation, identity rotation.
     pub fn from_scale(s: Vec3) -> Self {
         Self {
             scale: s,
@@ -344,6 +347,8 @@ pub struct GlobalTransform {
 }
 
 impl GlobalTransform {
+    /// The identity: no rotation, scale or shear, at the origin. What a parentless
+    /// [`LocalTransform::IDENTITY`] gives.
     pub const IDENTITY: Self = Self {
         m3: Mat3::IDENTITY,
         translation: DVec3::ZERO,
@@ -1105,6 +1110,19 @@ fn rescue_below_blocked(
     }
 }
 
+/// Recompute the [`GlobalTransform`] of every entity whose [`LocalTransform`] changed since the
+/// previous call, and of its descendants along [`ChildOf`].
+///
+/// An exclusive system: register it once per world, after the systems that move things (see the
+/// module docs). A child's world transform is its parent's world transform times its local one;
+/// an entity without a parent gets its local transform. An entity that has a `LocalTransform` and
+/// no `GlobalTransform` gets one inserted at the end of the pass. A node without a
+/// `LocalTransform` stops the cascade: the entities below it are recomputed only when their own
+/// `LocalTransform` changed, against their parent's stored `GlobalTransform` (identity if it has
+/// none).
+///
+/// The first call sees every `LocalTransform` as changed. The function keeps its state - the
+/// tick of its last run and its buffers - in a resource of the world.
 pub fn propagate_transforms(world: &mut World) {
     // Take the scratch buffer out of the resources (or create a new one on the first call).
     // remove_resource moves the value into a local variable, releasing
@@ -1788,21 +1806,22 @@ fn write_global_parallel(
 
 // ── Plugin ───────────────────────────────────────────────────────
 
-/// Plugin for registering Transform components.
+/// Setup helper of the transform state.
 ///
-/// Registers [`LocalTransform`], [`GlobalTransform`] and [`TransformDirty`].
+/// [`LocalTransform`] and [`GlobalTransform`] need no registration (they derive `Component`);
+/// [`register_components`](Self::register_components) only creates the buffers of
+/// [`propagate_transforms`] ahead of its first run.
 ///
 /// # Adding the system
 ///
 /// The `propagate_transforms` system is added to the Scheduler manually:
 ///
 /// ```ignore
-/// use apex_scheduler::stage::StageLabel;
+/// use apex_scheduler::prelude::*;
 ///
-/// scheduler.add_system_to_stage(
-///     "propagate_transforms",
-///     apex_core::transform::propagate_transforms,
+/// scheduler.add_systems(
 ///     StageLabel::PostUpdate,
+///     seq("propagate_transforms", apex_core::transform::propagate_transforms),
 /// );
 /// ```
 pub struct TransformPlugin;

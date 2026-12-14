@@ -43,6 +43,7 @@ unsafe impl Sync for ResourceCell {}
 /// E7: serialize/deserialize fns for a resource type registered for snapshots.
 #[derive(Clone)]
 pub struct ResourceSerdeFns {
+    /// The resource's type name, as `std::any::type_name` gives it: the key of a snapshot entry.
     pub type_name: &'static str,
     /// [`SERDE_FORMAT_JSON`] or [`SERDE_FORMAT_POSTCARD`] — the format the registration named:
     /// what `serialize` writes and `deserialize` reads.
@@ -65,7 +66,9 @@ pub struct ResourceSerdeFns {
 pub struct ResourceCodec {
     /// [`SERDE_FORMAT_JSON`], [`SERDE_FORMAT_POSTCARD`] or [`SERDE_FORMAT_MSGPACK`].
     pub format: &'static str,
+    /// Serialize the resource in this format if it is currently present.
     pub serialize: fn(&Resources) -> Option<Result<Vec<u8>, String>>,
+    /// Deserialize bytes of this format and insert the resource, stamping `tick`.
     pub deserialize: fn(&mut Resources, &[u8], Tick) -> Result<(), String>,
 }
 
@@ -112,9 +115,11 @@ impl ResourceSerdeFns {
 /// One registered, present resource as the snapshot takes it.
 #[derive(Clone, Debug)]
 pub struct SerializedResource {
+    /// The resource's type name, as `std::any::type_name` gives it.
     pub type_name: String,
     /// [`SERDE_FORMAT_JSON`], [`SERDE_FORMAT_POSTCARD`] or [`SERDE_FORMAT_MSGPACK`].
     pub format: &'static str,
+    /// The serialized value.
     pub data: Vec<u8>,
 }
 
@@ -124,7 +129,9 @@ pub struct SerializedResource {
 /// resources are SOURCES for reflective consumers; writes stay typed.
 #[derive(Clone)]
 pub struct ResourceReflectFns {
+    /// The resource's type name, as `std::any::type_name` gives it.
     pub type_name: &'static str,
+    /// The resource's `TypeId`.
     pub type_id: TypeId,
     /// Serialize the resource to a JSON tree if it is currently present.
     pub to_json: fn(&Resources) -> Option<Result<serde_json::Value, String>>,
@@ -188,6 +195,11 @@ fn reflect_resource<R: serde::Serialize + Send + Sync + 'static>(
         .map(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
 }
 
+/// The resource store: at most one value per type, each with its add and change ticks, plus the
+/// registrations that let a resource type be snapshotted or read as JSON by name.
+///
+/// A [`World`](crate::World) keeps one; a program reaches its resources through the world's
+/// methods and the `Res`/`ResMut` system parameters rather than through this type.
 pub struct Resources {
     data: FxHashMap<TypeId, ResourceCell>,
     /// E7: resource types opted into snapshots (`register_serde`).
@@ -197,6 +209,7 @@ pub struct Resources {
 }
 
 impl Resources {
+    /// An empty store with no registrations.
     pub fn new() -> Self {
         Self {
             data: FxHashMap::default(),
@@ -357,6 +370,11 @@ impl Resources {
         }
     }
 
+    /// The resource of type `T`.
+    ///
+    /// # Panics
+    ///
+    /// If no `T` is present; [`try_get`](Self::try_get) returns `None` instead.
     #[track_caller]
     pub fn get<T: Send + Sync + 'static>(&self) -> &T {
         self.try_get::<T>().unwrap_or_else(|| {
@@ -379,6 +397,7 @@ impl Resources {
         })
     }
 
+    /// The resource of type `T`, or `None` if none is present.
     pub fn try_get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         let cell = self.data.get(&TypeId::of::<T>())?;
         // SAFETY: shared read of the cell interior; the scheduler guarantees no
@@ -444,12 +463,16 @@ impl Resources {
             .map(|r| (r as *mut T, &cell.ticks as *const ResourceTicks))
     }
 
+    /// Take the resource of type `T` out of the store; `None` if none is present.
+    ///
+    /// The type's snapshot and reflection registrations stay.
     pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
         self.data
             .remove(&TypeId::of::<T>())
             .and_then(|cell| cell.value.into_inner().downcast::<T>().ok().map(|b| *b))
     }
 
+    /// Whether a resource of type `T` is present.
     #[inline]
     pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
         self.data.contains_key(&TypeId::of::<T>())
@@ -460,9 +483,11 @@ impl Resources {
         self.data.iter().map(|(id, cell)| (*id, cell.type_name))
     }
 
+    /// The number of present resources.
     pub fn len(&self) -> usize {
         self.data.len()
     }
+    /// Whether no resource is present.
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }

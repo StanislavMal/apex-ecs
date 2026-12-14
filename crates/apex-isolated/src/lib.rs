@@ -1,13 +1,18 @@
-//! apex-isolated — isolated ECS worlds communicating over channels.
+//! Isolated ECS worlds that talk to each other over channels.
 //!
 //! Contains:
-//! - [`IsolatedWorld`] — a fully isolated world with its own scheduler
-//! - [`WorldBridge`] — a communication channel between an IsolatedWorld and the main World
-//! - [`CloneableBridge`] — a cloneable wrapper for storing in resources
-//! - [`BridgeEvent`] — events passed through a WorldBridge
-//! - [`sync_bridge_cloneable`] — a synchronization system for the Scheduler
-//! - [`exchange`] — cross-world entity transfer with reference remapping (В4)
-//! - [`WorldRegistrar`] — a replayable world-schema recipe (shared registration)
+//! - [`IsolatedWorld`] — a world with its own scheduler, ticked on its own
+//! - [`WorldBridge`] — one end of a channel pair, driven from outside the worlds
+//! - [`CloneableBridge`] — one end of a channel pair that lives in a world as a resource
+//! - [`BridgeEvent`] — a message passed through a bridge: an action or a serialized event
+//! - [`BridgeConfig`], [`BridgeOverflow`], [`BridgeStats`] — channel capacity, the policy
+//!   when it is full, and send counters
+//! - [`sync_bridge_cloneable`] — the exclusive system that applies what a [`CloneableBridge`]
+//!   received
+//! - [`exchange`] — moving entities between worlds with their `Entity` references remapped
+//! - [`WorldRegistrar`] — a replayable world-schema recipe, so two worlds register the same
+//!   components and events
+#![warn(missing_docs)]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,11 +36,16 @@ pub enum BridgeEvent {
     /// An arbitrary callable action.
     Action(Box<dyn FnOnce(&mut World) + Send>),
     /// A typed event (serialized with `postcard`: both worlds live in one process and one build).
-    Event { type_name: String, data: Vec<u8> },
+    Event {
+        /// The event type's `std::any::type_name`, the key of its deserializer.
+        type_name: String,
+        /// The serialized event.
+        data: Vec<u8>,
+    },
 }
 
 // ---------------------------------------------------------------------------
-// Bounded channels — backpressure policy + telemetry (В4)
+// Bounded channels — backpressure policy + telemetry (B4)
 // ---------------------------------------------------------------------------
 
 /// What a bounded bridge does when its queue is full.
@@ -53,9 +63,9 @@ pub enum BridgeOverflow {
 
 /// Configuration for a bridge's channel.
 ///
-/// The pre-В4 bridge used **unbounded** channels: a slow consumer grew memory
-/// without limit and without any signal. A bounded channel + explicit overflow
-/// policy makes backpressure a decision, not an accident.
+/// The channels are bounded, so a slow consumer cannot grow memory without limit; the
+/// overflow policy decides what a send does when the channel is full. The default is
+/// 1024 messages per direction with [`BridgeOverflow::Block`].
 #[derive(Clone, Copy, Debug)]
 pub struct BridgeConfig {
     /// Channel capacity (messages) per direction.
@@ -207,7 +217,9 @@ impl WorldBridge {
         Self::with_config(BridgeConfig::default())
     }
 
-    /// Create a pair of linked bridges with an explicit channel config (В4).
+    /// Create a pair of linked bridges with an explicit channel config.
+    ///
+    /// Returns `(main_to_sub, sub_to_main)` as [`new`](Self::new) does.
     pub fn with_config(config: BridgeConfig) -> (Self, Self) {
         let (main_tx, sub_rx) = crossbeam_channel::bounded(config.capacity);
         let (sub_tx, main_rx) = crossbeam_channel::bounded(config.capacity);
@@ -266,7 +278,7 @@ impl WorldBridge {
     /// Send an action to the target world.
     ///
     /// Honours the bridge's overflow policy; a closed peer or a full `DropLoud`
-    /// channel is surfaced loudly and counted in [`stats`](Self::stats) (§0.2a).
+    /// channel logs a warning (once) and is counted in [`stats`](Self::stats).
     pub fn send_action(&self, f: Box<dyn FnOnce(&mut World) + Send>) {
         send_with_policy(
             &self.inbound,
@@ -378,20 +390,14 @@ pub struct IsolatedWorld {
     scheduler: Scheduler,
 }
 
-// SAFETY (Send): an `IsolatedWorld` is *owned* by whichever thread runs it — the
-// pipelined renderer moves it into its render thread (`spawn(move || …)`) and no
-// other thread references it. Moving it across the thread boundary is sound as
-// long as its contents are `Send`; the render/simulation worlds it holds contain
-// only `Send` data (no `NonSend` resources), which is the standing contract for a
-// world that ticks off the main thread. The auto-derived `Send` does not apply
-// because a `World`/`Scheduler` may hold trait objects the compiler cannot prove
-// `Send`, so this asserts the invariant explicitly.
-//
-// `Sync` is deliberately NOT implemented: nothing shares an `&IsolatedWorld`
-// across threads (the old `unsafe impl Sync` had a false justification — E12 —
-// and no consumer required it; the renderer transfers ownership, it does not
-// alias). Withholding `Sync` keeps the type honest.
-unsafe impl Send for IsolatedWorld {}
+// `IsolatedWorld` is `Send` because its `World` and `Scheduler` are: a scheduler keeps a `!Send`
+// system bound to the thread that registered it, which runs it only there and leaks it rather
+// than drop it anywhere else. No `unsafe impl` is needed, and so none can be wrong. It is not
+// `Sync`: nothing shares an `&IsolatedWorld` across threads; the renderer transfers ownership.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<IsolatedWorld>();
+};
 
 impl IsolatedWorld {
     /// Create a new isolated world.
@@ -402,9 +408,9 @@ impl IsolatedWorld {
         }
     }
 
-    /// Create an isolated world whose schema is registered from a shared recipe
-    /// (В4 / B5) — the same components/events/relations as the world it will
-    /// exchange data with, without hand-duplicating registrations.
+    /// Create an isolated world whose schema is registered from a shared recipe:
+    /// the same components, events and relations as the world it will exchange data
+    /// with, without duplicating the registrations by hand.
     pub fn from_registrar(recipe: &WorldRegistrar) -> Self {
         Self {
             world: recipe.new_world(),
@@ -627,8 +633,8 @@ impl CloneableBridge {
 
     /// Send an action to the other end's world.
     ///
-    /// Honours the overflow policy; a closed peer or a full `DropLoud` channel is
-    /// surfaced loudly and counted in [`stats`](Self::stats) (§0.2a).
+    /// Honours the overflow policy; a closed peer or a full `DropLoud` channel logs a
+    /// warning (once) and is counted in [`stats`](Self::stats).
     pub fn send_action(&self, f: Box<dyn FnOnce(&mut World) + Send>) {
         send_with_policy(
             &self.outgoing,
@@ -746,13 +752,13 @@ mod tests {
         drop(sub); // receiver for `main.inbound` is gone → send() errors
         main.send_action(Box::new(|_w: &mut World| {}));
         main.send_event(&7u32);
-        // The drop is counted, not swallowed silently (В4 telemetry).
+        // The drop is counted, not swallowed silently (B4 telemetry).
         assert_eq!(main.stats().dropped(), 2);
         assert_eq!(main.stats().sent(), 0);
     }
 
     // -----------------------------------------------------------------------
-    // В4: bounded channels + backpressure policy + telemetry
+    // B4: bounded channels + backpressure policy + telemetry
     // -----------------------------------------------------------------------
 
     #[test]

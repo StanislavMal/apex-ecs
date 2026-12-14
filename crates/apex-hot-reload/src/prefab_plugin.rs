@@ -6,19 +6,21 @@
 //! # Usage
 //!
 //! ```ignore
-//! use apex_hot_reload::PrefabPlugin;
+//! use apex_hot_reload::{AssetRegistry, FileWatcher, PrefabPlugin};
 //!
+//! let dir = Path::new("assets/prefabs/");
+//! let mut watcher = FileWatcher::new(dir, Duration::from_millis(100))?;
+//! let mut registry = AssetRegistry::new();
 //! let mut plugin = PrefabPlugin::new();
-//! let mut registry = apex_hot_reload::AssetRegistry::new();
 //!
 //! // Load all prefabs from a directory
-//! plugin.load_directory("assets/prefabs/", &mut registry).unwrap();
+//! plugin.load_directory(dir, &mut registry)?;
 //!
-//! // In the game loop — check for changes
-//! if let Some(changes) = check_for_changes() {
-//!     for change in changes {
-//!         plugin.on_asset_changed(&change);
-//!     }
+//! // In the game loop — reread the changed prefabs and respawn their tracked instances
+//! let paths: Vec<_> = watcher.poll().into_iter().map(|change| change.path).collect();
+//! for change in registry.process_changes(paths.iter()) {
+//!     plugin.on_asset_changed(&change)?;
+//!     plugin.reapply_asset(&mut world, change.id)?;
 //! }
 //! ```
 
@@ -64,7 +66,7 @@ pub struct PrefabAsset {
     /// Populated by external code on spawn (see [`PrefabPlugin::track_entity`]).
     ///
     /// Each entry keeps its own parent/overrides so hot-reload recreates every
-    /// instance in place, not a single collapsed one (E4 fix).
+    /// instance in place, not a single collapsed one.
     pub spawned_entities: Vec<PrefabInstance>,
 }
 
@@ -84,6 +86,7 @@ pub struct PrefabPlugin {
 }
 
 impl PrefabPlugin {
+    /// An empty plugin: no prefab loaded, nothing tracked.
     pub fn new() -> Self {
         Self {
             loader: PrefabLoader::new(),
@@ -255,6 +258,7 @@ impl PrefabPlugin {
         self.loader.len()
     }
 
+    /// Whether no prefab is loaded.
     pub fn is_empty(&self) -> bool {
         self.loader.is_empty()
     }
@@ -267,7 +271,7 @@ impl PrefabPlugin {
     /// This records the instance with no parent and no overrides. When the
     /// instance was spawned under a parent or with per-instance overrides, use
     /// [`track_entity_with`](PrefabPlugin::track_entity_with) so hot-reload can
-    /// restore that context (E4).
+    /// restore that context.
     pub fn track_entity(&mut self, id: AssetId, entity: Entity) {
         self.track_entity_with(id, entity, None, Vec::new());
     }
@@ -278,7 +282,7 @@ impl PrefabPlugin {
     /// spawned with (via `PrefabLoader::instantiate`). They are replayed on
     /// [`reapply_asset`](PrefabPlugin::reapply_asset) so every instance is
     /// recreated in place — under its parent and with its overrides — instead
-    /// of collapsing all instances into one default root entity (E4 fix).
+    /// of collapsing all instances into one default root entity.
     pub fn track_entity_with(
         &mut self,
         id: AssetId,
@@ -297,15 +301,18 @@ impl PrefabPlugin {
 
     /// Recreate all instances of a prefab by `AssetId`.
     ///
-    /// For **every** tracked instance (E4 fix — not just one):
-    /// 1. Recursively despawns the old root entity (together with its children).
-    /// 2. Re-instantiates from the reloaded manifest **with the instance's own
-    ///    parent and overrides**, so it reappears in place.
+    /// Every tracked instance is instantiated again from the reloaded manifest, **with its own
+    /// parent and overrides**, and then the old root entities are despawned together with their
+    /// children. The tracking list holds the new roots, so the next reload finds them. If the
+    /// prefab had N instances (three goblins in different spots), it still has N afterwards - not
+    /// one collapsed default at the world root.
     ///
-    /// The tracking list is rebuilt with the new root entities, preserving each
-    /// instance's parent/overrides for the next reload. If the prefab had N
-    /// instances (three goblins in different spots), it still has N afterwards —
-    /// not one collapsed default at the world root.
+    /// # Errors
+    ///
+    /// When an instance cannot be instantiated (the edited prefab names a component the world
+    /// does not know, say), the new instances made so far are despawned, the old ones are left in
+    /// the world and in the tracking list, and the error is returned: a broken edit leaves the
+    /// scene as it was.
     pub fn reapply_asset(&mut self, world: &mut World, id: AssetId) -> Result<(), HotReloadError> {
         let prefab_name = self
             .prefab_names
@@ -330,39 +337,47 @@ impl PrefabPlugin {
             return Ok(());
         }
 
-        // Despawn all old roots first (recursively, together with children).
+        // Build every new instance BEFORE touching the old ones: if one fails, the new ones made so
+        // far are removed and the old instances stay in the world and in the tracking list, so a
+        // broken edit of the prefab file leaves the scene as it was instead of half rebuilt.
+        let mut new_instances = Vec::with_capacity(instances.len());
+        let mut failure = None;
         for inst in &instances {
-            world.despawn_recursive(ChildOf, inst.entity);
+            let Some(manifest) = self.loader.get(&prefab_name) else {
+                failure = Some(HotReloadError::Deserialize {
+                    path: "unknown".to_string(),
+                    reason: format!("prefab `{}` not found in cache after reload", prefab_name),
+                });
+                break;
+            };
+            match self.loader.instantiate(world, manifest, &inst.overrides, inst.parent, None) {
+                Ok(new_entity) => new_instances.push(PrefabInstance {
+                    entity: new_entity,
+                    parent: inst.parent,
+                    overrides: inst.overrides.clone(),
+                }),
+                Err(e) => {
+                    failure = Some(HotReloadError::Deserialize {
+                        path: "unknown".to_string(),
+                        reason: e.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+        if let Some(error) = failure {
+            for created in &new_instances {
+                world.despawn_recursive(ChildOf, created.entity);
+            }
+            if let Some(asset) = self.assets.get_mut(&id.0) {
+                asset.spawned_entities = instances;
+            }
+            return Err(error);
         }
 
-        // Recreate every instance with its preserved parent/overrides.
-        let mut new_instances = Vec::with_capacity(instances.len());
-        for inst in instances {
-            // Re-fetch the manifest each iteration: `instantiate` borrows the
-            // loader immutably, so we cannot hold a manifest ref across the call.
-            let manifest = self.loader.get(&prefab_name).ok_or_else(|| {
-                HotReloadError::Deserialize {
-                    path: "unknown".to_string(),
-                    reason: format!(
-                        "prefab `{}` not found in cache after reload",
-                        prefab_name
-                    ),
-                }
-            })?;
-
-            let new_entity = self
-                .loader
-                .instantiate(world, manifest, &inst.overrides, inst.parent, None)
-                .map_err(|e| HotReloadError::Deserialize {
-                    path: "unknown".to_string(),
-                    reason: e.to_string(),
-                })?;
-
-            new_instances.push(PrefabInstance {
-                entity: new_entity,
-                parent: inst.parent,
-                overrides: inst.overrides,
-            });
+        // All rebuilt: now the old roots go (recursively, together with their children).
+        for inst in &instances {
+            world.despawn_recursive(ChildOf, inst.entity);
         }
 
         let count = new_instances.len();
@@ -507,6 +522,52 @@ mod tests {
         }
         seen_vals.sort();
         assert_eq!(seen_vals, vec![11, 22, 33], "per-instance overrides not preserved");
+    }
+
+    /// A reload that fails on one instance must leave the scene as it was: the instances rebuilt
+    /// before the failure are removed, the old ones stay alive and stay tracked. Before, the old
+    /// roots were despawned first and the tracking list was dropped on the error.
+    #[test]
+    fn a_failed_reapply_leaves_the_old_instances_in_place() {
+        let mut world = World::new();
+        world.register_component_serde_json::<Tag>();
+        let mut plugin = PrefabPlugin::new();
+        let mut registry = AssetRegistry::new();
+        let dir = apex_test_dir::TestDir::new("apex_prefab_reapply_rollback");
+        let file_path = dir.join("goblin.prefab.json");
+        std::fs::write(&file_path, tag_prefab_json("Goblin", 0)).unwrap();
+        let id = plugin.load_file(&file_path, &mut registry).unwrap();
+
+        let manifest = plugin.loader().get("Goblin").unwrap().clone();
+        let mut old = Vec::new();
+        for value in [1, 2, 3] {
+            let overrides = vec![tag_override(value)];
+            let e = plugin.loader().instantiate(&mut world, &manifest, &overrides, None, None).unwrap();
+            old.push(e);
+            // The second instance is tracked with an override the world cannot read, so the
+            // reload rebuilds the first and fails on the second.
+            let tracked = if value == 2 {
+                vec![PrefabComponent {
+                    type_name: "no::such::Component".to_string(),
+                    value: serde_json::json!(0),
+                }]
+            } else {
+                overrides
+            };
+            plugin.track_entity_with(id, e, None, tracked);
+        }
+        let entities_before = world.entity_count();
+
+        assert!(plugin.reapply_asset(&mut world, id).is_err());
+
+        assert_eq!(world.entity_count(), entities_before, "a rebuilt instance was left behind");
+        for (&e, value) in old.iter().zip([1, 2, 3]) {
+            assert!(world.is_alive(e), "an old instance was despawned");
+            assert_eq!(world.get::<Tag>(e), Some(&Tag { value }));
+        }
+        let tracked: Vec<Entity> =
+            plugin.get_asset(id).unwrap().spawned_entities.iter().map(|i| i.entity).collect();
+        assert_eq!(tracked, old, "the tracking list was lost");
     }
 
     #[test]

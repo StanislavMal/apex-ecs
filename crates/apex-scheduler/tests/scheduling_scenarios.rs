@@ -222,3 +222,59 @@ fn a_system_of_an_unregistered_event_type_is_refused_before_it_runs() {
     scheduler.add_systems(StageLabel::Update, raise_alarm);
     scheduler.run(&mut world);
 }
+
+/// A tuple of conditions is a condition that holds when all of them do, for every length up to
+/// twelve. Nine and ten were missing: a tuple of that many did not implement `Condition`.
+#[test]
+fn a_tuple_of_any_length_up_to_twelve_is_a_condition() {
+    fn holds(condition: impl Condition, world: &World) -> bool {
+        condition.check(world)
+    }
+    let mut world = World::new();
+    world.insert_resource(Runs::default());
+    let r = resource_exists::<Runs>;
+    assert!(holds((r(), r(), r(), r(), r(), r(), r(), r(), r()), &world));
+    assert!(holds((r(), r(), r(), r(), r(), r(), r(), r(), r(), r()), &world));
+    assert!(!holds((r(), r(), r(), r(), r(), r(), r(), r(), r(), resource_exists::<OtherRuns>()), &world));
+}
+
+struct Ping;
+
+fn send_ping(mut pings: EventWriter<Ping>) {
+    pings.send(Ping);
+}
+
+fn read_ping(mut pings: EventReader<Ping>) {
+    for _ in pings.read() {}
+}
+
+/// Turning the event order off or on after a compile changes the next plan: the dependency graph
+/// is incremental and only ever adds edges, so the setting used to keep whatever edges the first
+/// compile laid down.
+#[test]
+fn the_event_order_setting_holds_after_the_first_compile() {
+    let mut world = World::new();
+    world.add_event::<Ping>();
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, (read_ping, send_ping));
+    let groups = |s: &Scheduler| s.plan_groups().unwrap().iter().map(|g| g.len()).collect::<Vec<_>>();
+
+    scheduler.compile_with_world(&world).unwrap();
+    assert_eq!(groups(&scheduler), [1, 1], "ordered: the sender's group, then the reader's");
+
+    scheduler.enable_event_ordering(false);
+    scheduler.compile_with_world(&world).unwrap();
+    assert_eq!(groups(&scheduler), [2], "unordered: one group");
+
+    scheduler.enable_event_ordering(true);
+    scheduler.compile_with_world(&world).unwrap();
+    assert_eq!(groups(&scheduler), [1, 1], "ordered again");
+}
+
+/// `every_n_frames(0)` ran on the first check and never again, without a word.
+#[test]
+#[should_panic(expected = "every_n_frames(0): n must be at least 1")]
+fn every_zeroth_frame_is_refused() {
+    let _ = every_n_frames(0);
+}
+

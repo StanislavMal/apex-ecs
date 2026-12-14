@@ -2,22 +2,25 @@ use crate::SystemId;
 use std::any::TypeId;
 use std::fmt;
 
-/// Execution stage label (Bevy-like named phases).
+/// A stage of the frame (named phases, as in Bevy).
 ///
 /// Stages run strictly sequentially: all systems of stage N
 /// finish before stage N+1 begins.
 ///
-/// Standard order: Startup → First → PreUpdate → FixedUpdate → Update → PostUpdate → Last
+/// Standard order: Startup → First → PreUpdate → FixedUpdate → Update → PostUpdate → Last.
+/// A `Custom` stage runs after `Last` until [`Scheduler::configure_stages`](crate::Scheduler::configure_stages)
+/// or `insert_stage_before` / `insert_stage_after` give it a place.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StageLabel {
     /// Runs once on the first `run()`.
     Startup,
-    /// Runs before all other stages.
+    /// The start of every frame (after `Startup` on the first).
     First,
     /// Input handling, fetching external data.
     PreUpdate,
     /// Fixed time step (physics, deterministic logic).
-    /// Runs with a guaranteed fixed dt (e.g. 60 Hz).
+    /// With a [`FixedTime`](crate::FixedTime) resource in the world it runs as many times per
+    /// frame as the accumulated time allows; without one, once per frame.
     FixedUpdate,
     /// Core game logic (movement, AI).
     Update,
@@ -85,15 +88,17 @@ impl fmt::Display for StageLabel {
     }
 }
 
-/// Stage — a group of systems that can run in parallel.
+/// One group of a compiled plan: systems of one stage that may run at the same time.
 ///
-/// All ParSystems within a single Stage have no Read/Write conflicts
-/// with each other (invariant guaranteed by Scheduler::compile).
-/// Sequential systems always run alone in their Stage.
+/// The parallel systems within a group have no Read/Write conflicts
+/// with each other (guaranteed by `Scheduler::compile`).
+/// An exclusive system always runs alone in its group. A stage of the frame
+/// ([`StageLabel`]) is one group or several; see `Scheduler::stages`.
 #[derive(Debug, Clone)]
 pub struct Stage {
     /// Label of the stage this group belongs to.
     pub label: StageLabel,
+    /// The systems of the group, in plan order.
     pub system_ids: Vec<SystemId>,
     /// True if all systems of this Stage are conflict-free ParSystems.
     /// False if at least one Sequential system is present.
@@ -107,6 +112,8 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// Creates a group of `system_ids` in stage `label`; `all_parallel` says whether they are
+    /// all conflict-free parallel systems. The scheduler builds its groups itself.
     pub fn new(label: StageLabel, system_ids: Vec<SystemId>, all_parallel: bool) -> Self {
         Self {
             label,
@@ -117,17 +124,19 @@ impl Stage {
         }
     }
 
-    /// Can the systems of this Stage be run in parallel?
+    /// Whether the group can run on several threads: all its systems are parallel and there
+    /// are at least two.
     pub fn is_parallelizable(&self) -> bool {
         self.all_parallel && self.system_ids.len() > 1
     }
 
-    /// Returns `true` if the Stage was compiled in parallel mode
-    /// (all systems within have no access conflicts).
+    /// Returns `true` if the group was compiled in parallel mode
+    /// (all systems within are parallel systems without access conflicts), even with one system.
     pub fn is_parallel(&self) -> bool {
         self.all_parallel
     }
 
+    /// The number of systems in the group.
     pub fn system_count(&self) -> usize {
         self.system_ids.len()
     }

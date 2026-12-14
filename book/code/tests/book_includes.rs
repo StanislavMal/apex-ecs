@@ -10,6 +10,10 @@
 //!   `fn main` that no test compiled, and its play button fails, the playground has no apex crates.
 //!
 //! It also refuses to pass on an empty book: no chapter or no include means it checked nothing.
+//!
+//! The repository's `README.md` is read on GitHub and crates.io, where an include is not expanded,
+//! so its Rust blocks are written out - and each must be, line for line, an `ANCHOR:` region of a
+//! test here (`the_readme_shows_the_code_its_test_runs`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -151,3 +155,66 @@ fn every_chapter_shows_only_code_the_tests_compile() {
     assert!(files.len() >= 2 && includes > 0, "the book is empty: {} files, {includes} includes", files.len());
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
+
+/// Every `ANCHOR:` region of the tests under `book/code/tests`, as `(file:anchor, lines)`.
+fn anchored_regions(code_root: &Path) -> Vec<(String, Vec<String>)> {
+    let mut regions = Vec::new();
+    for entry in fs::read_dir(code_root.join("tests")).expect("read book/code/tests") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("read test");
+        let lines: Vec<&str> = text.lines().collect();
+        for (start, line) in lines.iter().enumerate() {
+            let Some(name) = line.trim().strip_prefix("// ANCHOR: ") else { continue };
+            let end_marker = format!("// ANCHOR_END: {name}");
+            if let Some(len) = lines[start + 1..].iter().position(|l| l.trim() == end_marker) {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                let body = lines[start + 1..start + 1 + len].iter().map(|l| l.to_string()).collect();
+                regions.push((format!("{file}:{name}"), body));
+            }
+        }
+    }
+    regions
+}
+
+#[test]
+fn the_readme_shows_the_code_its_test_runs() {
+    let root = book_root();
+    let readme = fs::read_to_string(root.join("..").join("README.md")).expect("README.md");
+    let regions = anchored_regions(&root.join("code"));
+
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut current: Option<Vec<String>> = None;
+    let mut in_other = false;
+    for line in readme.lines() {
+        if line.trim_start().starts_with("```") {
+            if let Some(block) = current.take() {
+                blocks.push(block);
+            } else if in_other {
+                in_other = false;
+            } else {
+                let info = line.trim_start().trim_start_matches('`').trim();
+                if info.split(',').next().is_some_and(|lang| lang.trim() == "rust") {
+                    current = Some(Vec::new());
+                } else {
+                    in_other = true;
+                }
+            }
+        } else if let Some(block) = current.as_mut() {
+            block.push(line.to_string());
+        }
+    }
+
+    assert!(!blocks.is_empty(), "README.md shows no Rust: the guard checked nothing");
+    for block in &blocks {
+        let first = block.iter().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
+        assert!(
+            regions.iter().any(|(_, body)| body == block),
+            "README.md: the Rust block starting `{}` is not an ANCHOR region of book/code/tests - put it in a test there, word for word",
+            first.trim()
+        );
+    }
+}
+

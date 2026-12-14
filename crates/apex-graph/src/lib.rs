@@ -1,18 +1,35 @@
+//! A directed graph over a generational arena, with the traversals a scheduler needs.
+//!
+//! [`Graph<N, W>`] stores node data `N` and edge data `W` in arenas addressed by
+//! [`thunderdome::Index`], keeps incoming and outgoing adjacency lists per node, and offers
+//! breadth-first and depth-first traversal, path queries, a cached topological sort, cycle
+//! detection and grouping into parallel levels. Removing a node or an edge leaves its slot free
+//! for reuse; every algorithm works over the slots that are live, so removals never invalidate
+//! the indices of the remaining nodes and edges.
+//!
+//! In this workspace `apex-scheduler` keeps the dependency graph of its systems in a
+//! [`Graph`]: one node per system, one edge per ordering constraint or access conflict. It uses
+//! [`Graph::has_path`] to avoid adding an edge that would close a cycle, and
+//! [`Graph::parallel_levels`] to group systems into batches that may run at the same time.
+//!
+//! The main types are [`Graph`], [`EdgeData`] (the endpoints and weight of one edge) and
+//! [`GraphError`].
+#![warn(missing_docs)]
+
+/// Traversals and orderings of a [`Graph`]: path queries, topological sort, BFS, DFS and
+/// parallel levels.
 pub mod algorithms;
 
 use smallvec::SmallVec;
 use thiserror::Error;
 use thunderdome::{Arena, Index};
 
-/// Generic directed graph.
+/// A directed graph with node data `N` and edge data `W`.
 ///
-/// - N: node data
-/// - W: edge weight (or any edge data)
-///
-/// Important implementation property:
-/// - `Index::slot()` is used as the addressing into the adjacency vectors.
-/// - Nodes/edges can be removed: this creates "holes" (sparse slots).
-///   Algorithms must operate in slot-space, not via `nodes.len()`.
+/// Nodes and edges are addressed by [`Index`] values returned when they are added. Several
+/// edges between the same pair of nodes, and self-loops, are allowed. Removing a node or an
+/// edge frees its slot for reuse; the indices of the other nodes and edges stay valid, and an
+/// index of a removed item no longer resolves (its generation no longer matches).
 pub struct Graph<N, W> {
     pub(crate) nodes: Arena<N>,
     pub(crate) edges: Arena<EdgeData<W>>,
@@ -39,20 +56,27 @@ pub struct Graph<N, W> {
     pub(crate) dfs_stack: Vec<Index>,
 }
 
-/// Edge data.
+/// One directed edge of a [`Graph`]: its endpoints and its weight.
 #[derive(Clone)]
 pub struct EdgeData<W> {
+    /// The node the edge starts at.
     pub from: Index,
+    /// The node the edge points to.
     pub to: Index,
+    /// The data carried by the edge.
     pub weight: W,
 }
 
+/// An error returned by the fallible operations of a [`Graph`].
 #[derive(Debug, Error)]
 pub enum GraphError {
+    /// The graph contains a cycle, so it has no topological order.
     #[error("Cycle detected in graph")]
     CycleDetected,
+    /// A node index does not name a live node.
     #[error("Node not found")]
     NodeNotFound,
+    /// An edge index does not name a live edge.
     #[error("Edge not found")]
     EdgeNotFound,
 }
@@ -64,6 +88,7 @@ impl<N, W> Default for Graph<N, W> {
 }
 
 impl<N, W> Graph<N, W> {
+    /// Creates an empty graph.
     pub fn new() -> Self {
         Self {
             nodes: Arena::new(),
@@ -100,7 +125,7 @@ impl<N, W> Graph<N, W> {
 
     // ── Nodes ─────────────────────────────────────────────────────────────
 
-    /// Add a node, return its Index.
+    /// Adds a node with `data` and returns its index.
     pub fn add_node(&mut self, data: N) -> Index {
         self.mark_dirty();
         let idx = self.nodes.insert(data);
@@ -114,9 +139,9 @@ impl<N, W> Graph<N, W> {
         idx
     }
 
-    /// Remove a node and all incident edges.
+    /// Removes a node and every edge that starts or ends at it.
     ///
-    /// Returns the node data (if it existed).
+    /// Returns the node data, or `None` if `node` is not a live node.
     pub fn remove_node(&mut self, node: Index) -> Option<N> {
         self.nodes.get(node)?;
 
@@ -150,15 +175,20 @@ impl<N, W> Graph<N, W> {
         self.nodes.remove(node)
     }
 
+    /// Returns `true` if `node` names a live node.
     #[inline]
     pub fn contains_node(&self, node: Index) -> bool {
         self.nodes.get(node).is_some()
     }
 
+    /// Returns the data of node `idx`, or `None` if it is not a live node.
     pub fn node_data(&self, idx: Index) -> Option<&N> {
         self.nodes.get(idx)
     }
 
+    /// Returns the data of node `idx` mutably, or `None` if it is not a live node.
+    ///
+    /// Invalidates the cached topological sort, even when the node is not found.
     pub fn node_data_mut(&mut self, idx: Index) -> Option<&mut N> {
         self.mark_dirty();
         self.nodes.get_mut(idx)
@@ -166,7 +196,10 @@ impl<N, W> Graph<N, W> {
 
     // ── Edges ────────────────────────────────────────────────────────────
 
-    /// Safe variant: returns an error if `from/to` do not exist.
+    /// Adds a directed edge `from -> to` carrying `weight` and returns its index.
+    ///
+    /// Returns [`GraphError::NodeNotFound`] if either endpoint is not a live node. Does not
+    /// check for cycles; see [`Self::has_path`].
     pub fn try_add_edge(&mut self, from: Index, to: Index, weight: W) -> Result<Index, GraphError> {
         if self.nodes.get(from).is_none() || self.nodes.get(to).is_none() {
             return Err(GraphError::NodeNotFound);
@@ -186,15 +219,20 @@ impl<N, W> Graph<N, W> {
         Ok(edge)
     }
 
-    /// Add a directed edge from → to.
+    /// Adds a directed edge `from -> to` carrying `weight` and returns its index.
     ///
-    /// Compatible with the old API (panics on invalid nodes).
+    /// Does not check for cycles; see [`Self::has_path`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if either endpoint is not a live node; [`Self::try_add_edge`] returns an error
+    /// instead.
     pub fn add_edge(&mut self, from: Index, to: Index, weight: W) -> Index {
         self.try_add_edge(from, to, weight)
             .expect("add_edge: node not found")
     }
 
-    /// Remove an edge.
+    /// Removes an edge and returns its data, or `None` if `edge` is not a live edge.
     pub fn remove_edge(&mut self, edge: Index) -> Option<EdgeData<W>> {
         // First copy the edge data to break the borrow
         let (from, to) = {
@@ -216,7 +254,10 @@ impl<N, W> Graph<N, W> {
         self.edges.remove(edge)
     }
 
-    /// Update an edge's endpoints (from/to), correctly updating adjacency.
+    /// Moves an edge to new endpoints, keeping its index and weight.
+    ///
+    /// Returns [`GraphError::EdgeNotFound`] if `edge` is not a live edge and
+    /// [`GraphError::NodeNotFound`] if either new endpoint is not a live node.
     pub fn update_edge_endpoints(
         &mut self,
         edge: Index,
@@ -263,7 +304,9 @@ impl<N, W> Graph<N, W> {
         Ok(())
     }
 
-    /// Update an edge's weight.
+    /// Replaces the weight of an edge.
+    ///
+    /// Returns [`GraphError::EdgeNotFound`] if `edge` is not a live edge.
     pub fn update_edge_weight(&mut self, edge: Index, new_weight: W) -> Result<(), GraphError> {
         self.mark_dirty();
         let e = self.edges.get_mut(edge).ok_or(GraphError::EdgeNotFound)?;
@@ -271,24 +314,34 @@ impl<N, W> Graph<N, W> {
         Ok(())
     }
 
+    /// Returns `true` if `edge` names a live edge.
     #[inline]
     pub fn contains_edge(&self, edge: Index) -> bool {
         self.edges.get(edge).is_some()
     }
 
+    /// Returns edge `idx` (endpoints and weight), or `None` if it is not a live edge.
     pub fn edge_data(&self, idx: Index) -> Option<&EdgeData<W>> {
         self.edges.get(idx)
     }
 
+    /// Returns edge `idx` mutably, or `None` if it is not a live edge.
+    ///
+    /// Changing `from` or `to` through this reference does not update the adjacency lists;
+    /// use [`Self::update_edge_endpoints`] for that. Invalidates the cached topological sort.
     pub fn edge_data_mut(&mut self, idx: Index) -> Option<&mut EdgeData<W>> {
         self.mark_dirty();
         self.edges.get_mut(idx)
     }
 
+    /// Returns the weight of edge `idx`, or `None` if it is not a live edge.
     pub fn edge_weight(&self, idx: Index) -> Option<&W> {
         self.edges.get(idx).map(|e| &e.weight)
     }
 
+    /// Returns the weight of edge `idx` mutably, or `None` if it is not a live edge.
+    ///
+    /// Invalidates the cached topological sort.
     pub fn edge_weight_mut(&mut self, idx: Index) -> Option<&mut W> {
         self.mark_dirty();
         self.edges.get_mut(idx).map(|e| &mut e.weight)
@@ -296,7 +349,7 @@ impl<N, W> Graph<N, W> {
 
     // ── Navigation ─────────────────────────────────────────────────────────
 
-    /// Nodes that have an edge into the given node.
+    /// Iterates over the nodes that have an edge into `node`, once per edge.
     pub fn predecessors(&self, node: Index) -> impl Iterator<Item = Index> + '_ {
         let slot = self.index_to_usize(node);
         self.adjacency_in
@@ -307,7 +360,7 @@ impl<N, W> Graph<N, W> {
             .filter(move |&pred| self.nodes.get(pred).is_some())
     }
 
-    /// Nodes that have an edge from the given node.
+    /// Iterates over the nodes that `node` has an edge to, once per edge.
     pub fn successors(&self, node: Index) -> impl Iterator<Item = Index> + '_ {
         let slot = self.index_to_usize(node);
         self.adjacency_out
@@ -320,25 +373,29 @@ impl<N, W> Graph<N, W> {
 
     // ── Statistics/iterators ──────────────────────────────────────────────
 
+    /// Returns the number of live nodes.
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
+    /// Returns the number of live edges.
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
 
-    /// Iterate over all live nodes.
+    /// Iterates over all live nodes with their data.
     pub fn nodes(&self) -> impl Iterator<Item = (Index, &N)> {
         self.nodes.iter()
     }
 
-    /// Iterate over all live edges.
+    /// Iterates over all live edges with their data.
     pub fn edges(&self) -> impl Iterator<Item = (Index, &EdgeData<W>)> {
         self.edges.iter()
     }
 
-    /// Current slot-space "capacity" (including holes).
+    /// Returns the number of node slots tracked by the adjacency lists, including free slots.
+    ///
+    /// This is an upper bound on the slot of every live node, not the number of live nodes.
     #[inline]
     pub fn slot_capacity(&self) -> usize {
         self.adjacency_out.len().max(self.adjacency_in.len())

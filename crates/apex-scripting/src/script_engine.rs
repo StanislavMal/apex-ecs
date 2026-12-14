@@ -3,18 +3,22 @@
 //! # Lifecycle
 //!
 //! ```text
-//! ScriptEngine::new()
-//!   └── lua.globals().set(...)    ← register API functions
-//!   └── register_component::<T>() ← register components
-//!       └── load_scripts()        ← compiles all .lua files
+//! ScriptEngine::with_dir(dir)                   ← or ScriptEngine::new() for scripts given as strings
+//!   └── register_component::<T>(&world)        ← register the types scripts use, before loading
+//!       └── load_scripts()                      ← compiles every .lua file of the directory
 //!
 //! // Game loop:
 //! loop {
-//!     engine.poll_hot_reload();   ← checks for file changes
-//!     engine.run(dt, &mut world); ← runs the active script
-//!     world.tick();
+//!     engine.poll_hot_reload();                 ← recompiles the files that changed
+//!     engine.register_systems(&mut scheduler);  ← the active script's system{} declarations;
+//!                                                  does nothing unless a script changed
+//!     engine.set_delta_time(dt);
+//!     scheduler.run(&mut world);
 //! }
 //! ```
+//!
+//! A script that defines one function `run` instead of systems is called by
+//! [`ScriptEngine::run`], with the whole world to itself.
 
 use std::{
     cell::RefCell,
@@ -53,6 +57,13 @@ struct CompiledScript {
 
 // ── ScriptEngine ───────────────────────────────────────────────
 
+/// The Lua scripting engine: one Lua 5.4 VM, the scripts compiled into it, and the types
+/// registered for them.
+///
+/// A script runs either as scheduler systems, declared with `system{}` and registered by
+/// [`register_systems`](Self::register_systems), or as one `run` function called by
+/// [`run`](Self::run). The VM is single-threaded: the engine is not `Send`, and its script systems
+/// run on the main thread, one at a time.
 pub struct ScriptEngine {
     /// The Lua VM. Held in an `Rc` so phase-B NonSend script-system runners can
     /// share it (they hold their own clone and call the registered function each
@@ -86,6 +97,10 @@ pub struct ScriptEngine {
 impl ScriptEngine {
     // ── Constructor ────────────────────────────────────────────
 
+    /// An engine without a scripts directory: scripts are given with
+    /// [`load_script_str`](Self::load_script_str), and [`load_scripts`](Self::load_scripts) returns
+    /// [`ScriptError::NoScriptDir`]. The Lua API functions are registered in the VM; a failure to
+    /// register them is logged.
     pub fn new() -> Self {
         let lua = Rc::new(mlua::Lua::new());
 
@@ -114,6 +129,11 @@ impl ScriptEngine {
         }
     }
 
+    /// An engine that loads its scripts from `script_dir` and watches the directory for changes.
+    ///
+    /// It loads nothing yet: call [`load_scripts`](Self::load_scripts), then
+    /// [`poll_hot_reload`](Self::poll_hot_reload) every frame. A watcher that cannot be set up is
+    /// logged as a warning, and the engine works without hot reload.
     pub fn with_dir(script_dir: &Path) -> Self {
         let mut this = Self::new();
 
@@ -183,6 +203,13 @@ impl ScriptEngine {
 
     // ── Component registration ─────────────────────────────────
 
+    /// Makes component `T` available to scripts: `query` and `commit` reach it, `spawn_entity` takes
+    /// it, and its constructor (`Position.new(...)`) is defined.
+    ///
+    /// `T` must already be registered in `world`; if it is not, a warning is logged and nothing is
+    /// registered. Register before loading the scripts: a script gets the constructors of the types
+    /// registered when it was compiled. [`WorldScriptingExt::register_scriptable`](crate::WorldScriptingExt::register_scriptable)
+    /// registers in the world and here at once.
     pub fn register_component<T>(&mut self, world: &World)
     where
         T: ScriptableRegistrar + apex_core::component::Component,
@@ -259,6 +286,9 @@ impl ScriptEngine {
 
     // ── Resource registration ──────────────────────────────────
 
+    /// Makes resource `T` available to scripts by its script name: `read_resource` reads it and
+    /// `write_resource` replaces it (deferred, like every script effect), and its constructor is
+    /// defined.
     pub fn register_resource<T>(&mut self)
     where
         T: ScriptableRegistrar + Send + Sync,
@@ -296,6 +326,8 @@ impl ScriptEngine {
 
     // ── Event registration ─────────────────────────────────────
 
+    /// Lets scripts send event `T` with `emit_event` (deferred, like every script effect), and defines
+    /// its constructor. A sent event is readable after the stage of the script system that sent it.
     pub fn register_event<T>(&mut self)
     where
         T: ScriptableRegistrar + Send + Sync,
@@ -326,6 +358,13 @@ impl ScriptEngine {
 
     // ── Script loading ─────────────────────────────────────────
 
+    /// Compiles every `.lua` file in the scripts directory (not in its subdirectories), each named by
+    /// its file stem, in file-name order. When no script is active, the first of them becomes the active
+    /// one.
+    ///
+    /// Returns [`ScriptError::NoScriptDir`] for an engine made without a directory,
+    /// [`ScriptError::Io`] when the directory or a file cannot be read, and [`ScriptError::Compile`]
+    /// for the first file that does not compile; the files compiled before it stay loaded.
     pub fn load_scripts(&mut self) -> Result<(), ScriptError> {
         let script_dir = self.script_dir.clone().ok_or(ScriptError::NoScriptDir)?;
 
@@ -334,11 +373,16 @@ impl ScriptEngine {
 
         let mut first_name: Option<String> = None;
 
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("lua") {
-                continue;
-            }
+        // By file name, so the first script - the active one when none is set - and the order of
+        // loading are the same on every platform (`read_dir` promises no order).
+        let mut paths: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("lua"))
+            .collect();
+        paths.sort();
+
+        for path in paths {
 
             let name = path
                 .file_stem()
@@ -371,6 +415,10 @@ impl ScriptEngine {
         Ok(())
     }
 
+    /// Compiles `code` as the script `name`, replacing a loaded script of that name. When no script is
+    /// active, this one becomes the active one.
+    ///
+    /// Returns [`ScriptError::Compile`] when the code does not compile.
     pub fn load_script_str(&mut self, name: impl Into<String>, code: &str) -> Result<(), ScriptError> {
         let name = name.into();
 
@@ -406,6 +454,9 @@ impl ScriptEngine {
         Ok(())
     }
 
+    /// Makes the loaded script `name` the active one: the one [`run`](Self::run) and
+    /// [`register_systems`](Self::register_systems) use. Returns [`ScriptError::NotFound`] when no
+    /// script of that name is loaded.
     pub fn set_active(&mut self, name: impl Into<String>) -> Result<(), ScriptError> {
         let name = name.into();
         if self.scripts.contains_key(&name) {
@@ -421,6 +472,11 @@ impl ScriptEngine {
 
     // ── Execution ──────────────────────────────────────────────
 
+    /// Runs the active script once, outside the scheduler, with the whole world to itself: its
+    /// top-level code, then its function `run` if it defines one. `dt` is what `delta_time()` returns.
+    ///
+    /// The script's deferred effects (spawns, despawns, resource writes, events) are applied to `world`
+    /// before this returns. Lua errors are logged, not returned. Does nothing when no script is active.
     pub fn run(&mut self, dt: f32, world: &mut World) {
         if self.active_script.is_empty() {
             return;
@@ -497,7 +553,7 @@ impl ScriptEngine {
 
     // ── Phase-B: script systems as scheduler systems ──────────
 
-    /// Set the frame delta time seen by phase-B script systems. Call once before
+    /// Set the frame delta time seen by script systems. Call once before
     /// `scheduler.run(world)` (all script systems share the one VM/context, so
     /// they observe the same `delta_time()` for the frame).
     pub fn set_delta_time(&mut self, dt: f32) {
@@ -505,7 +561,7 @@ impl ScriptEngine {
     }
 
     /// Register the active script's `system{}` declarations as first-class
-    /// scheduler systems (phase B).
+    /// scheduler systems.
     ///
     /// Runs the active script's chunk to collect its `system{ name, query, fn }`
     /// declarations, translates each `query` into a scheduler
@@ -516,7 +572,7 @@ impl ScriptEngine {
     /// and calls the Lua function each frame.
     ///
     /// A declaration referencing an unregistered component is REFUSED (not
-    /// registered) and logged loudly (§0.2a): registering it with an
+    /// registered) and logged as an error: registering it with an
     /// under-declared access would let the scheduler run it concurrently with a
     /// conflicting system (a data race). Register those components first.
     ///
@@ -808,14 +864,17 @@ impl ScriptEngine {
         Ok((chunk_key, env_key))
     }
 
+    /// The names of the loaded scripts, in no particular order.
     pub fn script_names(&self) -> impl Iterator<Item = &str> {
         self.scripts.keys().map(|s| s.as_str())
     }
 
+    /// The name of the active script; empty while no script is loaded.
     pub fn active_script(&self) -> &str {
         &self.active_script
     }
 
+    /// Whether any script is loaded.
     pub fn has_scripts(&self) -> bool {
         !self.scripts.is_empty()
     }
@@ -861,6 +920,20 @@ mod tests {
         chunk.call::<()>(()).unwrap();
         let env: mlua::Table = engine.lua.registry_value(&script.env_key).unwrap();
         env.get("VERSION").unwrap()
+    }
+
+    /// The first script of a directory - the active one when none is set - is the first by file
+    /// name, not the first `read_dir` happens to list, which differs between platforms.
+    #[test]
+    fn the_first_script_by_file_name_becomes_active() {
+        let dir = apex_test_dir::TestDir::new("script_engine_load_order");
+        for name in ["zeta", "beta", "alpha", "gamma"] {
+            std::fs::write(dir.join(format!("{name}.lua")), "X = 1").unwrap();
+        }
+        let mut engine = ScriptEngine::new();
+        engine.script_dir = Some(dir.to_path_buf());
+        engine.load_scripts().unwrap();
+        assert_eq!(engine.active_script(), "alpha");
     }
 
     /// An editor that saves in two writes across two polls: the second write lands inside the

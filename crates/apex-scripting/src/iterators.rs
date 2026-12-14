@@ -7,7 +7,7 @@
 //! snapshot. Each element is a Lua table with the structure:
 //! ```text
 //! {
-//!     entity = "42:0",                   -- id "index:generation" (E10), not a bare index
+//!     entity = "42:0",                   -- id "index:generation", not a bare index
 //!     position = { x = 1.0, y = 2.0 },   -- Read/Write components (lowercase keys)
 //!     velocity = { x = 0.5, y = 0.0 },
 //!     _meta = { entity = "42:0", writes = { position = 1 } }
@@ -85,9 +85,13 @@ pub(crate) fn parse_entity_id_str(s: &str) -> Option<Entity> {
 /// Component access mode in a query descriptor.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum QueryMode {
+    /// `Read:X` — the row carries the component's value.
     Read,
+    /// `Write:X` — the row carries the value, and `commit` writes it back.
     Write,
+    /// `With:X` — only entities that have the component; no value.
     With,
+    /// `Without:X` — only entities that do not have the component.
     Without,
     /// Reactive filter: the component changed since the previous run.
     Changed,
@@ -95,12 +99,20 @@ pub enum QueryMode {
     Added,
 }
 
+/// One entry of a `query` table, such as `"Write:Velocity"`: a component and how it is accessed.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct QueryDesc {
+    /// The component's script name (the part after the colon).
     pub type_name: String,
+    /// How the component is accessed.
     pub mode:      QueryMode,
 }
 
+/// Parses a Lua `query` table of strings `"Mode:Type"` into descriptors, in order.
+///
+/// The mode prefix is matched with an upper- or lower-case first letter (`Write:` or `write:`); a
+/// string with no known prefix reads as `Read` of the whole string. Returns an error when an element
+/// of the table is not a string.
 pub fn parse_query_descs(table: &mlua::Table) -> mlua::Result<Vec<QueryDesc>> {
     let mut descs = Vec::new();
     let len = table.raw_len();

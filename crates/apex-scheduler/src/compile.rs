@@ -3,14 +3,15 @@ use super::*;
 impl Scheduler {
     // ── Compilation ─────────────────────────────────────────────
 
-    /// Compile the schedule.
+    /// Compile the schedule: update the dependency graph and build the plan.
     ///
-    /// Builds/updates the dependency graph and finds parallel stages.
-    /// If the graph is unchanged since the last compile, only the topo
-    /// sort is recomputed (added nodes are already in the graph).
+    /// Adds the nodes and edges of the systems registered since the last compile, resolves the
+    /// orders given by name, and splits every stage into groups of systems that may run at the
+    /// same time. Returns at once when nothing changed since the last compile.
     ///
-    /// Also computes, per system, the archetype indices it needs
-    /// (for building the SubWorld in run_hybrid_parallel).
+    /// Returns [`SchedulerError::CircularDependency`] when the graph has a cycle,
+    /// [`SchedulerError::SystemNotFound`] when an order names no registered system, and
+    /// [`SchedulerError::OrderingAgainstStages`] when an order contradicts the stage order.
     pub fn compile(&mut self) -> Result<(), SchedulerError> {
         // Early out: graph unchanged and the plan is already built
         if !self.graph_dirty && self.execution_plan.is_some() {
@@ -174,8 +175,9 @@ impl Scheduler {
 
     /// Compile the schedule, first populating component names.
     ///
-    /// Equivalent to calling `populate_type_names(world.registry())` then `compile()`.
-    /// After this, `debug_plan_verbose()` shows real component names.
+    /// Learns the names of the world's component and resource types, then calls
+    /// [`compile`](Self::compile). After this, `debug_plan_verbose()` and the errors show real
+    /// type names.
     ///
     /// # Example
     ///
@@ -620,7 +622,7 @@ impl Scheduler {
 
                     // For BidirectionalWriteRead we add edges in both directions
                     // to create a real cycle that will be detected as CircularDependency.
-                    // If the user has declared an explicit ordering (via add_dependency,
+                    // If the user has declared an explicit ordering (via a pipeline,
                     // .before(), or .after()), we respect it: edges that contradict the
                     // explicit direction are suppressed, preventing a false cycle.
                     if is_bidirectional {
@@ -753,7 +755,7 @@ impl Scheduler {
             }
         }
         if pairs.is_empty() {
-            "check add_dependency() calls for circular references".to_string()
+            "the explicit orders (.before / .after / .chain) form a cycle".to_string()
         } else {
             pairs.dedup();
             let mut msg = pairs.join(", ");

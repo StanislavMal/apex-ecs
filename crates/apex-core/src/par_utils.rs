@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 /// for typical scenarios (20–30 archetypes, 1–4 chunks per archetype).
 ///
 /// Uses [`adaptive_chunk_size`] to compute the optimal chunk size.
-/// This function is shared by `Query::par_for_each*` and `CachedQuery::par_for_each*`.
+/// The parallel `for_each` of every query form goes through this function.
 pub(crate) fn compute_par_chunks<I>(
     archetype_lens: I,
     num_threads: usize,
@@ -45,7 +45,7 @@ where
 /// `items` is a list of disjoint `(arch_idx, start, end)` row ranges; `threshold`
 /// is the leaf size (pass `adaptive_chunk_size`). `process(arch_idx, start, end)`
 /// runs one leaf range — the caller supplies the query-specific fetch/iterate
-/// body, so this stays agnostic to `Query` vs `CachedQuery` fetch shapes.
+/// body, so this stays agnostic to the fetch shape of the query form.
 ///
 /// # Safety contract (upheld by callers)
 /// Leaves cover pairwise-disjoint row ranges, so any `&mut` component access

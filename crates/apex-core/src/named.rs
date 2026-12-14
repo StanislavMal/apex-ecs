@@ -29,8 +29,10 @@ use serde::{Deserialize, Serialize};
 /// Why a value was not written or read.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The value could not be written as MessagePack.
     #[error("{0}")]
     Encode(#[from] rmp_serde::encode::Error),
+    /// The bytes could not be read as a value of the requested type.
     #[error("{0}")]
     Decode(#[from] rmp_serde::decode::Error),
     /// The value was read and bytes are left: these are not the bytes of one value.
@@ -134,7 +136,7 @@ mod tests {
             nothing: None,
             orders: vec![Order::Idle, Order::Follow(9), Order::Move { x: 1.0, y: 2.0 }, Order::Pair(1, 2)],
             cargo: BTreeMap::from([(1, -5), (70_000, 1 << 40)]),
-            pair: (-3, 'я'),
+            pair: (-3, 'é'),
             unit: Unit,
             wrapped: Wrapped(65_535),
             blob: vec![0, 255, 7],
@@ -182,7 +184,7 @@ mod tests {
         0xa5, 0x63, 0x61, 0x72, 0x67, 0x6f, 0x82, 0x01, 0xfb, 0xce, 0x00, 0x01, 0x11, 0x70, 0xcf, 0x00,
         0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
         // pair: a tuple is an array
-        0xa4, 0x70, 0x61, 0x69, 0x72, 0x92, 0xfd, 0xa2, 0xd1, 0x8f,
+        0xa4, 0x70, 0x61, 0x69, 0x72, 0x92, 0xfd, 0xa2, 0xc3, 0xa9,
         // unit: a unit struct is an empty array
         0xa4, 0x75, 0x6e, 0x69, 0x74, 0x90,
         // wrapped: a newtype is its value

@@ -1,4 +1,4 @@
-//! FixedUpdate — fixed simulation step (D2-5, analogous to Bevy `Time<Fixed>`).
+//! FixedUpdate — a fixed simulation step (like Bevy's `Time<Fixed>`).
 //!
 //! The [`FixedTime`] resource accumulates real frame time; before the
 //! `StageLabel::FixedUpdate` stage the scheduler asks it for the number of steps
@@ -6,17 +6,12 @@
 //! application and per-stage event flush). Leftover time carries over to the next frame.
 //!
 //! Wiring:
-//! - in the engine `apex-app` inserts a default `FixedTime` and feeds it
-//!   `Time.delta_seconds` each frame;
-//! - in the bare core: `world.insert_resource(FixedTime::from_hz(60.0))` and
-//!   `world.resource_mut::<FixedTime>().accumulate(frame_dt)` before `run()`.
+//! - `world.insert_resource(FixedTime::from_hz(60.0))` once, and
+//!   `world.resource_mut::<FixedTime>().accumulate(frame_dt)` before every `run()`;
 //! - WITHOUT the resource the FixedUpdate stage runs once per frame (like any other).
 //!
-//! ⚠ Interaction with DtConditioner (apex-window): the conditioned sim-dt is
-//! almost a multiple of the display period — the accumulator works on top of it
-//! normally, the fixed step's `dt` is independent (typically 1/60). The
-//! conditioner's EMA/deadband removes INPUT jitter; the death spiral is bounded
-//! by `max_steps_per_frame`.
+//! A slow frame cannot snowball into ever more steps: at most `max_steps_per_frame` steps run
+//! per frame, and the time beyond them is dropped.
 
 /// Fixed-step resource (see the module documentation).
 #[derive(Debug, Clone)]
@@ -36,6 +31,9 @@ impl Default for FixedTime {
 }
 
 impl FixedTime {
+    /// A fixed step of `1 / hz` seconds, at most 8 steps per frame.
+    ///
+    /// `hz` must be positive: for zero or a negative rate the stage never runs.
     pub fn from_hz(hz: f32) -> Self {
         Self {
             dt: 1.0 / hz,
@@ -44,6 +42,9 @@ impl FixedTime {
         }
     }
 
+    /// A fixed step of `dt` seconds, at most 8 steps per frame.
+    ///
+    /// `dt` must be positive: for zero or a negative step the stage never runs.
     pub fn from_dt(dt: f32) -> Self {
         Self {
             dt,
@@ -72,7 +73,9 @@ impl FixedTime {
     }
 
     /// How many steps to run this frame; deducts them from the accumulator.
-    /// Called by the scheduler before the FixedUpdate stage.
+    /// Called by the scheduler before the FixedUpdate stage. When more than
+    /// `max_steps_per_frame` steps are due, returns the cap and drops the rest of the time.
+    /// Returns 0 when `dt` is not positive.
     pub fn drain_steps(&mut self) -> usize {
         if self.dt <= 0.0 {
             return 0;

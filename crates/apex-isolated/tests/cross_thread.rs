@@ -7,7 +7,7 @@
 //! half of the bridge across, and assert the ARTIFACT that arrives (entity
 //! counts, deserialized events, a result echoed back) — not merely "no panic".
 //!
-//! Scope note (В4 / CORE_AUDIT §10.6): as of the EDITOR_GOLDEN_PATH campaign the
+//! Scope note (B4 / CORE_AUDIT §10.6): as of the EDITOR_GOLDEN_PATH campaign the
 //! bridge is **bounded** with a backpressure policy + telemetry, and there is a
 //! first-class **exchange protocol** (`apex_isolated::exchange`) that moves
 //! entities between worlds with reference remapping, plus a `WorldRegistrar`
@@ -238,7 +238,7 @@ fn isolated_world_ticks_on_worker_thread() {
     assert_eq!(observed, 2, "the isolated scheduler ran against its own world on the worker thread");
 }
 
-// ── Exchange protocol: entity transfer with remapping (В4) ────────
+// ── Exchange protocol: entity transfer with remapping (B4) ────────
 
 /// Transfer a whole subtree (a parent + its `ChildOf` children) from a source
 /// world into a fresh world on a WORKER THREAD, and assert the relations arrive

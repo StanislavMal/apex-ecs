@@ -24,6 +24,11 @@ pub static COMPONENT_REGISTRARS: [ComponentRegistrarFn] = [..];
 #[cfg(any(target_arch = "wasm32", miri))]
 pub static COMPONENT_REGISTRARS: [ComponentRegistrarFn; 0] = [];
 
+/// The id of a component type in one world.
+///
+/// Given by [`ComponentRegistry`] on the type's first registration: dense, counting from 0, and
+/// never reused. An id means nothing outside the world that gave it - another world may give
+/// the same type another id.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct ComponentId(pub u32);
 
@@ -36,10 +41,17 @@ impl ComponentId {
     pub const INVALID: Self = Self(u32::MAX);
 }
 
+/// A reading of the world's change clock.
+///
+/// Every component row remembers the tick at which it was added and the tick at which it was
+/// last written; `Changed<T>` and `Added<T>` compare them with the tick at which their reader
+/// last ran. The clock wraps around, so ticks are compared with [`is_newer_than`](Self::is_newer_than),
+/// not with `<`: the derived `Ord` is the order of the raw numbers, not of time.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Tick(pub u32);
 
 impl Tick {
+    /// The tick with the raw value 0.
     pub const ZERO: Self = Self(0);
 
     /// Maximum "age" of a change tick relative to the world's current tick.
@@ -62,6 +74,11 @@ impl Tick {
         Tick(current.0.wrapping_sub(i32::MAX as u32))
     }
 
+    /// Whether this tick comes strictly after `last_run`.
+    ///
+    /// A wrapping comparison: correct while the two ticks are less than 2³¹ apart, which the
+    /// world keeps true by clamping old ticks to [`MAX_CHANGE_AGE`](Self::MAX_CHANGE_AGE).
+    /// A tick equal to `last_run` is not newer.
     #[inline]
     pub fn is_newer_than(self, last_run: Tick) -> bool {
         self.0.wrapping_sub(last_run.0) as i32 > 0
@@ -84,13 +101,23 @@ impl Tick {
 
 /// Result of serializing a single component — bytes in the chosen format.
 pub type SerializeResult = Result<Vec<u8>, ComponentSerdeError>;
+/// Result of deserializing a single component: the value's bytes, laid out as `T` in memory and
+/// ready to be moved into a column. The bytes own the value - they must be written into a
+/// column of `T` (or the value is leaked, never dropped).
 pub type DeserializeResult = Result<Vec<u8>, ComponentSerdeError>;
 
+/// Why a component could not be serialized or deserialized.
 #[derive(Debug, Clone)]
 pub enum ComponentSerdeError {
+    /// The value could not be written; the text is the encoder's message.
     SerializationFailed(String),
+    /// The bytes could not be read as the type; the text is the decoder's message.
     DeserializationFailed(String),
-    FormatMismatch { expected: &'static str },
+    /// The bytes are in another format than the reader expects.
+    FormatMismatch {
+        /// The name of the format the reader expected.
+        expected: &'static str,
+    },
 }
 
 impl std::fmt::Display for ComponentSerdeError {
@@ -105,25 +132,15 @@ impl std::fmt::Display for ComponentSerdeError {
     }
 }
 
-/// Table of serialization functions stored in `ComponentInfo`.
-///
-/// Split into a separate struct so that `ComponentInfo` stays `Copy`-friendly
-/// where needed, while the fn-pointers themselves are available optionally.
-///
-/// # Safety
-/// Both functions operate on the component's raw bytes:
-/// - `serialize_fn(src_ptr)` — reads T from `src_ptr`, returns bytes (JSON or postcard)
-/// - `deserialize_fn(bytes)`  — takes bytes, returns aligned bytes of T
-///   suitable for writing into a Column via `write_component`.
-///
-/// The caller must guarantee that `src_ptr` points to a live T of the correct type.
 /// An opaque **(de)serialization context**, threaded into [`ComponentSerdeFns`] (TD-44). The core does
 /// NOT know its contents — the consumer (engine/editor) implements its own type and **downcasts** via
 /// [`as_any_mut`](SerdeContext::as_any_mut). This way a component holding an external reference (an asset
 /// Handle, an Entity reference during remap) resolves it during (de)serialization, while apex-ecs stays
 /// **self-contained** — NOT A SINGLE engine/asset type in the core signatures. Ordinary components ignore the context.
 pub trait SerdeContext: std::any::Any {
+    /// The context as `Any`, for a component's fns to downcast to the type they expect.
     fn as_any(&self) -> &dyn std::any::Any;
+    /// The context as mutable `Any`, for a component's fns to downcast to the type they expect.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 
     /// **Is this (de)serialization a shape PROBE rather than a read of a document?** (ADR-014)
@@ -166,6 +183,13 @@ impl SerdeContext for NoContext {
     }
 }
 
+/// The pair of functions that turn one component type into bytes and back, in one format.
+///
+/// Stored in [`ComponentInfo::serde`]; made by [`make_serde_fns`], [`make_serde_fns_json`] and
+/// [`make_serde_fns_named`], or written by hand for a component that needs a [`SerdeContext`].
+/// Both functions work on raw bytes: `serialize_fn` reads a live value of the type from a
+/// pointer, and `deserialize_fn` returns the bytes of a new value, laid out as the type, to be
+/// moved into a column of it.
 #[derive(Clone)]
 pub struct ComponentSerdeFns {
     /// Serialize the component from a raw pointer into bytes. `ctx` is an optional external-reference resolver
@@ -203,6 +227,7 @@ pub type MapEntitiesFn = unsafe fn(*mut u8, f: &mut dyn FnMut(crate::Entity) -> 
 /// }
 /// ```
 pub trait MapEntities {
+    /// Replace every `Entity` this component holds with `f(entity)`.
     fn map_entities(&mut self, f: &mut dyn FnMut(crate::Entity) -> crate::Entity);
 }
 
@@ -287,12 +312,23 @@ pub(crate) struct ComponentHooks {
 
 // ── ComponentInfo ──────────────────────────────────────────────
 
+/// What the world knows about one registered component type: its id, name, memory layout and
+/// the optional functions that serialize it and remap the entities it holds.
 pub struct ComponentInfo {
+    /// The type's id in this world.
     pub id: ComponentId,
+    /// The full type name, as `std::any::type_name` gives it.
     pub name: &'static str,
+    /// The Rust type id of the component type.
     pub type_id: TypeId,
+    /// `size_of` the type, in bytes.
     pub size: usize,
+    /// `align_of` the type, in bytes.
     pub align: usize,
+    /// Drops the value a pointer points to, in place.
+    ///
+    /// Unsafe to call: the pointer must point to a live, aligned value of this type, which is
+    /// not used again afterwards.
     pub drop_fn: unsafe fn(*mut u8),
     /// `std::mem::needs_drop::<T>()`: `false` lets a column skip its per-row `drop_fn` calls on
     /// destruction, which for plain data are calls that do nothing. A registration that cannot
@@ -330,6 +366,13 @@ impl ComponentInfo {
 
 // ── Component trait ────────────────────────────────────────────
 
+/// A type that can be stored on an entity.
+///
+/// Usually derived: `#[derive(Component)]` implements it and registers the type with every new
+/// world (on wasm and under Miri, on its first use); `#[require(R)]` on the type adds required
+/// components. A plain `impl Component for T {}` works too - the type is then registered on its
+/// first use. A component must be `Send + Sync + 'static`, since systems read components from
+/// several threads.
 pub trait Component: Send + Sync + 'static {
     /// Registration of **required components** (`#[require(...)]`, D2-4). The default is no requirements;
     /// `#[derive(Component)]` overrides it, calling `register_required::<Self, R>()` for each
@@ -527,6 +570,8 @@ pub fn json_merge(base: &mut serde_json::Value, overlay: &serde_json::Value) {
 
 // ── ComponentRegistry ──────────────────────────────────────────
 
+/// The component types a world knows: their ids, layouts, serde functions, hooks and required
+/// components. Each world owns one.
 pub struct ComponentRegistry {
     type_to_id: FxHashMap<TypeId, ComponentId>,
     /// Component metadata indexed by `ComponentId.0`. Ids are dense from 0 (allocated
@@ -554,6 +599,8 @@ pub struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
+    /// An empty registry. It does not run the `#[derive(Component)]` registrars; that is
+    /// [`register_all_auto`](Self::register_all_auto).
     pub fn new() -> Self {
         Self {
             type_to_id: FxHashMap::default(),
@@ -698,7 +745,7 @@ impl ComponentRegistry {
 
     /// Register a component with **context-dependent** serde functions (TD-44): a component with
     /// an external reference (an asset Handle, an Entity reference) is (de)serialized via [`SerdeContext`],
-    /// which is provided by `WorldSerializer::*_with` / `PrefabLoader`. Unlike [`register_serde`], it **always
+    /// which is provided by `WorldSerializer::*_with` / `PrefabLoader`. Unlike [`register_serde`](Self::register_serde), it **always
     /// replaces** the serde functions (context-dependent ones take priority over the default postcard/json). The resolver itself lives in
     /// the engine/editor — the core stays asset-agnostic.
     pub fn register_serde_with<T: Component>(&mut self, fns: ComponentSerdeFns) -> ComponentId {
@@ -726,7 +773,7 @@ impl ComponentRegistry {
     /// repair references — the editor's structural undo, which brings a deleted object back under a
     /// NEW handle and must point everything that referenced it at the new one. Most worlds register
     /// nothing of the kind, and this lets them skip the sweep instead of walking the whole world to
-    /// discover there was nothing to do. The same shape as [`any_flags`](Self::any_flags): one bool
+    /// discover there was nothing to do. The same shape as `any_flags`: one bool
     /// raised at registration.
     #[inline]
     pub fn any_map_entities(&self) -> bool {
@@ -749,6 +796,7 @@ impl ComponentRegistry {
         id
     }
 
+    /// The id of `T`, or `None` if `T` is not registered. Never registers.
     pub fn get_id<T: Component>(&self) -> Option<ComponentId> {
         self.type_to_id.get(&TypeId::of::<T>()).copied()
     }
@@ -758,10 +806,12 @@ impl ComponentRegistry {
         self.type_to_id.get(type_id).copied()
     }
 
+    /// The id of `T`, registering it first if needed. The same as [`register`](Self::register).
     pub fn get_or_register<T: Component>(&mut self) -> ComponentId {
         self.register::<T>()
     }
 
+    /// What the registry knows about the component with this id, or `None` if no type has it.
     pub fn get_info(&self, id: ComponentId) -> Option<&ComponentInfo> {
         self.by_id.get(id.0 as usize)
     }
@@ -801,10 +851,12 @@ impl ComponentRegistry {
         self.by_id.iter().filter(|info| info.serde.is_some())
     }
 
+    /// The number of registered component types.
     pub fn len(&self) -> usize {
         self.by_id.len()
     }
 
+    /// Whether no component type is registered.
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }

@@ -1,20 +1,18 @@
-//! `ScriptContext` — the context between Rust and Lua within a single `run()`.
+//! `ScriptContext` — the bridge between the Lua functions and the world.
 //!
 //! # Lifetime and safety
 //!
-//! `ScriptContext` lives exactly as long as `ScriptEngine::run()`.
-//! `world_ptr` is set before the script call and reset (`null`) immediately after.
-//! Thus:
-//! - The ptr is valid for the entire script execution
-//! - Storing `ScriptContext` in a static and using it after `run()` is impossible
-//!   without `unsafe`, which clearly signals an error
+//! The context lives as long as its `ScriptEngine`, but it reaches the world only during a run:
+//! the world is installed before `ScriptEngine::run` or a script system calls into Lua, and
+//! removed right after. A Lua function that needs the world outside a run gets an error, or
+//! nothing.
 //!
 //! # Deferred changes
 //!
-//! The Lua iterator holds a shared borrow on World through the ptr, so
-//! structural changes (spawn/despawn) cannot be applied during iteration.
-//! They accumulate in per-op buffers (`deferred_despawns`, `deferred_spawns`) and
-//! are drained into a `Commands` buffer after the script finishes.
+//! A script sees the world through a shared borrow, so structural changes cannot be applied
+//! while it runs. Spawns, despawns, resource writes, events and `set_component` writes
+//! accumulate in the context and are drained into a `Commands` buffer after the script (or the
+//! script system) finishes.
 
 use std::{
     collections::HashMap,
@@ -81,14 +79,14 @@ pub struct ComponentBinding {
     pub name: &'static str,
     /// ComponentId for lookup in archetypes
     pub id:   ComponentId,
-    /// `TypeId` of the component. Needed to build a scheduler [`AccessDescriptor`]
-    /// for a phase-B script system: conflict detection compares `TypeId` vectors
+    /// `TypeId` of the component. Needed to build a scheduler [`AccessDescriptor`](apex_core::access::AccessDescriptor)
+    /// for a script system: conflict detection compares `TypeId` vectors
     /// (not `ComponentId`s), so a script's `Write:Position` must carry
     /// `TypeId::of::<Position>()` to conflict with a Rust `write<Position>`.
     pub type_id: std::any::TypeId,
-    /// Read a component from Column[row] → mlua::Value
+    /// Read a component from `Column[row]` → `mlua::Value`
     pub read:  unsafe fn(*const u8, &mlua::Lua) -> mlua::Result<mlua::Value>,
-    /// Write a component into Column[row] from mlua::Value; returns false if the type is wrong
+    /// Write a component into `Column[row]` from `mlua::Value`; returns false if the type is wrong
     pub write: unsafe fn(*mut u8, &mlua::Value) -> bool,
 }
 
@@ -107,10 +105,10 @@ pub struct SpawnRequest {
 
 /// The bridge between a Lua script and the ECS world.
 ///
-/// Stored in `Arc<RefCell<ScriptContext>>` inside `ScriptEngine`.
+/// Stored in `Rc<RefCell<ScriptContext>>` inside `ScriptEngine`.
 /// Accessed via `lua.set_app_data()` / `lua.app_data_ref()`.
 pub struct ScriptContext {
-    /// Current frame delta time — set before `run()`
+    /// Current frame delta time — set by `ScriptEngine::run` or `ScriptEngine::set_delta_time`.
     pub delta_time: f32,
 
     /// Raw pointer to the world. Lives exactly within `run()`.
@@ -187,6 +185,7 @@ pub struct ScriptContext {
 }
 
 impl ScriptContext {
+    /// An empty context: no world installed, nothing bound, auto-commit off.
     pub fn new() -> Self {
         Self {
             delta_time:              0.0,
@@ -310,23 +309,28 @@ impl ScriptContext {
 
     // ── API for Lua functions ─────────────────────────────────
 
+    /// The frame's delta time, as the Lua function `delta_time()` returns it.
     pub fn delta_time(&self) -> f32 {
         self.delta_time
     }
 
+    /// The number of entities in the world, counted when the world was installed for the current run;
+    /// the Lua function `entity_count()` returns it.
     pub fn entity_count(&self) -> usize {
         self.entity_count_cache
     }
 
+    /// Queues a spawn; the entity is created when the run's deferred effects are applied.
     pub fn queue_spawn(&mut self, request: SpawnRequest) {
         self.deferred_spawns.push(request);
     }
 
+    /// Queues a despawn of `entity`, applied with the run's deferred effects.
     pub fn queue_despawn(&mut self, entity: Entity) {
         self.deferred_despawns.push(entity);
     }
 
-    /// Queue a deferred serde-path component write (`set_component`, RT-2).
+    /// Queue a deferred serde-path component write (`set_component`).
     pub fn queue_component_serde_write(
         &mut self,
         entity: Entity,
@@ -460,6 +464,16 @@ impl ScriptContext {
 
     // ── Resource access from Lua ──────────────────────────────
 
+    /// Reads the bound resource named `type_name` as a Lua value, as the Lua function
+    /// `read_resource` does.
+    ///
+    /// Returns `None` when no resource of that name is bound, the world holds no such resource, the
+    /// conversion to Lua fails, or, inside a script system, the resource was bound after the system was
+    /// registered (a warning is logged then).
+    ///
+    /// # Panics
+    ///
+    /// When the name is bound and no world is installed, that is, outside a run.
     pub fn read_resource(
         &self,
         lua: &mlua::Lua,
@@ -481,11 +495,10 @@ impl ScriptContext {
         (binding.read)(lua, world).ok()
     }
 
-    /// Queue a deferred resource write.
+    /// Queue a deferred resource write, applied with the run's deferred effects.
     ///
-    /// Takes `&str` (not `&'static str`) — the name is copied into an owned
-    /// `String` key. No `Box::leak`, so repeated calls with the same name
-    /// do not accumulate a leak (E3).
+    /// A name that no registered resource has is logged as a warning and ignored. Returns an error
+    /// only when the Lua value cannot be stored in the VM's registry.
     pub fn write_resource(
         &mut self,
         lua: &mlua::Lua,
@@ -501,8 +514,10 @@ impl ScriptContext {
         Ok(())
     }
 
-    /// Queue a deferred event. `&str` → owned `String` key,
-    /// without `Box::leak` (E3).
+    /// Queue a deferred event, sent with the run's deferred effects.
+    ///
+    /// A name that no registered event has is logged as a warning and ignored. Returns an error
+    /// only when the Lua value cannot be stored in the VM's registry.
     pub fn emit_event(
         &mut self,
         lua: &mlua::Lua,

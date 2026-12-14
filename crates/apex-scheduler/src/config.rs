@@ -55,6 +55,12 @@ pub struct SystemConfig {
 }
 
 impl SystemConfig {
+    /// Run the system only on frames where `condition` returns `true`.
+    ///
+    /// Conditions added with `run_if` / `run_if_cond` must all hold; they are checked in order
+    /// on the main thread before the system's group runs, and checking stops at the first that
+    /// decides. A closure declares no access: use [`run_if_cond`](Self::run_if_cond) for a
+    /// condition the scheduler should order like a reader of its data.
     pub fn run_if<F>(self, condition: F) -> Self
     where
         F: Fn(&apex_core::world::World) -> bool + Send + Sync + 'static,
@@ -62,12 +68,19 @@ impl SystemConfig {
         self.push_and_leaf(ConditionTree::leaf(condition), AccessDescriptor::new())
     }
 
+    /// [`run_if`](Self::run_if) with a ready-made [`Condition`] (`resource_exists`,
+    /// `every_n_frames`, `.not()`, ...). The condition's declared reads are added to the
+    /// system's access, so the scheduler orders the system like one that reads the same data.
     pub fn run_if_cond<C: Condition>(self, condition: C) -> Self {
         let acc = condition.access();
         let leaf = ConditionTree::Leaf(condition.into_check_fn());
         self.push_and_leaf(leaf, acc)
     }
 
+    /// Run the system when `condition` holds OR the conditions added before it do.
+    ///
+    /// As the first condition it is the whole condition. `a.run_if(x).run_if(y).or_else(z)`
+    /// runs when `(x && y) || z`.
     pub fn or_else<F>(self, condition: F) -> Self
     where
         F: Fn(&apex_core::world::World) -> bool + Send + Sync + 'static,
@@ -75,6 +88,8 @@ impl SystemConfig {
         self.push_or_leaf(ConditionTree::leaf(condition), AccessDescriptor::new())
     }
 
+    /// [`or_else`](Self::or_else) with a ready-made [`Condition`], whose declared reads are added
+    /// to the system's access.
     pub fn or_else_cond<C: Condition>(self, condition: C) -> Self {
         let acc = condition.access();
         let leaf = ConditionTree::Leaf(condition.into_check_fn());
@@ -117,7 +132,10 @@ impl SystemConfig {
         self
     }
 
-    /// Set the entire condition tree at once.
+    /// Set the entire condition tree at once, replacing the conditions added so far.
+    ///
+    /// The access declared by conditions added earlier with `run_if_cond` / `or_else_cond` stays
+    /// in the system's access.
     pub fn condition(mut self, tree: ConditionTree) -> Self {
         self.condition = tree;
         self
@@ -125,9 +143,8 @@ impl SystemConfig {
 
     /// Declare that this system calls `par_for_each` internally (it already
     /// parallelizes its own body over entities). The scheduler then will NOT
-    /// also ASD-row-split it across worker tasks — nested parallelism would
-    /// oversubscribe the pool. Golden-path declaration set at config-build time,
-    /// like `.run_if()`/`.before()`.
+    /// also split its rows across worker tasks — nested parallelism would
+    /// oversubscribe the pool.
     ///
     /// No-op on `seq()` systems (Sequential has no component access to split).
     pub fn par_for_each_used(mut self) -> Self {
@@ -252,7 +269,7 @@ impl SystemConfig {
     ///
     /// Declares FULL access and is registered as Sequential — the scheduler
     /// runs it alone. The name is taken from the system itself. Takes the system value or the
-    /// function a stateless exclusive `system!` declares (ADR-022).
+    /// function a stateless exclusive `system!` declares.
     pub fn exclusive<M, T: IntoExclusiveSystem<M>>(system: T) -> Self {
         let mut system = system.into_exclusive_system();
         let name = system.name().to_string();
@@ -267,7 +284,7 @@ impl SystemConfig {
         }
     }
 
-    /// Plain-fn system (D2-1): an ordinary function with Bevy parameters
+    /// Plain-fn system: an ordinary function with Bevy-style parameters
     /// (`Res<T>`/`ResMut<T>`/`Query<Q>`/`EventReader<E>`/`EventWriter<E>`/
     /// `&mut Commands`). Access is derived from the parameters, the name from the
     /// function name. Usually invoked implicitly via `add_systems(stage, (fn1, …))`.
@@ -381,27 +398,38 @@ impl SystemConfig {
 
 // ── Free function aliases — short API ───────────────────────
 
-/// AutoSystem (a struct, a stateful `system!`, or the function a stateless `system!` declares).
-/// Alias for `SystemConfig::sys()`.
+/// An [`AutoSystem`] (a struct, a stateful `system!`, or the function a stateless `system!`
+/// declares) registered under `name`, as a [`SystemConfig`] to add conditions to.
+///
+/// # Panics
+///
+/// Panics if two of the system's parameters borrow one value and either writes it.
 pub fn sys<M, T: IntoAutoSystem<M>>(name: impl Into<String>, s: T) -> SystemConfig {
     SystemConfig::sys(name, s)
 }
 
-/// Sequential system. Alias for `SystemConfig::seq()`.
+/// An exclusive system under `name`: a closure over the whole `&mut World`, run alone.
 pub fn seq<F>(name: impl Into<String>, f: F) -> SystemConfig
 where F: FnMut(&mut apex_core::world::World) + Send + 'static
 {
     SystemConfig::seq(name, f)
 }
 
-/// Parallel closure (no access). Alias for `SystemConfig::par()`.
+/// A parallel closure under `name` that declares no access.
+///
+/// It receives the system context but may read nothing through it: a read of data it did not
+/// declare panics. Use [`par_access`] to declare what the closure reads and writes.
 pub fn par<F>(name: impl Into<String>, f: F) -> SystemConfig
 where F: FnMut(SystemContext<'_>) + Send + Sync + 'static
 {
     SystemConfig::par(name, f)
 }
 
-/// Parallel closure with an explicit AccessDescriptor. Alias for `SystemConfig::par_access()`.
+/// A parallel closure under `name` with an explicit [`AccessDescriptor`].
+///
+/// `access` must declare everything the closure touches: the scheduler orders and
+/// parallelizes it by that declaration alone, and a read through the context of data it does
+/// not declare panics.
 pub fn par_access<F>(name: impl Into<String>, access: AccessDescriptor, f: F) -> SystemConfig
 where F: FnMut(SystemContext<'_>) + Send + Sync + 'static
 {
@@ -426,7 +454,7 @@ pub struct AutoMarker<M>(std::marker::PhantomData<M>);
 /// Marker: element names an `ExclusiveSystem`; `M` is its `IntoExclusiveSystem` marker.
 #[doc(hidden)]
 pub struct ExclusiveMarker<M>(std::marker::PhantomData<M>);
-/// Marker: element is a plain-fn system (D2-1, `SystemParamFunction`).
+/// Marker: element is a plain-fn system (`SystemParamFunction`).
 /// Not a tuple — otherwise it would overlap with the tuple impl of `IntoScheduleConfigs`.
 #[doc(hidden)]
 pub struct FnSystemMarker<M>(std::marker::PhantomData<M>);
@@ -439,13 +467,10 @@ pub struct ScheduleConfigsMarker;
 /// A group of configured systems + their ordering edges — what
 /// [`IntoScheduleConfigs`] turns systems/tuples into before registration.
 ///
-/// The golden-path ordering methods (`.before()`/`.after()`/`.chain()`)
-/// return this type. `edges` are positional "earlier→later" edges between
-/// elements of `configs` (indices into `configs`); populated by `.chain()` and
-/// preserved when tuples are merged (nested `.chain()` calls are not lost).
-/// Named edges (`.before("x")`) are stored on the
-/// [`SystemConfig::before_names`]/[`SystemConfig::after_names`] themselves and are
-/// resolved by the scheduler at `compile()` (forward references allowed).
+/// The ordering methods (`.before()`/`.after()`/`.chain()`) return this type. The order
+/// `.chain()` sets between the systems of a group is kept when groups are nested in tuples.
+/// Orders by target (`.before(x)`) are stored on each system and resolved by name at
+/// `compile()`, so the target may be registered later.
 pub struct ScheduleConfigs {
     pub(crate) configs: Vec<SystemConfig>,
     /// Positional ordering edges `(before_idx, after_idx)` within `configs`.
@@ -459,10 +484,9 @@ impl ScheduleConfigs {
 }
 
 /// A target for [`IntoScheduleConfigs::before`]/[`IntoScheduleConfigs::after`]:
-/// either the SYSTEM itself (the typed golden path — typo-proof and
-/// rename-safe: the target name is derived from the value's type, exactly the
-/// name the scheduler registers) or a system NAME (`&str`/`String` — the
-/// dynamic path for editor/scripts, ADR-004 Р-3). The `Marker` parameter only
+/// either the SYSTEM itself (typo-proof and rename-safe: the target name is derived
+/// from the value's type, exactly the name the scheduler registers) or a system NAME
+/// (`&str`/`String`, for names known only at run time). The `Marker` parameter only
 /// disambiguates the blanket impls; call sites never name it.
 pub trait OrderTarget<Marker> {
     /// The registered-name string this target resolves to at `compile()`.
@@ -496,14 +520,14 @@ impl<Marker, F: apex_core::SystemParamFunction<Marker>> OrderTarget<(FnTarget, M
     }
 }
 /// Typed: an [`AutoSystem`](apex_core::AutoSystem) — a struct, a stateful `system!`, or the
-/// function a stateless `system!` declares (ADR-022) — `AutoSystem::name()`, the registered name.
+/// function a stateless `system!` declares — `AutoSystem::name()`, the registered name.
 impl<M, T: IntoAutoSystem<M>> OrderTarget<(AutoTarget, M)> for T {
     fn order_target_name(self) -> String {
         <T::System as AutoSystem>::name().to_string()
     }
 }
 /// Typed: an [`ExclusiveSystem`](apex_core::ExclusiveSystem) — a struct, a stateful exclusive
-/// `system!`, or the function a stateless one declares (ADR-022) — `ExclusiveSystem::name()`,
+/// `system!`, or the function a stateless one declares — `ExclusiveSystem::name()`,
 /// the name [`SystemConfig::exclusive`] registers it under.
 impl<M, T: IntoExclusiveSystem<M>> OrderTarget<(ExclusiveTarget, M)> for T {
     fn order_target_name(self) -> String {
@@ -516,11 +540,10 @@ impl<M, T: IntoExclusiveSystem<M>> OrderTarget<(ExclusiveTarget, M)> for T {
 ///
 /// Implemented for `SystemConfig`, bare `AutoSystem`/`ExclusiveSystem`/plain-fn
 /// systems, [`ScheduleConfigs`], and tuples of up to 12 elements. The ordering
-/// methods (`before`/`after`/`chain`) are the golden path for declaring
-/// dependencies directly on the configs (Bevy idiom); targets are TYPED
-/// (`.after(other_system)`) or names; the string-based
-/// `Scheduler::before/after/chain` remains for DYNAMIC ordering by name
-/// (editor/scripts).
+/// methods (`before`/`after`/`chain`) declare dependencies directly on the configs
+/// (the Bevy idiom); targets are TYPED (`.after(other_system)`) or names; the
+/// string-based `Scheduler::before/after/chain` remains for ordering by names known
+/// only at run time.
 pub trait IntoScheduleConfigs<M>: Sized {
     /// Turn into a group of configs (for `add_systems`).
     fn into_configs(self) -> ScheduleConfigs;
@@ -607,7 +630,7 @@ where
     f.run(item);
 }
 
-/// Plain-fn system (D2-1): `fn movement(time: Res<Time>, q: Query<…>)` →
+/// Plain-fn system: `fn movement(time: Res<Time>, q: Query<…>)` →
 /// `add_systems(stage, (movement, …))`. The marker carries the signature
 /// `fn(P1, …)`, so coherence does not conflict with the Auto/Exclusive impls.
 impl<F, M> IntoScheduleConfigs<FnSystemMarker<M>> for F
@@ -619,7 +642,7 @@ where
     }
 }
 
-/// Builder methods directly on a plain-fn system (P4, like Bevy
+/// Builder methods directly on a plain-fn system (like Bevy's
 /// `IntoSystemConfigs`): `movement.run_if(in_state(Game::Playing))` — without
 /// wrapping in `SystemConfig::fn_sys`. (The ordering `.before()/.after()/.chain()`
 /// are available via [`IntoScheduleConfigs`].)

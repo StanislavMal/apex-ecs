@@ -1,9 +1,8 @@
-//! Serde-tree component access from Lua (RT-2): `get_component` /
+//! Serde-tree component access from Lua: `get_component` /
 //! `set_component` globals.
 //!
-//! Thin scripting shims over the CORE dynamic serde-tree path
-//! (`World::component_json` / `apply_component_json` — the same mechanism the
-//! editor inspector's `edit_setComponent` uses): a component registered with
+//! Thin scripting shims over the core dynamic serde-tree path
+//! (`World::component_json` / `apply_component_json`): a component registered with
 //! `register_component_serde_json` is readable/writable from Lua WITHOUT a
 //! per-type `Scriptable` binding. Writes follow partial-merge semantics (the
 //! Lua table carries ONLY the fields to change, [`apex_core::json_merge`]).

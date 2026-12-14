@@ -11,22 +11,23 @@ struct PipelineEntry {
 /// Role of a system in the pipeline — used for AccessDescriptor validation.
 ///
 /// There is no role that reads `E` and emits `E` again: such a system is refused when it is
-/// registered (PARAM-SELF-CONFLICT - a reader of a queue and a writer into it are two live borrows
-/// of it), and it would read back everything it emits, frame after frame. A system that turns events
+/// registered (a reader of a queue and a writer into it would be two live borrows of it), and
+/// it would read back everything it emits, frame after frame. A system that turns events
 /// into other events is the consumer of one pipeline and the producer of the next:
 /// `event_pipeline::<Hit>()...consumed_by("armor")`, `event_pipeline::<Wound>().produced_by("armor")...`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelineRole {
-    /// Only emits the event — Emit<E> is required.
+    /// Only emits the event — `Emit<E>` is required.
     Producer,
-    /// Only reads — Listen<E> is required.
+    /// Only reads — `Listen<E>` is required.
     Consumer,
 }
 
 /// Event pipeline builder.
 ///
 /// Created via `Scheduler::event_pipeline::<E>()`.
-/// Dependencies are added to the Scheduler when `build()` is called.
+/// Dependencies are added to the Scheduler when `build()` is called: each producer runs after
+/// the producer listed before it, and each consumer after the last producer listed before it.
 pub struct EventPipelineBuilder<E: Send + Sync + 'static> {
     entries: Vec<PipelineEntry>,
     _phantom: PhantomData<E>,
@@ -34,20 +35,30 @@ pub struct EventPipelineBuilder<E: Send + Sync + 'static> {
 
 // ── Validation errors ──────────────────────────────────────────
 
+/// A mismatch between a pipeline and the systems it names, found by
+/// [`EventPipelineBuilder::build_validated`].
 #[derive(Debug)]
 pub enum PipelineValidationError {
-    /// The system is declared as Producer but has no Emit<E>.
+    /// The system is declared as Producer but has no `Emit<E>`.
     ProducerMissingEmit {
+        /// The system's registered name.
         system_name: String,
+        /// The event type's name.
         event: &'static str,
     },
-    /// The system is declared as Consumer but has no Listen<E>.
+    /// The system is declared as Consumer but has no `Listen<E>`.
     ConsumerMissingListen {
+        /// The system's registered name.
         system_name: String,
+        /// The event type's name.
         event: &'static str,
     },
-    /// The system was not found in the scheduler.
-    SystemNotFound { system_name: String },
+    /// The system was not found in the scheduler, or it is an exclusive system, which declares
+    /// no access to check.
+    SystemNotFound {
+        /// The name given to the pipeline.
+        system_name: String,
+    },
 }
 
 impl std::fmt::Display for PipelineValidationError {
@@ -85,7 +96,7 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
         }
     }
 
-    /// Add a producer system (Emit<E> only).
+    /// Add a producer system (`Emit<E>` only).
     pub fn produced_by(mut self, name: impl Into<String>) -> Self {
         self.entries.push(PipelineEntry {
             role: PipelineRole::Producer,
@@ -94,7 +105,7 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
         self
     }
 
-    /// Add a consumer system (Listen<E> only).
+    /// Add a consumer system (`Listen<E>` only).
     pub fn consumed_by(mut self, name: impl Into<String>) -> Self {
         self.entries.push(PipelineEntry {
             role: PipelineRole::Consumer,
@@ -104,6 +115,10 @@ impl<E: Send + Sync + 'static> EventPipelineBuilder<E> {
     }
 
     /// Apply the pipeline to the scheduler — add the dependencies.
+    ///
+    /// Does nothing for fewer than two systems. When a named system is not registered it logs
+    /// an error and adds no dependency at all; [`build_validated`](Self::build_validated)
+    /// returns that as an error instead.
     pub fn build(self, sched: &mut Scheduler) {
         if self.entries.len() < 2 {
             return;

@@ -2,8 +2,8 @@
 //!
 //! # Formats
 //!
-//! These structs carry no byte layout of their own: every byte form lives in [`crate::wire`]
-//! (the current version) and [`crate::legacy`] (the read-only forms of older versions), so the
+//! These structs carry no byte layout of their own: the byte forms live in private modules of
+//! this crate, one for the current version and read-only ones for older versions, so the
 //! in-memory shape can change without breaking a single file on disk.
 //!
 //! - **Text** ([`WorldSnapshot::to_json`]) — the document a person reads and diffs: a JSON
@@ -14,8 +14,8 @@
 //! A component's bytes are whatever its serde fns of the snapshot's payload format write
 //! ([`DataFormat`], chosen by [`Payloads`](crate::Payloads)); the container format only decides
 //! how those bytes are carried. A binary SAVE is the binary container with
-//! [`DataFormat::Named`] payloads (core ADR-025): the container's own layout is versioned by the
-//! core, and the payloads carry their field names.
+//! [`DataFormat::Named`] payloads: the container's own layout is versioned by this crate, and the
+//! payloads carry their field names.
 
 use serde::de::DeserializeOwned;
 
@@ -43,12 +43,12 @@ pub enum DataFormat {
     /// only by the build that wrote them.
     Binary,
     /// Self-describing binary bytes (`apex_core::named`: MessagePack, struct fields by name) —
-    /// the binary payload a later build still reads (core ADR-025).
+    /// the binary payload a later build still reads.
     Named,
     /// Bytes in the retired `bincode` encoding, read from a document of wire version 3 or older.
     /// Restore decodes them through the type's legacy reader; writing them into a new document is
-    /// refused, because no reader of the new format could decode them. Removed with the
-    /// dependency (engine TD-608, 2026-12-17).
+    /// refused, because no reader of the new format could decode them. Reading such documents
+    /// is temporary: a later release removes it.
     LegacyBincode,
 }
 
@@ -76,11 +76,14 @@ impl DataFormat {
 
 // ── WorldSnapshot ────────────────────────────────────────────────
 
-/// A serialized resource (E7).
+/// A serialized resource: its type name, the format of its bytes and the bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResourceSnapshot {
+    /// The resource's full type name.
     pub type_name: String,
+    /// The format of `data`.
     pub format:    DataFormat,
+    /// The serialized value.
     pub data:      Vec<u8>,
 }
 
@@ -114,7 +117,7 @@ pub struct WorldSnapshot {
     pub entities:  Vec<EntitySnapshot>,
     /// Relations between entities.
     pub relations: Vec<RelationSnapshot>,
-    /// Registered resources (E7, added at v2), sorted by type name.
+    /// Registered resources, sorted by type name.
     pub resources: Vec<ResourceSnapshot>,
 }
 
@@ -124,6 +127,7 @@ impl WorldSnapshot {
     /// resources; v1 was the original inline format.
     pub const CURRENT_VERSION: u32 = crate::wire::WIRE_VERSION;
 
+    /// An empty snapshot of the current version, stamped with the world tick `tick`.
     pub fn new(tick: u32) -> Self {
         Self {
             version:   Self::CURRENT_VERSION,
@@ -186,10 +190,12 @@ impl WorldSnapshot {
         Ok(())
     }
 
+    /// The number of entities in the snapshot.
     pub fn entity_count(&self) -> usize {
         self.entities.len()
     }
 
+    /// The number of relations in the snapshot.
     pub fn relation_count(&self) -> usize {
         self.relations.len()
     }
@@ -223,7 +229,7 @@ impl ComponentSnapshot {
     /// Create a snapshot from JSON bytes.
     ///
     /// JSON `null` is stored as NO bytes — bare presence. Restore hands empty JSON bytes to the
-    /// type as `null` (core ADR-015), so the two are one value; keeping one spelling makes the
+    /// type as `null`, so the two are one value; keeping one spelling makes the
     /// component compare equal to itself after a trip through a text document, which writes
     /// presence as `null` and reads it back as presence.
     pub fn new_json(type_name: impl Into<String>, json_bytes: Vec<u8>) -> Self {
@@ -269,8 +275,11 @@ impl ComponentSnapshot {
 /// A snapshot of a single relation between entities.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelationSnapshot {
+    /// The entity the relation goes from, as its [`EntitySnapshot::original_index`].
     pub subject_index: u32,
+    /// The entity the relation points to, as its [`EntitySnapshot::original_index`].
     pub target_index:  u32,
+    /// The type name of the relation kind; restore finds the kind by it.
     pub kind_name:     String,
 }
 
@@ -297,13 +306,15 @@ fn migration_for(version: u32) -> Option<MigrationFn> {
 
 /// The difference between two snapshots, for incremental saving.
 ///
-/// # Byte-level delta (3.1)
+/// # Byte-level delta
 /// Components present in both snapshots with the same `type_name` are compared
 /// byte-by-byte. If the data matches — the component is not included in the diff.
 /// If it differs — the component goes into `modified_components`. Resources are compared the
 /// same way.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorldDiff {
+    /// Wire-format version: the snapshot version, checked against the base snapshot when the diff
+    /// is applied.
     pub version: u32,
     /// Added entities.
     pub added_entities: Vec<EntitySnapshot>,
@@ -319,10 +330,9 @@ pub struct WorldDiff {
     pub added_relations: Vec<RelationSnapshot>,
     /// Removed relations.
     pub removed_relations: Vec<RelationSnapshot>,
-    /// Resources that appeared or whose bytes changed (v4). Before v4 a diff carried no
-    /// resources, and an incremental save silently kept the OLD value of every changed one.
+    /// Resources that appeared or whose bytes changed.
     pub changed_resources: Vec<ResourceSnapshot>,
-    /// Resources that are gone (type names, v4).
+    /// Type names of the resources that are gone.
     pub removed_resources: Vec<String>,
 }
 
@@ -332,6 +342,7 @@ impl WorldDiff {
     /// [`WorldSerializer::apply_diff_to_snapshot`](crate::WorldSerializer::apply_diff_to_snapshot).
     pub const CURRENT_VERSION: u32 = WorldSnapshot::CURRENT_VERSION;
 
+    /// An empty diff of the current version.
     pub fn new() -> Self {
         Self {
             version: Self::CURRENT_VERSION,
@@ -357,6 +368,7 @@ impl WorldDiff {
         crate::wire::diff_from_binary(data)
     }
 
+    /// Whether the diff changes nothing.
     pub fn is_empty(&self) -> bool {
         self.added_entities.is_empty()
             && self.removed_entities.is_empty()

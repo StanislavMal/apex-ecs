@@ -1,10 +1,11 @@
-//! WorldSerializer — world snapshot and restore logic.
+//! [`WorldSerializer`]: taking a snapshot of a world and restoring it, diffs, files and prefabs.
 //!
-//! Supports:
-//! - The text document and the binary form (`crate::wire`), older versions read (`crate::legacy`)
-//! - Versioning with automatic migration
-//! - Incremental diff-saves
-//! - File I/O with arbitrary format
+//! - Snapshots written as the text document or the binary form; documents of older versions
+//!   still read.
+//! - Versioning: an older snapshot is migrated to the current version on restore.
+//! - Incremental saves: the diff between a snapshot and the world, applied to the snapshot later.
+//! - File I/O, the format chosen by [`SaveFormat`] on write and by the file extension on read.
+//! - Prefabs taken from an entity or from an entity with its whole hierarchy.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -23,7 +24,7 @@ use crate::snapshot::{
 };
 use apex_core::{PayloadKind, SERDE_FORMAT_JSON, SERDE_FORMAT_MSGPACK, SERDE_FORMAT_POSTCARD};
 
-/// How the payloads of a snapshot are written (ADR-024, ADR-025). The format belongs to the
+/// How the payloads of a snapshot are written. The format belongs to the
 /// WRITE, not to the type: a plain registration gives a type every format, and the caller picks
 /// one per snapshot — a document a person reads now, a binary save of the same world a moment
 /// later.
@@ -36,12 +37,12 @@ pub enum Payloads {
     Text,
     /// Every payload as binary bytes (`postcard` for a plain registration). `postcard` stores no
     /// field names: such a payload is read back only by the build that wrote it, so this is the
-    /// format of a snapshot that lives inside one run, not of a save file (see ADR-024).
+    /// format of a snapshot that lives inside one run, not of a save file.
     Binary,
     /// Every payload as self-describing binary bytes (`apex_core::named`: MessagePack with struct
     /// fields by name). A later build still reads them — a field added with `#[serde(default)]`,
     /// a field removed, a variant added — so this, in the binary container
-    /// ([`WorldSnapshot::to_binary`]), is the format of a binary SAVE (ADR-025).
+    /// ([`WorldSnapshot::to_binary`]), is the format of a binary SAVE.
     Named,
 }
 
@@ -76,7 +77,7 @@ pub struct SnapshotOptions<'a> {
     pub keep: Option<&'a dyn Fn(Entity) -> bool>,
     /// The payload format.
     pub payloads: Payloads,
-    /// `Some(key)` — a **canonical** snapshot (ADR-024): equal worlds give equal bytes, whatever
+    /// `Some(key)` — a **canonical** snapshot: equal worlds give equal bytes, whatever
     /// order their entities were spawned in and however many were despawned on the way. `key`
     /// names an entity by something the HOST keeps stable (a unit id, an editor id) and must be
     /// unique among the kept entities. Then:
@@ -253,61 +254,151 @@ unsafe fn renumbered_payload(
 
 // ── Errors ────────────────────────────────────────────────────
 
+/// An error of taking, writing, reading or restoring a snapshot, a diff or a prefab.
 #[derive(Debug, thiserror::Error)]
 pub enum SerializationError {
+    /// A component's serializer failed while a snapshot or a prefab was taken.
     #[error("component `{type_name}` serialize failed: {reason}")]
-    SerializeFailed { type_name: String, reason: String },
+    SerializeFailed {
+        /// The component's full type name.
+        type_name: String,
+        /// The serializer's error message.
+        reason: String,
+    },
 
+    /// A component or resource payload did not read back on restore or prefab instantiation: its
+    /// bytes do not decode as the type, or the type has no reader for the format the payload is in.
     #[error("component `{type_name}` deserialize failed: {reason}")]
-    DeserializeFailed { type_name: String, reason: String },
+    DeserializeFailed {
+        /// The full type name of the component or resource.
+        type_name: String,
+        /// Why the payload did not read.
+        reason: String,
+    },
 
+    /// Restore met a component type name that the world has not registered.
     #[error("component `{type_name}` not registered in world")]
-    ComponentNotRegistered { type_name: String },
+    ComponentNotRegistered {
+        /// The type name as the snapshot spells it.
+        type_name: String,
+    },
 
+    /// The version cannot be read: a snapshot or document newer than this build, or a diff whose
+    /// version differs from the snapshot it is applied to.
     #[error("snapshot version {found} is not supported (expected {expected})")]
-    VersionMismatch { expected: u32, found: u32 },
+    VersionMismatch {
+        /// The version this build reads; for a diff, the version of its base snapshot.
+        expected: u32,
+        /// The version the snapshot, document or diff carries.
+        found: u32,
+    },
 
+    /// A JSON error: the text document does not parse into the expected shape, or a value could not
+    /// be written or read as JSON.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// The binary form of a snapshot or diff could not be encoded or decoded.
     #[error("binary format error: {0}")]
     Binary(#[from] apex_core::binary::Error),
 
+    /// A document of wire version 3 or older, in the retired `bincode` encoding, does not decode.
     #[error("legacy bincode document: {0}")]
     LegacyBincode(#[from] Box<bincode::ErrorKind>),
 
+    /// The data is not a world snapshot or diff of this library: a wrong format tag or magic word,
+    /// or an index into its own string table that is out of range.
     #[error("not an apex world document: {reason}")]
-    NotADocument { reason: String },
+    NotADocument {
+        /// What did not match.
+        reason: String,
+    },
 
+    /// A snapshot that still holds a payload in the retired `bincode` encoding was written with
+    /// `to_json` or `to_binary`. Restore it into a world and snapshot it again first.
     #[error("{what} `{type_name}` holds a payload in the retired bincode encoding; restore the document into a world and snapshot it again before writing it")]
-    LegacyPayload { what: &'static str, type_name: String },
+    LegacyPayload {
+        /// What holds the payload: `"component"` or `"resource"`.
+        what: &'static str,
+        /// The type name of the payload.
+        type_name: String,
+    },
 
+    /// A JSON payload could not be put into the text document: its bytes are not UTF-8 text or not a
+    /// JSON value.
     #[error("{what} `{type_name}` cannot be written: {reason}")]
-    Encode { what: &'static str, type_name: String, reason: String },
+    Encode {
+        /// What holds the payload: `"component"` or `"resource"`.
+        what: &'static str,
+        /// The type name of the payload.
+        type_name: String,
+        /// Why the bytes are not a JSON value.
+        reason: String,
+    },
 
+    /// A registered resource could not be written while a snapshot was taken: its serializer failed,
+    /// or it has no serializer in the format the snapshot asked for. Holds the message.
     #[error("resource snapshot failed: {0}")]
     ResourceSerializeFailed(String),
 
+    /// Reading or writing a file failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// A diff could not be computed or applied. No function of this crate returns it at present.
     #[error("diff error: {reason}")]
-    DiffError { reason: String },
+    DiffError {
+        /// What went wrong.
+        reason: String,
+    },
 
+    /// Migrating a snapshot to the current version failed, or [`WorldSerializer::read_from_file`]
+    /// could not tell the format of a file with an unknown extension. Holds the message.
     #[error("migration error: {0}")]
     Migration(String),
 
+    /// The entity given to [`WorldSerializer::entity_to_prefab`] (or to one of its variants) is not
+    /// alive.
     #[error("entity with index {index} not found in world")]
-    EntityNotFound { index: u32 },
+    EntityNotFound {
+        /// The entity's index.
+        index: u32,
+    },
 
+    /// A snapshot asked for a payload format ([`Payloads`]) that the type's registration cannot write:
+    /// context-dependent serde fns exist in one format only.
     #[error("{what} `{type_name}` cannot be written as {wanted}: its registration gives only {registered}")]
-    PayloadFormat { what: &'static str, type_name: String, wanted: &'static str, registered: &'static str },
+    PayloadFormat {
+        /// What holds the payload: `"component"`.
+        what: &'static str,
+        /// The type name of the payload.
+        type_name: String,
+        /// The name of the format the snapshot asked for.
+        wanted: &'static str,
+        /// The name of the only format the registration writes.
+        registered: &'static str,
+    },
 
+    /// The key function of a canonical snapshot ([`SnapshotOptions::canonical`]) gave the same key to
+    /// two entities.
     #[error("canonical snapshot: entities {first} and {second} share the key {key} — the key must name one entity")]
-    CanonicalKeyTwice { key: u64, first: u32, second: u32 },
+    CanonicalKeyTwice {
+        /// The key both entities have.
+        key: u64,
+        /// The index of the first entity with that key.
+        first: u32,
+        /// The index of the second entity with that key.
+        second: u32,
+    },
 
+    /// In a canonical snapshot, a component refers to an entity that is not in the snapshot.
     #[error("canonical snapshot: component `{type_name}` refers to entity {index}, which is not in the snapshot — such a reference has no history-independent spelling")]
-    CanonicalOutsideRef { type_name: String, index: u32 },
+    CanonicalOutsideRef {
+        /// The type name of the component holding the reference.
+        type_name: String,
+        /// The index of the entity it refers to.
+        index: u32,
+    },
 }
 
 // ── RestoreEntityMap ───────────────────────────────────────────
@@ -317,6 +408,9 @@ pub type RestoreEntityMap = HashMap<u32, Entity>;
 
 // ── WorldSerializer ────────────────────────────────────────────
 
+/// Takes snapshots of a world and restores them, computes and applies diffs, reads and writes
+/// snapshot files, and builds prefabs from entities. It holds no state: every function is an
+/// associated function.
 pub struct WorldSerializer;
 
 impl WorldSerializer {
@@ -328,9 +422,10 @@ impl WorldSerializer {
         Self::snapshot_with(world, &mut apex_core::NoContext)
     }
 
-    /// Snapshot with a **(de)serialization context** (TD-44): context-dependent components (asset Handle,
-    /// Entity reference) resolve their references through `ctx` (implemented by the engine/editor). Plain
-    /// components ignore `ctx` ⇒ the result is identical to [`snapshot`](Self::snapshot).
+    /// Snapshot with a **(de)serialization context**: context-dependent components (an asset
+    /// handle, an entity reference) resolve their references through `ctx`, which the host
+    /// application implements. Plain components ignore `ctx`, so for them the result is identical
+    /// to [`snapshot`](Self::snapshot).
     pub fn snapshot_with(
         world: &World,
         ctx: &mut dyn apex_core::SerdeContext,
@@ -341,7 +436,8 @@ impl WorldSerializer {
     /// [`snapshot_with`](Self::snapshot_with), restricted to the entities `keep` returns `true` for.
     /// The caller decides what belongs in the document — e.g. a scene editor keeps only entities that
     /// carry its stable-id component, excluding editor infrastructure (camera/grid) that shares the
-    /// scene world but is not saved content. apex-ecs stays policy-free: `keep` is host-supplied.
+    /// scene world but is not saved content. The library has no policy of its own: `keep` comes
+    /// from the host.
     pub fn snapshot_with_filter(
         world: &World,
         ctx: &mut dyn apex_core::SerdeContext,
@@ -350,7 +446,7 @@ impl WorldSerializer {
         Self::snapshot_opts(world, ctx, &SnapshotOptions { keep: Some(keep), ..Default::default() })
     }
 
-    /// The full snapshot with every choice the caller has (ADR-024): which entities
+    /// The full snapshot with every choice the caller has: which entities
     /// ([`SnapshotOptions::keep`]), which payload format ([`SnapshotOptions::payloads`]), and
     /// whether the snapshot is canonical ([`SnapshotOptions::canonical`]). With
     /// `SnapshotOptions::default()` this is [`snapshot_with`](Self::snapshot_with).
@@ -461,10 +557,9 @@ impl WorldSerializer {
     }
 
     /// Snapshot ONLY the given entities (plus the relations among them) — **O(|entities|), not
-    /// O(world)**. The editor's despawn capture is the consumer (engine PERF_ECONOMY PE.2): with
-    /// [`snapshot_with_filter`](Self::snapshot_with_filter) each captured subtree paid a full
-    /// archetype scan AND a sorted dump of every relation in the world, which made deleting N
-    /// models quadratic in practice.
+    /// O(world)**. Unlike [`snapshot_with_filter`](Self::snapshot_with_filter) it scans no
+    /// archetype and no relation of the rest of the world, so capturing many small subtrees (for
+    /// example before despawning them) stays linear.
     ///
     /// Semantics match the filter path exactly per entity (same component serialization — one
     /// shared helper — and the same deterministic relation order: kinds ascending, targets by
@@ -479,12 +574,10 @@ impl WorldSerializer {
     /// self-contained, and an edge to an entity it does not own has nothing to restore against
     /// (the stored target is an index, which the allocator may have handed to a stranger by
     /// restore time). This is not a filtering detail: it means a captured entity's link to a
-    /// SURVIVING parent is the CALLER's to preserve. The engine editor's structural undo learned
-    /// this the hard way — deleting a nested object and undoing brought it back detached at the
-    /// scene root, and with a nested transform that made it visibly the wrong size; it now records
-    /// the parent by its own stable identity alongside the snapshot (`apex-editor`
-    /// `SubtreeCapture::parent`). A caller that restores into a world where those outside ends
-    /// still live must do the same.
+    /// SURVIVING parent is the CALLER's to preserve. Restoring the snapshot of a nested entity
+    /// brings it back without its parent; a caller that restores into a world where those outside
+    /// ends still live records them by an identity of its own next to the snapshot and links them
+    /// again after the restore.
     pub fn snapshot_entities(
         world: &World,
         ctx: &mut dyn apex_core::SerdeContext,
@@ -538,17 +631,14 @@ impl WorldSerializer {
         Self::restore_with(world, snapshot, &mut apex_core::NoContext)
     }
 
-    /// Restore a world from a snapshot with a **(de)serialization context** (TD-44): context-dependent
+    /// Restore a world from a snapshot with a **(de)serialization context**: context-dependent
     /// components resolve external references through `ctx`. Plain components ignore `ctx`.
     ///
-    /// # Versioning (single choke point)
-    /// Migration is centralised here — the universal path every consumer passes through — so no loader
-    /// can skip it. An older-version snapshot is migrated up to [`WorldSnapshot::CURRENT_VERSION`] on a
-    /// throwaway working copy (the caller's snapshot is not mutated; the clone happens only on the rare
-    /// old-version path — a current-version snapshot restores with no copy). A newer, unmigratable
-    /// version is rejected with [`SerializationError::VersionMismatch`]. Previously the check was a strict
-    /// equality that rejected old versions too, and migration only ran in `read_from_file` — so the
-    /// editor's `from_json` + `restore_with` byte path silently bypassed it.
+    /// # Versioning
+    /// Every restore migrates, so no loader can skip it. An older-version snapshot is migrated up to
+    /// [`WorldSnapshot::CURRENT_VERSION`] on a working copy (the caller's snapshot is not changed;
+    /// a current-version snapshot restores with no copy). A newer version is rejected with
+    /// [`SerializationError::VersionMismatch`].
     ///
     /// Every snapshot entity is created fresh; to instead REUSE existing entities
     /// (apply-back / merge by an external key), see [`restore_merge_with`](Self::restore_merge_with).
@@ -564,11 +654,10 @@ impl WorldSerializer {
     /// Restore a snapshot into `world`, but **reuse existing entities** where the
     /// caller's `resolve` maps a snapshot's `original_index` to an entity already
     /// present in `world`; unresolved entities are spawned fresh. This is the
-    /// golden-path **apply-back / merge** primitive (В4): a subtree edited in a
-    /// forked world can be committed back onto the source world without
-    /// duplicating entities — the consumer keys `resolve` on its stable identity
-    /// (e.g. the editor's `EditorId`), so component values land on the SAME
-    /// entities rather than clones.
+    /// **apply-back / merge** primitive: a subtree edited in a forked world can be
+    /// committed back onto the source world without duplicating entities — the
+    /// consumer keys `resolve` on a stable identity of its own (for example an id
+    /// component), so component values land on the SAME entities rather than clones.
     ///
     /// Merge semantics: a resolved entity's components named in the snapshot are
     /// overwritten (insert overwrites); components it has that are NOT in the
@@ -830,7 +919,7 @@ impl WorldSerializer {
         Self::diff_with(old_snapshot, new_world, &mut apex_core::NoContext)
     }
 
-    /// `diff` with a **(de)serialization context** (TD-44): the internal snapshot is built via
+    /// `diff` with a **(de)serialization context**: the internal snapshot is built via
     /// [`snapshot_with`](Self::snapshot_with), so context-dependent components resolve external
     /// references in the incremental save too — consistent with full `snapshot_with` (no silent `NoContext`).
     pub fn diff_with(
@@ -1148,7 +1237,10 @@ impl WorldSerializer {
 
     /// Create a [`PrefabManifest`] from a single entity.
     ///
-    /// Only components registered via `world.register_component_serde::<T>()` are serialized.
+    /// Only components with serde functions are taken, each written through its JSON pair:
+    /// `register_component_serde` and `register_component_serde_json` both provide one, and
+    /// context-dependent functions provide one when their format is JSON. A component whose
+    /// functions have no JSON form makes this return [`SerializationError::PayloadFormat`].
     /// Relation components are skipped; ZST markers are saved by presence (`value: null`) and
     /// re-inserted on instantiate.
     pub fn entity_to_prefab(
@@ -1158,7 +1250,7 @@ impl WorldSerializer {
         Self::entity_to_prefab_with(world, entity, &mut apex_core::NoContext)
     }
 
-    /// `entity_to_prefab` with a **(de)serialization context** (TD-44): components with external references
+    /// `entity_to_prefab` with a **(de)serialization context**: components with external references
     /// resolve them into the prefab through `ctx` — consistent with snapshots. Plain components ignore `ctx`.
     pub fn entity_to_prefab_with(
         world: &World,
@@ -1181,10 +1273,20 @@ impl WorldSerializer {
             };
 
             // Components without serde are skipped
-            let serde_fns = match &info.serde {
+            let registered = match &info.serde {
                 Some(s) => s,
                 None => continue,
             };
+            // A prefab holds JSON values: write through the type's text pair, whichever pair it
+            // was registered with first.
+            let serde_fns = info.serde_as(PayloadKind::Text).ok_or_else(|| {
+                SerializationError::PayloadFormat {
+                    what: "component",
+                    type_name: info.name.to_string(),
+                    wanted: PayloadKind::Text.name(),
+                    registered: registered.format,
+                }
+            })?;
 
             // ZST marker (Folder/Model/Hidden/…): no data, but presence is meaningful — write `null`
             // so that instantiate re-inserts the component (its deserialize_fn produces a unit from `null`).
@@ -1233,7 +1335,7 @@ impl WorldSerializer {
         Self::hierarchy_to_prefab_with(world, root, &mut apex_core::NoContext)
     }
 
-    /// `hierarchy_to_prefab` with a **(de)serialization context** (TD-44): the context is threaded through
+    /// `hierarchy_to_prefab` with a **(de)serialization context**: the context is threaded through
     /// the entire hierarchy (each node — via [`entity_to_prefab_with`](Self::entity_to_prefab_with)).
     pub fn hierarchy_to_prefab_with(
         world: &World,

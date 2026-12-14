@@ -1,4 +1,4 @@
-//! App states (D2-6, analogous to Bevy `States`): `State<S>` / `NextState<S>` +
+//! App states (like Bevy's `States`): `State<S>` / `NextState<S>` +
 //! the `in_state` / `on_enter` / `on_exit` conditions on top of the existing run
 //! conditions.
 //!
@@ -6,8 +6,7 @@
 //! #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 //! enum GameState { Menu, Playing }
 //!
-//! init_state(app.world_mut(), app.scheduler_mut(), GameState::Menu);
-//! // or app.add_state(GameState::Menu) in apex-app.
+//! init_state(&mut world, &mut sched, GameState::Menu);
 //!
 //! sched.add_systems(StageLabel::Update, (
 //!     sys("menu_ui", MenuUi).run_if(in_state(GameState::Menu)),
@@ -38,6 +37,7 @@ impl<T: Clone + Copy + PartialEq + Send + Sync + 'static> States for T {}
 pub struct State<S: States>(pub S);
 
 impl<S: States> State<S> {
+    /// The current state.
     #[inline]
     pub fn get(&self) -> S {
         self.0
@@ -49,6 +49,8 @@ impl<S: States> State<S> {
 pub struct NextState<S: States>(pub Option<S>);
 
 impl<S: States> NextState<S> {
+    /// Ask for a change to `next` at the start of the next frame. Asking for the current state
+    /// changes nothing and fires no `on_enter` / `on_exit`.
     #[inline]
     pub fn set(&mut self, next: S) {
         self.0 = Some(next);
@@ -58,11 +60,13 @@ impl<S: States> NextState<S> {
 /// Transitions of the CURRENT frame (resource, set by the transition system):
 /// the basis of the [`on_enter`]/[`on_exit`] conditions.
 pub struct StateTransitions<S: States> {
+    /// The state entered this frame, if any.
     pub entered: Option<S>,
+    /// The state left this frame, if any.
     pub exited: Option<S>,
     /// True until `apply_state_transition` has run once. On that first run the
     /// initial-enter is preserved (not cleared) so `on_enter(initial)` is true
-    /// for the whole first frame, including Update and later stages (D7).
+    /// for the whole first frame, including Update and later stages.
     first_apply: bool,
 }
 

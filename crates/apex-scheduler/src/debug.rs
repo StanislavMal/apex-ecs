@@ -3,16 +3,17 @@ use super::*;
 impl Scheduler {
     // ── Inspection ─────────────────────────────────────────────
 
+    /// The number of registered systems.
     pub fn system_count(&self) -> usize {
         self.systems.len()
     }
 
+    /// The groups of the compiled plan, in run order; `None` before the plan is compiled.
     pub fn stages(&self) -> Option<&[Stage]> {
         self.execution_plan.as_ref().map(|p| p.stages.as_slice())
     }
 
-    /// Compact execution plan.
-    /// The name a system was registered under (a plain fn's own name).
+    /// The name a system was registered under (a plain fn's own name); `None` for an unknown id.
     pub fn system_name(&self, id: SystemId) -> Option<&str> {
         self.system_indices
             .get(&id)
@@ -33,6 +34,9 @@ impl Scheduler {
         )
     }
 
+    /// The compiled plan as text, one block per group: its index, mode (`PARALLEL`,
+    /// `parallel/single` or `sequential`) and stage, then its systems with their kind and the
+    /// number of types they read and write. Before compiling it says so instead.
     pub fn debug_plan(&self) -> String {
         let Some(plan) = &self.execution_plan else {
             return "(not compiled — call compile() first)".to_string();
@@ -237,7 +241,7 @@ impl Scheduler {
         out
     }
 
-    /// Get the conflict reasons between two specific systems.
+    /// The reasons for the dependency edges between two systems, in either direction.
     pub fn conflicts_between(&self, a: SystemId, b: SystemId) -> Vec<&ConflictKind> {
         self.edge_info
             .iter()

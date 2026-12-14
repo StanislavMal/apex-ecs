@@ -192,10 +192,12 @@ impl TickAggregate {
     }
 }
 
+/// The id of an archetype in one world: its index in [`World::archetypes`](crate::World::archetypes).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ArchetypeId(pub(crate) u32);
 
 impl ArchetypeId {
+    /// The archetype with no components, which every world creates first.
     pub const EMPTY: Self = Self(0);
 
     /// Get the internal index (for access to `world.archetypes()`).
@@ -204,6 +206,12 @@ impl ArchetypeId {
     }
 }
 
+/// The storage of one component type in one archetype: the values of all its rows, next to each
+/// other in memory, with the added and changed tick of every row.
+///
+/// The values are untyped bytes laid out as the component type; most accessors are `unsafe` and
+/// trust the caller to name the right type and a row below the length. Read it through
+/// [`Archetype::columns`] and [`ColumnView`] unless you need the raw form.
 pub struct Column {
     pub(crate) component_id: ComponentId,
     pub(crate) data: *mut u8,
@@ -267,6 +275,7 @@ pub struct ColumnView<'a> {
 }
 
 impl<'a> ColumnView<'a> {
+    /// The component type the column stores.
     pub fn id(&self) -> ComponentId {
         self.col.component_id
     }
@@ -280,6 +289,8 @@ impl<'a> ColumnView<'a> {
 }
 
 impl Column {
+    /// An empty column for the component type `info` describes. It allocates nothing until the
+    /// first row.
     pub fn new(info: &ComponentInfo) -> Self {
         Self {
             component_id: info.id,
@@ -495,7 +506,7 @@ impl Column {
 
     /// Stamp the change-tick over a RANGE of rows `[start, end)` (W2-0.5).
     ///
-    /// Used by dense iteration ([`DenseQuery`](crate::query::DenseQuery)): the
+    /// Used by dense iteration ([`DenseQuery`](crate::DenseQuery)): the
     /// contract is "a write slice = the whole range changed". The plain loop is
     /// vectorized by the compiler into a fill.
     ///
@@ -559,7 +570,7 @@ impl Column {
     ///
     /// `push` is the FRESH-value path (spawn / insert of a new component):
     /// added-tick == change-tick == `tick`. To move a row between archetypes
-    /// while preserving ticks see [`push_moved`](Self::push_moved).
+    /// while preserving ticks see `push_moved_ticks`.
     ///
     /// # Safety
     /// `src` must point to an initialized value of the column's component type
@@ -871,7 +882,7 @@ impl Column {
             .unwrap_or(Tick::ZERO)
     }
 
-    /// Pointer to the tick array — for zero-cost Changed<T> query.
+    /// Pointer to the tick array — for zero-cost `Changed<T>` query.
     /// `TickCell` is `#[repr(transparent)]` over `Tick`, so the base pointer is
     /// a valid `*const Tick` over the whole buffer.
     #[inline]
@@ -928,10 +939,19 @@ impl Drop for Column {
 /// [`Archetype::column_of`] entry of a component the archetype does not have.
 const NO_COLUMN: u16 = u16::MAX;
 
+/// All the entities that have exactly the same set of component types, and their components.
+///
+/// Each component type has its own [`Column`]; an entity is one row across the columns, and its
+/// row in [`entities`](Self::entities) is the same row in every column. An archetype that loses
+/// all its entities stays allocated and is reused when the set appears again.
 pub struct Archetype {
+    /// The archetype's id: its index in the world's archetype list.
     pub id: ArchetypeId,
+    /// The component types of the archetype, sorted by id.
     pub component_ids: SmallVec<[ComponentId; 8]>,
+    /// One column per component type, in the order of [`component_ids`](Self::component_ids).
     pub columns: Vec<Column>,
+    /// The entity of every row, in row order.
     pub entities: Vec<Entity>,
     /// `ComponentId.0` -> its column, [`NO_COLUMN`] where the archetype has no such component;
     /// sized to the largest id present + 1, so an id past the end is absent too.
@@ -942,11 +962,24 @@ pub struct Archetype {
     /// memory: two bytes for every id up to the largest one present - what bevy's tables pay for
     /// the same answer.
     column_of: Box<[u16]>,
+    /// The archetype an entity moves to when the component is added: a cache the world fills
+    /// on the first such move, so later ones do not search.
     pub add_edges: FxHashMap<ComponentId, ArchetypeId>,
+    /// The archetype an entity moves to when the component is removed; the same cache as
+    /// [`add_edges`](Self::add_edges).
     pub remove_edges: FxHashMap<ComponentId, ArchetypeId>,
 }
 
 impl Archetype {
+    /// An empty archetype of the given component types, with one empty column per type.
+    ///
+    /// `component_infos` must describe the types of `component_ids`, in the same order: the
+    /// columns are built from the infos and looked up by the ids, and nothing checks that they
+    /// agree.
+    ///
+    /// # Panics
+    ///
+    /// If there are 65535 component types or more.
     pub fn new(
         id: ArchetypeId,
         component_ids: SmallVec<[ComponentId; 8]>,
@@ -974,10 +1007,12 @@ impl Archetype {
         }
     }
 
+    /// The number of entities (rows) in the archetype.
     #[inline]
     pub fn len(&self) -> usize {
         self.entities.len()
     }
+    /// Whether the archetype holds no entity.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.entities.is_empty()
@@ -992,6 +1027,7 @@ impl Archetype {
         }
     }
 
+    /// Whether the archetype's set includes the component type.
     #[inline]
     pub fn has_component(&self, component_id: ComponentId) -> bool {
         self.column_index(component_id).is_some()
@@ -1127,19 +1163,16 @@ impl Archetype {
         self.columns.iter().map(|col| ColumnView { col })
     }
 
-    /// Raw column slice — for the apex-scripting query iterator.
+    /// All columns of the archetype, in the order of [`component_ids`](Self::component_ids).
     ///
-    /// # Safety
-    /// The caller must guarantee that:
-    /// - There are no concurrent structural changes during iteration
-    /// - Row indices do not exceed col.len
-    ///
-    /// Used only by `RhaiQueryIter` in a single-threaded context.
+    /// Reading the slice is safe; the `unsafe` accessors of [`Column`] carry their own
+    /// contracts (the right component type, a row below the column's length).
     #[inline]
     pub fn columns_raw(&self) -> &[Column] {
         &self.columns
     }
 
+    /// The entity of every row, in row order.
     pub fn entities(&self) -> &[Entity] {
         &self.entities
     }
@@ -1147,21 +1180,27 @@ impl Archetype {
 
 /// Description of a single archetype chunk for chunk-level parallelism.
 ///
-/// Holds raw pointers to data slices [start, start+len).
-/// SAFETY: used only inside a Rayon scope while the archetype is alive
-/// and no structural changes occur.
+/// A range of rows `[start_row, start_row + len)` of one archetype, with the entities of those
+/// rows. It borrows the archetype's entity list and holds no pointer to the columns.
 pub struct ArchetypeChunk<'a> {
+    /// The entities of the chunk's rows.
     pub entities: &'a [Entity],
+    /// The archetype the rows belong to.
     pub arch_id: ArchetypeId,
     /// Index of the start row within the archetype (for column_index lookup)
     pub start_row: usize,
+    /// The number of rows in the chunk.
     pub len: usize,
 }
 
 /// Split an archetype into fixed-size chunks.
 ///
-/// Returns `entities` slices of length `chunk_size` (the last may be smaller).
-/// Used by `par_for_each` for parallel iteration within a single archetype.
+/// Returns chunks of `chunk_size` rows in row order; the last may be smaller, and an empty
+/// archetype gives none.
+///
+/// # Panics
+///
+/// If `chunk_size` is 0.
 pub fn archetype_chunks(
     arch: &Archetype,
     chunk_size: usize,

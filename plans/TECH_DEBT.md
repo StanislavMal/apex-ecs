@@ -21,6 +21,49 @@
 
 ---
 
+## 🟡 PUBLIC-SURFACE — что из публичного API не должно им быть (найдено при rustdoc, 2026-12-14)
+
+Документирование всего публичного API (DOCS_BOOK Д.8) описало честно и пометило кандидатов на
+сужение; видимость не менялась — это решение о форме API до первого выпуска (после него сужение —
+major). Кандидаты, с причиной:
+- **Диагностика:** модуль `apex_core::idle_probe` (публичен ради планировщика и `apex-bench`) — в
+  `#[doc(hidden)]` или за фичу.
+- **Внутренности запроса:** константы ключа кэша (`KEY_ROLE_*`, `KEY_OR_*`, `KEY_MARKER_BIT`,
+  `IdBuf`), состояния `MaybeState`/`ChangedState`/`AddedState`/`WriteState`, методы `WorldQuery`
+  (`fill_ids`, `fetch_state`, `fetch_item`, …) — пользователю `WorldQuery` нужен только как граница:
+  запечатать; `WorldQuery::is_filter` нигде не вызывается.
+- **Внутренности хранения:** публичные поля `Archetype` (их правка рассинхронизирует частный индекс
+  колонок) и `Archetype::new`, большая часть `Column`, `ArchetypeChunk`/`archetype_chunks` (без
+  вызывающих), мутаторы `EntityAllocator`; `ComponentId(pub u32)` и `Tick(pub u32)` позволяют подделать
+  id и тик.
+- **Связи и ресурсы:** `RelationPair`, `RelationRegistry::new/get_or_register`,
+  `World::relation_registry_mut`, `Resources::new`, `ParallelWorld`/`as_parallel_world` (без
+  пользователей), `AnyEventQueue`, `SystemContext::new` и `unsafe`-конструкторы `SubWorld`.
+- **Планировщик и граф:** `RunCondition` (без пользователей), `SystemFn`, `Stage::new`,
+  `FixedTime::drain_steps`, `Graph::compute_topological_sort`; весь `apex-graph` (единственный
+  пользователь — планировщик; наружу торчит `thunderdome::Index` без реэкспорта).
+- **Скрипты и горячая загрузка:** `ScriptContext` и его методы, `ComponentBinding` (с `unsafe fn`
+  указателями), `SpawnRequest`, `ResourceBinding`, `EventBinding`, `DeferredWorldOp`, разбор
+  `iterators::{QueryMode, QueryDesc, parse_query_descs}`, `lua_api::register_globals`, пустой публичный
+  модуль `reflect`; `JsonConfigLoader` и `FileChange` публичны, но не реэкспортированы.
+- **Варианты ошибок, которые никто не создаёт:** `ComponentSerdeError::FormatMismatch`,
+  `SerializationError::DiffError`, `ScriptError::Watcher` — описаны как «сейчас не возвращается»;
+  убрать или начать возвращать.
+
+## 🟢 DOC-INTERNAL-REFS — внутренние ссылки в старой документации (2026-12-14)
+
+Новые описания (Д.8) внутренних ссылок не несут, а в крейтах `apex-scheduler`, `apex-serialization`,
+`apex-scripting`, `apex-hot-reload`, `apex-isolated`, `apex-macros` публичные — вычищены. В
+`apex-core` в старых публичных описаниях остаются коды аудита и кампаний (E7, RT-1/2, A13, W3-1, B4,
+D8b, PE-C4, CTX-READS, «Removed with engine TD-608 (2026-12-17)» и т.п.) — около 360 строк
+документации, часть на приватных элементах. Ссылки `ADR-NNN` допустимы (стабильные цели); коды аудита,
+волны и даты в публичном rustdoc читателю docs.rs ничего не говорят — вычистить до выпуска.
+
+Также до выпуска: derive-макросы генерируют пути `::apex_core` / `::apex_scripting` и не работают
+через фасадный крейт (`apexforge-ecs`, CRATES_IO_RESERVATION часть B) — решить вместе с фасадом.
+
+---
+
 ## 🟡 PERF-PROPOSALS-1212 — остаток внешних предложений по производительности
 
 Предложения 2026-12-12 (`Apex ECS предложения по производительности.md`,

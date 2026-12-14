@@ -29,13 +29,13 @@ and one exclusive system, which can touch anything:
 ```
 
 ```text
-Stage 0 [PARALLEL] (Update) :
+Group 0 [PARALLEL] (Update) :
   - regenerate [par | R:0 W:1]
   - fade [par | R:0 W:1]
   - friction [par | R:0 W:1]
-Stage 1 [parallel/single] (Update) :
+Group 1 [parallel/single] (Update) :
   - movement [par | R:1 W:1]
-Stage 2 [sequential] (Update) :
+Group 2 [sequential] (Update) :
   - census [seq | full &mut World]
 ```
 

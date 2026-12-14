@@ -8,18 +8,16 @@
 //! ```ignore
 //! use apex_scheduler::conditions;
 //!
-//! sched.add_auto_system("movement", movement)
-//!     .run_if(conditions::resource_exists::<GameState>())
-//!     .run_if(conditions::resource_equals(GamePhase::Playing));
-//!
-//! // A typed condition on a plain-fn system:
 //! sched.add_systems(
 //!     StageLabel::Update,
-//!     rebuild_ui.run_if_cond(conditions::resource_changed::<Settings>()),
+//!     (
+//!         movement
+//!             .run_if_cond(conditions::resource_exists::<GameState>())
+//!             .run_if_cond(conditions::resource_equals(GamePhase::Playing)),
+//!         rebuild_ui.run_if_cond(conditions::resource_changed::<Settings>()),
+//!         init.run_if_cond(conditions::run_until(1)),
+//!     ),
 //! );
-//!
-//! sched.add_system("init", init_system)
-//!     .run_if(conditions::run_until(1));
 //! ```
 
 use crate::Condition;
@@ -30,6 +28,7 @@ use apex_core::AccessDescriptor;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// See [`resource_exists`].
 pub struct ResourceExists<T>(PhantomData<T>);
 
 impl<T> Clone for ResourceExists<T> {
@@ -47,10 +46,12 @@ impl<T: Send + Sync + 'static> Condition for ResourceExists<T> {
     }
 }
 
+/// The system runs while the world has a resource `T`.
 pub fn resource_exists<T: Send + Sync + 'static>() -> ResourceExists<T> {
     ResourceExists(PhantomData)
 }
 
+/// See [`resource_equals`].
 pub struct ResourceEquals<T> {
     value: T,
 }
@@ -74,6 +75,7 @@ impl<T: Send + Sync + 'static + PartialEq> Condition for ResourceEquals<T> {
     }
 }
 
+/// The system runs while resource `T` equals `value`; `false` while the world has no `T`.
 pub fn resource_equals<T: Send + Sync + 'static + PartialEq>(value: T) -> ResourceEquals<T> {
     ResourceEquals { value }
 }
@@ -157,6 +159,7 @@ pub fn resource_added<T: Send + Sync + 'static>() -> ResourceAdded<T> {
     ResourceAdded(PhantomData)
 }
 
+/// See [`any_with_component`].
 pub struct AnyWithComponent<T>(PhantomData<T>);
 
 impl<T> Clone for AnyWithComponent<T> {
@@ -177,10 +180,12 @@ impl<T: Component> Condition for AnyWithComponent<T> {
     }
 }
 
+/// The system runs while at least one entity has component `T`.
 pub fn any_with_component<T: Component>() -> AnyWithComponent<T> {
     AnyWithComponent(PhantomData)
 }
 
+/// See [`run_until`].
 pub struct RunUntil {
     limit: u32,
     counter: AtomicU32,
@@ -193,6 +198,10 @@ impl Condition for RunUntil {
     }
 }
 
+/// The system runs on the first `limit` checks of this condition, then never again.
+///
+/// It counts the frames it is checked on: placed after another condition that was false, it
+/// is not checked and does not count (see [`ConditionTree`](crate::ConditionTree)).
 pub fn run_until(limit: u32) -> RunUntil {
     RunUntil {
         limit,
@@ -200,6 +209,7 @@ pub fn run_until(limit: u32) -> RunUntil {
     }
 }
 
+/// See [`every_n_frames`].
 pub struct EveryNFrames {
     n: u32,
     counter: AtomicU32,
@@ -212,13 +222,23 @@ impl Condition for EveryNFrames {
     }
 }
 
+/// The system runs on every `n`-th check of this condition, starting with the first.
+///
+/// Like [`run_until`] it counts the checks, not the frames.
+///
+/// # Panics
+///
+/// When `n` is 0: "every zeroth frame" has no meaning, and a condition that quietly ran once
+/// and never again would hide the mistake.
 pub fn every_n_frames(n: u32) -> EveryNFrames {
+    assert!(n > 0, "every_n_frames(0): n must be at least 1 - every_n_frames(1) runs on every frame");
     EveryNFrames {
         n,
         counter: AtomicU32::new(0),
     }
 }
 
+/// The condition that holds when `cond` does not; the same as [`Condition::not`].
 pub fn not<C: Condition>(cond: C) -> crate::NotCondition<C> {
     cond.not()
 }

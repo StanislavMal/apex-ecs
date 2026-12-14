@@ -1,53 +1,41 @@
-//! apex-scheduler — a hybrid system scheduler.
+//! The system scheduler of ApexForge_ECS: it decides when each system runs.
 //!
-//! # Improvements over the previous version
+//! A [`Scheduler`] holds systems, each in a stage of the frame ([`StageLabel`]). Every system
+//! declares what it touches - components, resources and events - and from those declarations
+//! the scheduler builds a plan. Within a stage a system that writes data runs before the systems
+//! that read it, systems that write the same data run in the order they were added, and systems
+//! that share nothing form groups that may run at the same time on several threads. An
+//! exclusive system (`&mut World`) runs alone. Between two stages the commands of the stage that
+//! ended are applied and its events are moved, so the next stage sees both.
 //!
-//! ## 1. `add_auto_system` — register an AutoSystem without a manual access
+//! # Registering
 //!
-//! ```ignore
-//! struct MovementSystem;
-//! impl AutoSystem for MovementSystem {
-//!     type Query = (&Velocity, &mut Position);
-//!     fn run(&mut self, ctx: SystemContext<'_>) {
-//!         ctx.for_each::<Self::Query, _>(|(vel, pos)| {
-//!             pos.x += vel.x;
-//!         });
-//!     }
-//! }
-//! sched.add_auto_system("movement", MovementSystem);
-//! // AccessDescriptor is derived statically — you cannot forget a component
-//! ```
+//! [`Scheduler::add_systems`] takes a stage and one system or a tuple of them:
 //!
-//! ## 2. `ConflictKind` on graph edges — verbose diagnostics
+//! | Kind | Access | Written as |
+//! |---|---|---|
+//! | plain function | derived from its parameters (`Query`, `Res`, `EventReader`, ...) | `fn movement(q: Query<...>)` |
+//! | [`AutoSystem`] | derived from its `Query`, `Resources` and `Events` types | the `system!` macro or a struct |
+//! | exclusive | the whole `&mut World`; runs alone | `fn setup(world: &mut World)`, or [`seq`] |
+//! | closure | an explicit [`AccessDescriptor`](Access) | [`par_access`], [`Scheduler::add_dynamic_system`] |
 //!
-//! `debug_plan_verbose()` shows WHY systems are in different stages:
-//! ```text
-//! Stage 0 [PARALLEL]:
-//!   - physics    [par | R:1 W:2]
-//!   - health     [par | R:0 W:1]
-//!   Conflict: physics -> ai  WriteWrite(Position)
+//! [`IntoScheduleConfigs`] adds the order on top of the one the data implies: `.before(other)`,
+//! `.after(other)` and `.chain()`. [`Scheduler::independent`] accepts either order for two systems
+//! that each write what the other reads.
 //!
-//! Stage 1 [sequential]:
-//!   - commands   [seq | full &mut World]
-//! ```
+//! Run conditions skip a system on some frames: [`SystemConfig::run_if`] takes a closure,
+//! [`SystemConfig::run_if_cond`] a ready-made [`Condition`] from [`conditions`]. The [`states`]
+//! module builds app states on conditions, and [`FixedTime`] runs `StageLabel::FixedUpdate` at a
+//! fixed step.
 //!
-//! ## 3. Incremental graph — adding systems without a full recompute
+//! # Running
 //!
-//! On `add_*_system` the graph is not recomputed immediately.
-//! The topo sort runs lazily on the first `run()` or an explicit `compile()`.
-//! Adding a new system adds only new nodes/edges.
-//!
-//! ## 4. `par_for_each` in SystemContext (in apex-core/world.rs)
-//!
-//! Intra-system parallelism across archetypes via Rayon.
-//!
-//! # System kinds
-//!
-//! | Kind | Access | Use |
-//! |-----|--------|---------------|
-//! | AutoSystem | auto-derived from Query + Resources + Events | recommended |
-//! | FnParSystem | explicit + closure | quick prototypes |
-//! | Sequential | full &mut World | structural changes |
+//! [`Scheduler::compile`] (or [`Scheduler::compile_with_world`], which also learns the type names
+//! for diagnostics) builds the plan and reports cycles and orders that cannot hold;
+//! [`Scheduler::run`] runs one frame, compiling first when the plan is missing.
+//! [`Scheduler::run_sequential`] runs everything on the calling thread. [`Scheduler::debug_plan`]
+//! and [`Scheduler::debug_plan_verbose`] show the plan and why systems were split apart.
+#![warn(missing_docs)]
 
 // The scheduler is high-performance code with internal `unsafe` (ASD, SendPtr,
 // rayon::scope). Some lints are relaxed on purpose (see the similar block in apex-core).
@@ -62,7 +50,9 @@
 )]
 
 pub mod conditions;
+/// Event pipelines: explicit producer-to-consumer order for one event type.
 pub mod pipeline;
+/// Stage labels ([`StageLabel`]) and the groups of a compiled plan ([`Stage`]).
 pub mod stage;
 
 pub use config::{
@@ -75,9 +65,9 @@ pub use fixed::FixedTime;
 pub mod states;
 pub use states::{in_state, init_state, on_enter, on_exit, NextState, State, StateTransitions, States};
 
-/// Prelude — golden-path scheduler API (`use apex_scheduler::prelude::*`).
+/// Prelude — the common scheduler API (`use apex_scheduler::prelude::*`).
 ///
-/// The core ECS golden path is in `apex_core::prelude`; this adds scheduling:
+/// The core ECS API is in `apex_core::prelude`; this adds scheduling:
 /// `Scheduler`, stages, `add_systems` config (`sys`/`seq`/`par`/`par_access` +
 /// `SystemConfig`), run conditions/states, and the fixed-timestep clock.
 pub mod prelude {
@@ -205,39 +195,66 @@ pub use stage::{Stage, StageLabel};
 
 /// The reason for a dependency between two systems in the graph.
 ///
-/// Stored on `dependency_graph` edges for verbose diagnostics.
-/// Lets `debug_plan_verbose()` explain WHY systems
-/// ended up in different stages.
+/// Stored on the edges of the dependency graph, so that
+/// [`Scheduler::debug_plan_verbose`] and [`Scheduler::conflicts_between`] can explain WHY
+/// systems ended up in different groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConflictKind {
-    /// Explicit dependency via `add_dependency()`
+    /// An explicit order: `.before()`, `.after()`, `.chain()`, an event pipeline, or the
+    /// deterministic order [`Scheduler::independent`] lays down.
     Explicit,
-    /// Both write the same component — a Write+Write conflict
-    WriteWrite { component_name: &'static str },
-    /// One writes, the other reads — a Write+Read conflict
-    WriteRead {
+    /// Both write the same component or resource — a Write+Write conflict.
+    ///
+    /// Also used, with the name `<whole-world>`, when one of the systems reads the whole world
+    /// (a `Ctx` parameter) and the other touches any data.
+    WriteWrite {
+        /// The type both systems write.
         component_name: &'static str,
+    },
+    /// One writes, the other reads — a Write+Read conflict; the writer runs first.
+    WriteRead {
+        /// The type one system writes and the other reads.
+        component_name: &'static str,
+        /// The [`SystemId`] value of the writer.
         writer_id: u32,
+        /// The [`SystemId`] value of the reader.
         reader_id: u32,
     },
-    /// Sequential barrier — a system with a full &mut World
+    /// Sequential barrier — an exclusive system with the full `&mut World`.
     SequentialBarrier,
-    /// Two EventWriters of the same event type
-    EventWriteWrite { event_name: &'static str },
-    /// An EventWriter and an EventReader of the same event type
-    EventWriteRead {
+    /// Two writers of the same event type.
+    EventWriteWrite {
+        /// The event type both systems write.
         event_name: &'static str,
+    },
+    /// A writer and a reader of the same event type; the writer runs first.
+    EventWriteRead {
+        /// The event type one system writes and the other reads.
+        event_name: &'static str,
+        /// The [`SystemId`] value of the writer.
         writer_id: u32,
+        /// The [`SystemId`] value of the reader.
         reader_id: u32,
     },
     /// Both systems write components that the other reads
     /// (A writes Pos that B reads, B writes Vel that A reads).
-    BidirectionalWriteRead { a_name: String, b_name: String },
-    /// Two systems read the SAME event type. They must be serialized because each
-    /// `EventReader` mutates the event queue's shared cursor registry on register
-    /// / advance / drop — running them in parallel is a data race (F2). Reader
-    /// parallelism is restored by the per-system cursor model (wave 6).
-    SharedEventReaders { event_name: &'static str },
+    ///
+    /// No order follows from the data, so compiling fails with
+    /// [`SchedulerError::CircularDependency`] until an explicit order or
+    /// [`Scheduler::independent`] picks one.
+    BidirectionalWriteRead {
+        /// The first system, as `system_<id>`.
+        a_name: String,
+        /// The second system, as `system_<id>`.
+        b_name: String,
+    },
+    /// Two systems read the SAME event type. They are serialized because each
+    /// event reader updates the event queue's shared cursor registry; running them
+    /// in parallel would be a data race.
+    SharedEventReaders {
+        /// The event type both systems read.
+        event_name: &'static str,
+    },
 }
 
 impl std::fmt::Display for ConflictKind {
@@ -271,24 +288,40 @@ impl std::fmt::Display for ConflictKind {
 
 // ── SchedulerError ─────────────────────────────────────────────
 
+/// An error building the plan or resolving a system name.
 #[derive(Debug, Error)]
 pub enum SchedulerError {
+    /// The dependency graph has a cycle, so no order satisfies every edge.
     #[error("{cycle_info}")]
-    CircularDependency { cycle_info: String },
+    CircularDependency {
+        /// A readable description: the pairs of systems ordered both ways, and a hint on how to
+        /// order them.
+        cycle_info: String,
+    },
+    /// No system is registered under this name (from `before`/`after`/`chain`/`independent`,
+    /// or a name given to `.before()`/`.after()` and resolved at compile).
     #[error("System '{0}' not found")]
     SystemNotFound(String),
-    /// An explicit ordering (`before`/`after`/`chain`/`add_dependency`/a pipeline) asks
+    /// An explicit ordering (`before`/`after`/`chain`/a pipeline) asks
     /// `earlier` to run before `later`, but `earlier`'s stage runs after `later`'s in the stage
-    /// order (`configure_stages`, or the stage priority) — no plan can honour both (ADR-021).
+    /// order (`configure_stages`, or the stage priority) — no plan can honour both.
     #[error("'{earlier}' is ordered before '{later}', but its stage {earlier_stage} runs after {later_stage}: move one of the systems to another stage, reorder the stages (configure_stages), or drop the ordering")]
     OrderingAgainstStages {
+        /// The system ordered first.
         earlier: String,
+        /// The system ordered second.
         later: String,
+        /// The stage of `earlier`.
         earlier_stage: String,
+        /// The stage of `later`, which runs before `earlier_stage`.
         later_stage: String,
     },
 }
 
+/// The id of a system within the [`Scheduler`] that registered it.
+///
+/// Ids are issued in registration order and never reused, so an id stays valid until its
+/// system is removed. An id means nothing to another scheduler (see [`Scheduler::id`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SystemId(pub u32);
 
@@ -301,7 +334,7 @@ pub struct SystemId(pub u32);
 ///
 /// # Composition
 ///
-/// ```ignore
+/// ```text
 /// // AND — several run_if in a row:
 /// s.run_if(cond_a).run_if(cond_b)        → And([Leaf(a), Leaf(b)])
 ///
@@ -317,8 +350,11 @@ pub struct SystemId(pub u32);
 /// it was CHECKED on: placed after a condition that was false, it is not checked and does not
 /// advance. Put such a condition first when it must count every frame.
 pub enum ConditionTree {
+    /// A single condition.
     Leaf(Box<dyn Fn(&World) -> bool + Send + Sync>),
+    /// Holds when every child holds; an empty `And` always holds.
     And(Vec<ConditionTree>),
+    /// Holds when at least one child holds; an empty `Or` never holds.
     Or(Vec<ConditionTree>),
 }
 
@@ -350,21 +386,35 @@ impl Default for ConditionTree {
     }
 }
 
+/// A boxed run-condition closure, the form a [`ConditionTree::Leaf`] stores.
 pub type RunCondition = Box<dyn Fn(&World) -> bool + Send + Sync>;
 
 // ── Condition Trait ────────────────────────────────────────────
 
+/// A ready-made run condition that declares what it reads.
+///
+/// Pass one to [`SystemConfig::run_if_cond`]. Its [`access`](Self::access) is added to the
+/// system's, so the scheduler orders the system like one that reads the same data. The
+/// conditions of [`conditions`] implement it; a tuple of conditions is a condition that holds
+/// when all of them do.
 pub trait Condition: Send + Sync + 'static {
+    /// Returns `true` when the system should run this frame.
+    ///
+    /// Called on the main thread before the system's group runs, through `&self`: a condition
+    /// that counts keeps its counter in an atomic.
     fn check(&self, world: &World) -> bool;
+    /// The data [`check`](Self::check) reads. The default declares nothing.
     fn access(&self) -> AccessDescriptor {
         AccessDescriptor::new()
     }
+    /// Returns the condition that holds when this one does not.
     fn not(self) -> NotCondition<Self>
     where
         Self: Sized,
     {
         NotCondition(self)
     }
+    /// Boxes the condition as a closure over the world, dropping its declared access.
     fn into_check_fn(self) -> Box<dyn Fn(&World) -> bool + Send + Sync>
     where
         Self: Sized,
@@ -373,6 +423,8 @@ pub trait Condition: Send + Sync + 'static {
     }
 }
 
+/// A condition that holds when the inner one does not; made by [`Condition::not`] or
+/// [`conditions::not`]. It declares the inner condition's access.
 pub struct NotCondition<C: Condition>(pub C);
 
 impl<C: Condition> Condition for NotCondition<C> {
@@ -411,11 +463,14 @@ impl_condition_tuple!(A, B, C, D, E);
 impl_condition_tuple!(A, B, C, D, E, F);
 impl_condition_tuple!(A, B, C, D, E, F, G);
 impl_condition_tuple!(A, B, C, D, E, F, G, H);
+impl_condition_tuple!(A, B, C, D, E, F, G, H, I);
+impl_condition_tuple!(A, B, C, D, E, F, G, H, I, J);
 impl_condition_tuple!(A, B, C, D, E, F, G, H, I, J, K);
 impl_condition_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 
 // ── IntoConditionLeaf — internal dispatch trait ─────────────────
 
+/// The boxed body of an exclusive system: a closure over the whole `&mut World`.
 pub type SystemFn = Box<dyn FnMut(&mut World) + Send>;
 
 // ── SendPtr ────────────────────────────────────────────────────
@@ -517,7 +572,8 @@ const STAGE_HYSTERESIS: f64 = 0.2;
 /// EMA smoothing factor (higher = faster adaptation, noisier).
 const STAGE_EMA_ALPHA: f64 = 0.2;
 
-/// How a stage's SEQ-vs-PAR dispatch is decided (ADR-003).
+/// How the scheduler decides whether a group of parallel systems actually runs on several
+/// threads or on one.
 ///
 /// The explicit user floor (`ChunkConfig::stage_parallel_min_entities`) always
 /// wins under both policies — it is a hard "never parallelize below N" gate.
@@ -526,7 +582,7 @@ const STAGE_EMA_ALPHA: f64 = 0.2;
 pub enum ParallelPolicy {
     /// Default. Once a stage's measured dispatch-time EMA is warm, it fully decides
     /// SEQ vs PAR (measured work supersedes entity count). Cold start falls back to
-    /// the entity heuristic. This is the calibrated, adaptive path — see ADR-003.
+    /// the entity heuristic. The decision adapts to the measured cost of the work.
     #[default]
     CostModel,
     /// Measurement-free fallback: decide SEQ vs PAR purely from entity counts
@@ -808,9 +864,8 @@ impl ParSystem for FnParSystem {
 // ── NonSendSystem (main-thread) ────────────────────────────────
 
 /// A system that MUST run on the main thread because it holds `!Send` state
-/// (e.g. a Lua VM). Unlike [`ParSystem`] it carries NO `Send + Sync` bound, so a
-/// `Scheduler` that stores one is itself `!Send` (create-and-run it on a single
-/// thread — see the scratch note on `stage_cmds`).
+/// (e.g. a Lua VM). Unlike [`ParSystem`] it carries NO `Send + Sync` bound; the scheduler
+/// keeps it in a [`NonSendBox`], which binds it to the thread that registered it.
 ///
 /// The executor never dispatches a NonSend system to a rayon worker: it runs
 /// inline on the main thread. Its declared [`AccessDescriptor`] still drives
@@ -841,6 +896,78 @@ impl NonSendSystem for FnNonSendSystem {
     }
 }
 
+/// A value that need not be `Send`, held by an owner that is: it is reached and dropped only on
+/// the thread that created it. Moving it to another thread moves its bytes and nothing else -
+/// there it can be neither used ([`get_mut`](Self::get_mut) is `None`) nor dropped (it is
+/// leaked), so its `!Send` state is never touched off its own thread.
+struct ThreadBound<T> {
+    value: std::mem::ManuallyDrop<T>,
+    owner: std::thread::ThreadId,
+}
+
+impl<T> ThreadBound<T> {
+    fn new(value: T) -> Self {
+        Self { value: std::mem::ManuallyDrop::new(value), owner: std::thread::current().id() }
+    }
+
+    /// The value, on the thread that created it; `None` on any other.
+    fn get_mut(&mut self) -> Option<&mut T> {
+        (std::thread::current().id() == self.owner).then(|| &mut *self.value)
+    }
+}
+
+impl<T> Drop for ThreadBound<T> {
+    fn drop(&mut self) {
+        if std::thread::current().id() == self.owner {
+            // SAFETY: the value is dropped once, here, on the thread that owns it.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.value) }
+        } else {
+            log::warn!(
+                "a value bound to another thread was dropped here and is leaked instead: dropping it off its own thread could race with its other handles"
+            );
+        }
+    }
+}
+
+// SAFETY: the value is reached (`get_mut`) and dropped only on `owner`, the thread that created
+// it. Another thread holding the `ThreadBound` holds its bytes only, which is sound for any `T`.
+unsafe impl<T> Send for ThreadBound<T> {}
+
+/// A [`NonSendSystem`] bound to the thread that registered it, with its name for the message when
+/// it is run anywhere else. This keeps a [`Scheduler`] `Send` - it can move to another thread
+/// with the rest of a world - while a `!Send` system in it still runs only where it was made.
+pub(crate) struct NonSendBox {
+    system: ThreadBound<Box<dyn NonSendSystem>>,
+    name: String,
+}
+
+impl NonSendBox {
+    fn new(system: Box<dyn NonSendSystem>, name: String) -> Self {
+        Self { system: ThreadBound::new(system), name }
+    }
+
+    /// Run the system.
+    ///
+    /// # Panics
+    ///
+    /// On any thread but the one that registered the system: its state is not `Send`.
+    pub(crate) fn run(&mut self, ctx: SystemContext<'_>) {
+        match self.system.get_mut() {
+            Some(system) => system.run(ctx),
+            None => panic!(
+                "system `{}` is not Send: it runs only on the thread that registered it, but its scheduler was moved to another thread",
+                self.name
+            ),
+        }
+    }
+}
+
+impl NonSendSystem for NonSendBox {
+    fn run(&mut self, ctx: SystemContext<'_>) {
+        NonSendBox::run(self, ctx);
+    }
+}
+
 // ── SystemKind ─────────────────────────────────────────────────
 
 enum SystemKind {
@@ -853,7 +980,7 @@ enum SystemKind {
     /// is declared like `Parallel` (drives conflict detection and stage grouping);
     /// the executor pins its execution to the main thread.
     NonSend {
-        system: Box<dyn NonSendSystem>,
+        system: NonSendBox,
         access: AccessDescriptor,
     },
 }
@@ -990,19 +1117,7 @@ enum OrderEndpoint {
 
 // ── Scheduler ─────────────────────────────────────────────────
 
-/// A hybrid scheduler with a graph-oriented compiler.
-///
-/// # Lifecycle
-///
-/// ```text
-/// add_*_system()    →  systems Vec updated, plan invalidated
-/// compile()         →  graph recomputed, plan ready
-/// run()             →  compile() lazily if needed, then execution
-/// ```
-///
-/// # Incrementality
-///
-/// Which archetypes a system needs (CR-M4).
+/// Which archetypes a system needs.
 ///
 /// Systems with no component accesses (resources/events only) get
 /// the `All` marker instead of a materialized `Vec` of all indices — on large
@@ -1016,9 +1131,24 @@ enum SystemArchetypes {
     Filtered(Vec<usize>),
 }
 
-/// The dependency graph persists between `compile()` calls.
-/// `dirty_systems` tracks systems added since the last compile —
-/// on the next compile only new nodes/edges are added.
+/// The system scheduler: holds systems by stage, builds a plan from what they declare, and runs
+/// the plan once per frame.
+///
+/// # Lifecycle
+///
+/// ```text
+/// add_systems()     →  systems added, plan invalidated
+/// compile()         →  dependency graph updated, plan built
+/// run()             →  compile() if there is no plan, then one frame
+/// ```
+///
+/// The dependency graph persists between `compile()` calls: a compile after adding systems
+/// adds only their nodes and edges. Removing a system or changing the stage order rebuilds it.
+///
+/// A `Scheduler` is `Send`, so it can move to another thread with its world. A system whose
+/// state is not `Send` ([`add_dynamic_nonsend_system`](Self::add_dynamic_nonsend_system)) stays
+/// bound to the thread that registered it: running the scheduler anywhere else panics when it
+/// reaches that system.
 pub struct Scheduler {
     /// Unique within the process (see [`Scheduler::id`]).
     scheduler_id: u64,
@@ -1078,7 +1208,7 @@ pub struct Scheduler {
     edge_info: Vec<GraphEdgeInfo>,
     /// True if systems/dependencies were added since the last compile().
     graph_dirty: bool,
-    /// Pairs of systems with an explicit order (from add_dependency / .before / .after).
+    /// Pairs of systems with an explicit order (from a pipeline, `.before` / `.after` / `.chain`).
     /// The edge points from "earlier" to "later": (a, b) means a before b.
     explicit_orderings: FxHashSet<(SystemId, SystemId)>,
     /// The subset of `explicit_orderings` laid down by `independent()` — a deterministic order
@@ -1142,7 +1272,7 @@ pub struct Scheduler {
     /// again when the world has grown, so a type that appears after the first run is named too.
     type_names_seen: (usize, usize),
 
-    /// Flag: whether to account for Emit<E>/Listen<E> when building the dependency graph.
+    /// Flag: whether to account for `Emit<E>`/`Listen<E>` when building the dependency graph.
     ///
     /// Defaults to `true` — event ordering is guaranteed automatically.
     /// When `false`, behavior matches the state before EventAccessList was introduced:
@@ -1237,15 +1367,16 @@ impl Default for Scheduler {
 /// 2. Component Write+Read (both directions)
 /// 3. Event Write+Write (two Emits of the same event → conflict)
 /// 4. Event Write+Read (Emit + Listen → Emit runs first)
+/// 5. Event Read+Read (two Listen of the same event → serialized, `SharedEventReaders`)
 ///
 /// # Event-ordering guarantee
 /// The Emit(E) → Listen(E) edge guarantees that every sender of event E
 /// runs before any listener of E within a single frame.
-/// Two Listen(E) do not conflict — they may run in parallel.
+/// Two Listen(E) are serialized too: each reader advances its cursor in the one queue.
 ///
 /// # Control
 /// If `event_ordering = false`, the event conflict checks (3, 4)
-/// are skipped — the Emit/Listen order is undefined for the scheduler.
+/// are skipped — the Emit/Listen order is undefined for the scheduler. Check 5 is not.
 ///
 /// Returns (ConflictKind, direction) where direction true means i→j.
 /// If there are no conflicts — None.

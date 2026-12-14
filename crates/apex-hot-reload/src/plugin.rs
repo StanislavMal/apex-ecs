@@ -15,16 +15,32 @@ use crate::{
 
 // ── Errors ────────────────────────────────────────────────────
 
+/// An error of watching, reading or loading a hot-reloaded file.
 #[derive(Debug, thiserror::Error)]
 pub enum HotReloadError {
+    /// The file watcher could not be created, or could not watch the directory.
     #[error("watcher init failed: {0}")]
     WatcherInit(#[from] notify::Error),
 
+    /// A file or directory could not be read. [`HotReloadPlugin::force_reload`] also returns it for an
+    /// [`AssetId`] it has not registered.
     #[error("failed to read file `{path}`: {reason}")]
-    FileRead { path: String, reason: String },
+    FileRead {
+        /// The path that could not be read; for an unknown asset id, `AssetId(n)`.
+        path: String,
+        /// Why it failed.
+        reason: String,
+    },
 
+    /// A file's contents did not load into their type. `PrefabPlugin::reapply_asset` also returns it,
+    /// with the path `unknown`, when the prefab is not loaded or an instance cannot be spawned.
     #[error("failed to deserialize `{path}`: {reason}")]
-    Deserialize { path: String, reason: String },
+    Deserialize {
+        /// The file's path; `unknown` when the error is not about one file.
+        path: String,
+        /// Why it failed.
+        reason: String,
+    },
 }
 
 // ── ConfigLoader ───────────────────────────────────────────────
@@ -46,6 +62,7 @@ pub struct JsonConfigLoader<T: serde::de::DeserializeOwned + Send + Sync + 'stat
 }
 
 impl<T: serde::de::DeserializeOwned + Send + Sync + 'static> JsonConfigLoader<T> {
+    /// A loader for JSON files that hold a `T`.
     pub fn new() -> Self {
         Self { _marker: std::marker::PhantomData }
     }
@@ -85,7 +102,7 @@ impl<T: serde::de::DeserializeOwned + Send + Sync + 'static> Default for JsonCon
 ///
 /// # Lifecycle
 ///
-/// 1. `HotReloadPlugin::new(watch_dir)` — create and start the watcher
+/// 1. `HotReloadPlugin::new(watch_dir, debounce)` — create and start the watcher
 /// 2. `plugin.watch_config::<T>(path, &mut world)` — register a file
 /// 3. In the game loop: `plugin.apply_changes(&mut world)` — apply changes
 ///
@@ -93,9 +110,9 @@ impl<T: serde::de::DeserializeOwned + Send + Sync + 'static> Default for JsonCon
 ///
 /// ```ignore
 /// // setup:
-/// let mut hot = HotReloadPlugin::new("assets/").unwrap();
-/// hot.watch_config::<PhysicsConfig>("assets/physics.json", &mut world)?;
-/// hot.watch_config::<AudioConfig>("assets/audio.json", &mut world)?;
+/// let mut hot = HotReloadPlugin::with_default_debounce(Path::new("assets/"))?;
+/// hot.watch_config::<PhysicsConfig>(Path::new("assets/physics.json"), &mut world)?;
+/// hot.watch_config::<AudioConfig>(Path::new("assets/audio.json"), &mut world)?;
 ///
 /// // game loop:
 /// loop {

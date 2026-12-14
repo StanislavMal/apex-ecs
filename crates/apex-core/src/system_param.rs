@@ -166,7 +166,7 @@ impl<'w, T: Send + Sync + 'static> ResMut<'w, T> {
     /// `ptr` is valid for `'w`; the scheduler guarantees exclusive access.
     /// Change detection is BLIND through this constructor (no tick cell): nothing is
     /// stamped, and [`is_changed`](Self::is_changed) / [`is_added`](Self::is_added) answer
-    /// `false`. World/context fetch paths use [`from_raw_parts`](Self::from_raw_parts).
+    /// `false`. World/context fetch paths use `from_raw_parts`, which carries the tick cell.
     pub unsafe fn from_ptr(ptr: *mut T) -> Self {
         Self {
             ptr,
@@ -319,8 +319,9 @@ pub struct EventReader<'w, T: Send + Sync + 'static> {
 
 impl<'w, T: Send + Sync + 'static> EventReader<'w, T> {
     /// Create a reader with a fresh cursor (owns it — frees it on drop).
-    /// # Panics
-    /// Panics if events of type T are not registered.
+    ///
+    /// The fresh cursor starts at the beginning of the readable buffer, so the reader sees every
+    /// event in it.
     pub fn new(events: &'w mut Events<T>) -> Self {
         let cursor = events.add_reader();
         Self {
@@ -376,6 +377,7 @@ impl<'w, T: Send + Sync + 'static> EventReader<'w, T> {
         self.as_slice().len()
     }
 
+    /// Whether there is no unread event.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
@@ -425,6 +427,7 @@ impl<'w, T: Send + Sync + 'static> EventWriter<'w, T> {
         }
     }
 
+    /// Send an event; it becomes readable at the next event update.
     #[inline]
     pub fn send(&mut self, event: T) {
         unsafe {
@@ -432,6 +435,7 @@ impl<'w, T: Send + Sync + 'static> EventWriter<'w, T> {
         }
     }
 
+    /// Send every event of `events`, in order.
     pub fn send_batch(&mut self, events: impl IntoIterator<Item = T>) {
         unsafe {
             (*self.ptr).send_batch(events);
@@ -498,6 +502,7 @@ pub struct Emit<E: Send + Sync + 'static>(PhantomData<E>);
 /// - `ResWrite<T>` — write access to resource T
 /// - tuples of the above (up to 8 elements)
 pub trait ResourceAccessList {
+    /// The resource reads and writes of the list, for the scheduler's conflict check.
     fn resource_accesses() -> crate::access::AccessDescriptor;
 
     /// One [`ParamAccess`] per resource of the list, for the self-conflict check of the system
@@ -574,6 +579,7 @@ impl_resource_access_list_tuple!(A, B, C, D, E, F, G, H);
 /// - `Emit<E>`   — publishing events E  (write_event)
 /// - tuples of the above (up to 8 elements)
 pub trait EventAccessList {
+    /// The event reads and writes of the list, for the scheduler's conflict check.
     fn event_accesses() -> crate::access::AccessDescriptor;
 
     /// One [`ParamAccess`] per event type of the list, for the self-conflict check of the system
@@ -1204,12 +1210,13 @@ impl_system_param_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 
 /// An extension of WorldQuery — a static R/W access declaration for the scheduler.
 ///
-/// Implemented for &T, &mut T, With<T>, Without<T>, Changed<T>
+/// Implemented for `&T`, `&mut T`, `With<T>`, `Without<T>`, `Changed<T>`
 /// and tuples of them in query.rs.
 ///
 /// It is the basis for `AutoSystem::access()` — it lets the scheduler
 /// obtain an `AccessDescriptor` without manually enumerating components.
 pub trait WorldQuerySystemAccess: WorldQuery {
+    /// The component reads and writes of the query shape, for the scheduler's conflict check.
     fn system_access() -> AccessDescriptor;
 
     /// The shape's entity borrows and the bounds of the entities it visits (`With`/`Without`),
@@ -1357,8 +1364,11 @@ pub trait AutoSystem: Send + Sync {
     #[doc(hidden)]
     const CONTEXT_READS: ContextReads = ContextReads::Checked;
 
+    /// The system's body, run once per scheduled run with its view of the world.
     fn run(&mut self, ctx: crate::world::SystemContext<'_>);
 
+    /// The name the system is registered under: what ordering constraints and diagnostics
+    /// name it by. Defaults to the type's name.
     fn name() -> &'static str
     where
         Self: Sized,
@@ -1378,8 +1388,11 @@ pub trait AutoSystem: Send + Sync {
 /// This replaces the removed `sequential_system!`: a single `system!` macro for
 /// parallel and exclusive systems, the mode chosen by the presence of `&mut World`.
 pub trait ExclusiveSystem: Send + 'static {
+    /// The system's body, run with exclusive access to the whole world.
     fn run(&mut self, world: &mut crate::world::World);
 
+    /// The name the system is registered under: what ordering constraints and diagnostics
+    /// name it by. Defaults to the type's name.
     fn name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
@@ -1418,7 +1431,9 @@ pub struct IsSystemValue;
 /// compiling. A function name never captures a binding. The marker only disambiguates the two
 /// impls; call sites never name it.
 pub trait IntoAutoSystem<Marker> {
+    /// The system this names.
     type System: AutoSystem + 'static;
+    /// The system value: `self` itself, or what the function returns.
     fn into_auto_system(self) -> Self::System;
 }
 
@@ -1446,7 +1461,9 @@ where
 /// `FnMut(&mut World)`), or the function the stateless exclusive `system!` form declares —
 /// `fn name() -> impl ExclusiveSystem` (ADR-022; see [`IntoAutoSystem`] for why a function).
 pub trait IntoExclusiveSystem<Marker> {
+    /// The system this names.
     type System: ExclusiveSystem;
+    /// The system value: `self` itself, or what the function returns.
     fn into_exclusive_system(self) -> Self::System;
 }
 
@@ -1472,7 +1489,8 @@ where
 
 // ── Extract<P> — a Bevy-compatible SystemParam for extract systems ──
 
-/// A Bevy-compatible parameter of extract systems — reads from [`MainWorld`].
+/// A Bevy-compatible parameter of extract systems — reads from
+/// [`MainWorld`](crate::world::MainWorld).
 ///
 /// During the extract stage the render world holds a temporary `MainWorld` resource.
 /// `Extract<P>` transparently applies the inner `SystemParam P` to that world,

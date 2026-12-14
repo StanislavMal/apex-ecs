@@ -30,10 +30,10 @@
 //!
 //! # This is a COPY of the production body — and it says so out loud
 //!
-//! The rungs below re-state the statements of [`World::spawn_at`] because a stage cannot be cut
+//! The rungs below re-state the statements of `World::spawn_at` because a stage cannot be cut
 //! short from outside. Two things keep the copy honest, and both must stay:
 //!
-//! 1. Rung [`REAL`] is not a copy: it calls `World::spawn`. `(REAL − COPY_COMPLETE)` is printed
+//! 1. Rung `REAL` is not a copy: it calls `World::spawn`. `(REAL − COPY_COMPLETE)` is printed
 //!    by the probe and is the divergence of copy from original — a ladder whose top step does not
 //!    meet the real path is not describing the real path.
 //! 2. `ladder_copy_is_observationally_the_real_spawn` (below) asserts that the complete copy
@@ -195,7 +195,9 @@ where
         // Rung 6 — the component bytes. `len` bookkeeping belongs with it and not above it:
         // without it the next row would compute its pointer past the allocation, so a rung that
         // "only writes data" cannot exist.
-        bundle.write_data_into_batch(world, archetype_id, row, tick, &cols);
+        // SAFETY: the columns of `cols` were grown for this row just above; the rungs below set
+        // their ticks and length, as the production spawn does.
+        unsafe { bundle.write_data_into_batch(world, archetype_id, row, tick, &cols) };
         world.write_required_defaults(slot, archetype_id, row, tick, false);
         {
             let arch = &mut world.archetypes[arch_idx];

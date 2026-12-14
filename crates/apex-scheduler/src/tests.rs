@@ -1612,7 +1612,7 @@
     /// name from the target's TYPE — the same name registration uses — so the
     /// edge cannot drift from a rename the way a string literal can. Covers a
     /// plain-fn target and an `AutoSystem` target; string targets stay valid
-    /// (the dynamic editor/script path, ADR-004 Р-3).
+    /// (the dynamic editor/script path, ADR-004 R-3).
     #[test]
     fn config_typed_order_targets() {
         use crate::config::IntoScheduleConfigs;
@@ -3326,9 +3326,8 @@
             .num_threads(4)
             .build()
             .unwrap();
-        // The `Scheduler` is `!Send` (it may hold NonSend main-thread systems), so
-        // construct AND run it INSIDE the install closure — it lives entirely on a
-        // pool thread and never crosses a thread boundary. The closure captures
+        // Construct AND run the `Scheduler` INSIDE the install closure, so it lives entirely
+        // on a pool thread and never crosses a thread boundary. The closure captures
         // only `&mut world` (Send) and the ZST `bump` system.
         pool.install(|| {
             let mut sched = Scheduler::new();
@@ -3349,8 +3348,8 @@
 
     /// B1: a NonSend system holding genuinely `!Send` state (an `Rc`) is stored
     /// and run by the scheduler on the main thread, and its DECLARED write
-    /// persists frame to frame. The `Rc` capture is exactly what forces
-    /// `Scheduler: !Send` — a `Send`-only registration could not accept it.
+    /// persists frame to frame. The `Rc` capture is what a `Send`-only registration could not
+    /// accept; the scheduler binds it to this thread and stays `Send` itself.
     #[test]
     fn nonsend_system_runs_and_writes() {
         #[derive(Component, Clone, Copy)]
@@ -3564,7 +3563,7 @@
         let saw_n = saw.clone();
 
         let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
-        // Scheduler is `!Send` — build AND run it inside the pool context.
+        // Build AND run the scheduler inside the pool context.
         pool.install(move || {
             let mut sched = Scheduler::new();
             // NonSend registered FIRST: under a sequential fallback it would run
@@ -3891,14 +3890,14 @@
         assert_eq!(stage_of(&sched, "read_pos"), stage_of(&sched, "write_hp"));
     }
 
-    // ── ADR-023: события эксклюзивной системы флашатся после её стадии ──────
+    // ── ADR-023: an exclusive system's events are flushed after its stage ──────
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct Blast(u32);
 
-    /// Эксклюзивная система стадии `a` шлёт событие — эксклюзивная система стадии `b` того же
-    /// кадра его читает (руководство §5.2: «события Stage N видны на Stage N+1»). До ADR-023
-    /// событие навсегда оставалось в `pending`: у эксклюзивной системы нет объявленных
-    /// `writes_event`, и флаш стадии его тип пропускал.
+    /// An exclusive system of stage `a` sends an event, and an exclusive system of stage `b` of
+    /// the same frame reads it (events of stage N are visible in stage N+1). Before ADR-023 the
+    /// event stayed in `pending` forever: an exclusive system declares no `writes_event`, so the
+    /// stage flush skipped its type.
     #[test]
     fn exclusive_system_events_reach_the_next_stage() {
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -3920,13 +3919,13 @@
         for frame in 1..=3u32 {
             world.tick();
             sched.run(&mut world);
-            // Каждое событие прочитано ровно один раз, в том же кадре.
-            assert_eq!(SEEN.load(Ordering::SeqCst), frame, "кадр {frame}");
+            // Every event is read exactly once, in the frame it was sent.
+            assert_eq!(SEEN.load(Ordering::SeqCst), frame, "frame {frame}");
         }
     }
 
-    /// Эксклюзивная система, шлющая событие, и параллельная система, объявившая его чтение в
-    /// следующей стадии: событие доходит и до объявленного читателя.
+    /// An exclusive system that sends an event, and a parallel system that declares reading it
+    /// in the next stage: the event reaches the declared reader too.
     #[test]
     fn exclusive_event_reaches_a_declared_reader() {
         use std::sync::atomic::{AtomicU32, Ordering};

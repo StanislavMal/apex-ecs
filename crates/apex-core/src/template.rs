@@ -145,6 +145,7 @@ pub struct TemplateParams {
 }
 
 impl TemplateParams {
+    /// An empty set of parameters.
     pub fn new() -> Self {
         Self {
             params: HashMap::default(),
@@ -277,6 +278,7 @@ pub struct TemplateRegistry {
 }
 
 impl TemplateRegistry {
+    /// An empty registry.
     pub fn new() -> Self {
         Self {
             templates: HashMap::default(),
@@ -324,6 +326,7 @@ impl TemplateRegistry {
         self.templates.len()
     }
 
+    /// Whether no template is registered.
     pub fn is_empty(&self) -> bool {
         self.templates.is_empty()
     }

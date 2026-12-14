@@ -28,7 +28,9 @@ use std::any::TypeId;
 /// - Two readers of the same event type — do NOT conflict
 #[derive(Default, Clone, Debug)]
 pub struct AccessDescriptor {
+    /// Type ids of the components and resources the system reads, each once.
     pub reads: Vec<TypeId>,
+    /// Type ids of the components and resources the system writes, each once.
     pub writes: Vec<TypeId>,
     /// Event types the system reads (TypeId, type_name).
     pub reads_event: Vec<(TypeId, &'static str)>,
@@ -66,10 +68,12 @@ pub struct AccessDescriptor {
 }
 
 impl AccessDescriptor {
+    /// An empty declaration: nothing read or written, no flag set.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Declare reading of the component or resource `T`. Declaring it again changes nothing.
     pub fn read<T: 'static>(mut self) -> Self {
         let tid = TypeId::of::<T>();
         if !self.reads.contains(&tid) {
@@ -78,6 +82,7 @@ impl AccessDescriptor {
         self
     }
 
+    /// Declare writing of the component or resource `T`. Declaring it again changes nothing.
     pub fn write<T: 'static>(mut self) -> Self {
         let tid = TypeId::of::<T>();
         if !self.writes.contains(&tid) {
@@ -146,6 +151,8 @@ impl AccessDescriptor {
         self
     }
 
+    /// This declaration together with `other`: the union of the reads, the writes and the event
+    /// accesses, every flag set in either, and the larger buffer reservation of each event type.
     pub fn merge(mut self, other: &AccessDescriptor) -> Self {
         // O(N+M) deduplication via HashSet instead of O(N²) contains+push
         Self::dedup_push(&mut self.reads, &other.reads);
@@ -236,6 +243,8 @@ impl AccessDescriptor {
         }
     }
 
+    /// Whether the declaration reads and writes nothing: no component, resource or event. The
+    /// flags and the event reservations are not looked at.
     pub fn is_empty(&self) -> bool {
         self.reads.is_empty()
             && self.writes.is_empty()

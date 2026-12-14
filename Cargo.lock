@@ -101,7 +101,6 @@ dependencies = [
 name = "apex-core"
 version = "0.1.0"
 dependencies = [
- "apex-graph",
  "apex-macros",
  "bincode",
  "bitvec",

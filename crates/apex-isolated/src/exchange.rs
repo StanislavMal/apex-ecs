@@ -1,21 +1,18 @@
-//! Cross-world entity transfer with reference remapping (В4 exchange protocol).
+//! Moving entities between worlds with their `Entity` references remapped.
 //!
-//! IsolatedWorld gives *isolation* (each world owns its entities); this module
-//! gives the missing half — a first-class way to **move entities between worlds
-//! while remapping their `Entity` references**, so a fork can be committed back
-//! without hand-rolling identity maps. Both real consumers previously did this
-//! by hand (the renderer stamps a `MainEntity` back-reference; the editor keeps
-//! an `EditorIdMap`); this is the shared, tested primitive underneath.
+//! An [`IsolatedWorld`](crate::IsolatedWorld) owns its entities; this module moves
+//! entities from one world to another and remaps the `Entity` references they hold, so
+//! that a copy forked into another world can later be applied back without hand-written
+//! identity maps.
 //!
-//! It is built ON TOP of the snapshot machinery ([`apex_serialization`]), not a
-//! second implementation: export = snapshot (optionally filtered to a subtree),
-//! import = restore (which already remaps `Entity` fields via E6/`MapEntities`),
-//! apply-back = merge-restore (reuse existing entities by a caller key).
+//! It is built on the snapshot machinery of [`apex_serialization`]: export is a snapshot
+//! (optionally limited to a subtree), import is a restore (which remaps `Entity` fields
+//! through `MapEntities`), and apply-back is a merge-restore that reuses existing entities
+//! found by a caller's key.
 //!
 //! Prerequisite: the source and destination worlds must share the same serde
-//! **schema** (registered component (de)serializers). Use a [`WorldRegistrar`]
-//! (see [`crate::registrar`]) to register both worlds from one recipe instead of
-//! duplicating registrations by hand.
+//! **schema** (registered component (de)serializers). Use a [`WorldRegistrar`](crate::WorldRegistrar) to
+//! register both worlds from one recipe instead of duplicating registrations by hand.
 
 use apex_core::{relations::ChildOf, Entity, World};
 use apex_serialization::{RestoreEntityMap, SerializationError, WorldSerializer, WorldSnapshot};
@@ -74,9 +71,9 @@ pub fn import(
 }
 
 /// Apply `snapshot` back onto `dst`, **reusing** entities the caller's `resolve`
-/// maps to (by an external stable key), and spawning the rest. This is the
-/// golden-path apply-back: a subtree edited in a fork is committed to the source
-/// without duplicating entities — component values land on the SAME entities.
+/// maps to (by an external stable key), and spawning the rest. A subtree edited in a
+/// fork is applied to the source without duplicating entities: component values land
+/// on the SAME entities.
 /// See [`WorldSerializer::restore_merge_with`] for the merge semantics.
 pub fn apply_back(
     dst:      &mut World,

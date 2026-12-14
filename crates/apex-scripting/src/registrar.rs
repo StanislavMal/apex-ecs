@@ -15,7 +15,7 @@
 //!
 //!     fn field_names() -> &'static [&'static str] { &["current", "max"] }
 //!
-//!     fn to_lua<'lua>(&self, lua: &'lua mlua::Lua) -> mlua::Result<mlua::Value<'lua>> {
+//!     fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
 //!         let t = lua.create_table()?;
 //!         t.set("current", self.current)?;
 //!         t.set("max", self.max)?;
@@ -75,7 +75,7 @@ pub trait ScriptableRegistrar: Sized + 'static {
 /// A deferred world mutation: extract the typed value from a Lua value NOW (while
 /// the VM is available) into a `Send` closure that applies it to a `&mut World`
 /// LATER. One code path serves both callers: the monolithic `run()` executes it
-/// directly against its exclusive `&mut World`, while a phase-B script SYSTEM
+/// directly against its exclusive `&mut World`, while a script SYSTEM
 /// queues it on its per-system `Commands` slot (`commands.add`) — applied by the
 /// scheduler after the stage. A builder returning `None` signals a type mismatch
 /// (the Lua value did not convert to the bound type).
@@ -91,7 +91,7 @@ pub struct ResourceBinding {
     /// String type name of the resource.
     pub name: &'static str,
     /// The resource's type: a script system declares reading every bound resource, so the
-    /// scheduler keeps it apart from a system that writes one (CTX-READS).
+    /// scheduler keeps it apart from a system that writes one.
     pub type_id: std::any::TypeId,
     /// Read the resource from `&World` → mlua::Value.
     /// Takes Lua so it can create tables.
@@ -124,13 +124,13 @@ use apex_core::component::ComponentId;
 use crate::context::ComponentBinding;
 use crate::iterators::{QueryDesc, QueryMode};
 
-/// ZST marker-resource token for phase-B script systems.
+/// ZST marker-resource token for script systems.
 ///
 /// Every script system declares a WRITE on it, so the scheduler serializes
 /// script systems against each other — one Lua VM must never run two systems
 /// concurrently — while still parallelizing them against Rust systems with
 /// disjoint access. The exclusivity lives in the access model, not a `Mutex` or
-/// a `Send` fiction (wave 3 §5). Only its `TypeId` participates in conflict
+/// a `Send` fiction. Only its `TypeId` participates in conflict
 /// detection; it is never stored as a real resource.
 pub struct ScriptVm;
 

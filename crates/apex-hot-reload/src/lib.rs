@@ -1,40 +1,40 @@
-//! apex-hot-reload — file watcher + hot reload of assets/configs.
-//!
-//! # Phase 2: Asset Hot Reload
-//!
-//! Reloads configuration and asset files without stopping the world.
-//! Requires no dylib and has no ABI problems — works with any type
-//! implementing `serde::Deserialize`.
+//! Hot reload of data files into a running world: a config edited in a text editor becomes the
+//! new value of its resource, a prefab edited on disk respawns its instances. Nothing restarts
+//! and no code is reloaded - only data, through `serde::Deserialize` or a loader of your own.
 //!
 //! # Architecture
 //!
 //! ```text
-//!   FileWatcher (background thread)
-//!       │  notify::Event (path changed)
+//!   FileWatcher (notify, its own thread)
+//!       │  changed paths, debounced
 //!       ▼
-//!   AssetRegistry::poll_changes() ← called in the game loop
-//!       │  AssetChange { path, asset_id }
+//!   AssetRegistry::process_changes()
+//!       │  AssetChange { id, path } for the registered files
 //!       ▼
-//!   HotReloadPlugin::apply_changes(&mut world)
-//!       │  reloads the file → deserializes → inserts as a Resource
+//!   HotReloadPlugin::apply_changes(&mut world)    ← once a frame, before the scheduler
+//!       │  rereads the file with its loader
 //!       ▼
 //!   World::insert_resource::<T>(new_value)
 //! ```
 //!
+//! [`HotReloadPlugin`] does all of this for configs. For prefabs, [`PrefabPlugin`] takes the
+//! [`AssetChange`]s of a [`FileWatcher`] and an [`AssetRegistry`] of your own.
+//!
 //! # Usage
 //!
 //! ```ignore
-//! let mut hot = HotReloadPlugin::new();
+//! let mut hot = HotReloadPlugin::with_default_debounce(Path::new("assets/"))?;
 //!
-//! // Register the config file as a PhysicsConfig resource
-//! hot.watch_config::<PhysicsConfig>("assets/physics.json", &mut world);
+//! // Load the config file as a PhysicsConfig resource, and keep watching it.
+//! hot.watch_config::<PhysicsConfig>(Path::new("assets/physics.json"), &mut world)?;
 //!
 //! // In the game loop:
 //! loop {
-//!     hot.apply_changes(&mut world);  // < 1µs if there are no changes
+//!     hot.apply_changes(&mut world); // nothing to do when no file changed
 //!     scheduler.run(&mut world);
 //! }
 //! ```
+#![warn(missing_docs)]
 
 pub mod asset_registry;
 pub mod watcher;

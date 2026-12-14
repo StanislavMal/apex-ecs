@@ -35,15 +35,26 @@ pub fn enabled() -> bool {
 pub struct IdleSample {
     /// What ran: `"stage <label>"` for an executor stage, `"par_for_each"` for a query.
     pub label: String,
+    /// The number of tasks the region ran.
     pub tasks: usize,
     /// Workers of the pool, and how many of them ran at least one task.
     pub workers: usize,
+    /// How many workers of the pool ran at least one task.
     pub workers_used: usize,
+    /// Wall time of the region, from its start to its close, in nanoseconds.
     pub wall_ns: u64,
+    /// The time all tasks ran, summed over tasks, in nanoseconds.
     pub busy_ns: u64,
+    /// The span of the longest task, in nanoseconds.
     pub longest_task_ns: u64,
+    /// `busy_ns / (wall_ns x workers)`: 1.0 when every worker of the pool was busy all the time.
     pub efficiency: f64,
+    /// `(last task end - first task end) / wall_ns`. Near 1 for any region of many small tasks,
+    /// idle workers or not; [`worker_tail`](Self::worker_tail) is the measure of idleness.
     pub first_done_tail: f64,
+    /// `(last task end - the moment the first worker ran out of tasks) / wall_ns`: the share of
+    /// the region during which some worker had nothing left to do. A worker that ran no task
+    /// counts as out of work from the start.
     pub worker_tail: f64,
 }
 

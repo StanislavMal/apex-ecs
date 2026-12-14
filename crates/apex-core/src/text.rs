@@ -442,6 +442,8 @@ pub mod non_finite {
         }
     }
 
+    /// Write `value`: as the float itself when it is finite or the format is binary, otherwise
+    /// as the string `"Infinity"`, `"-Infinity"` or `"NaN"`.
     pub fn serialize<F: Float, S: Serializer>(value: &F, s: S) -> Result<S::Ok, S::Error> {
         let v = value.to_f64();
         if v.is_finite() || !s.is_human_readable() {
@@ -455,6 +457,10 @@ pub mod non_finite {
         }
     }
 
+    /// Read what [`serialize`] wrote: from a human-readable format a number or one of the three
+    /// strings, from a binary format the float itself.
+    ///
+    /// Any other string is an error.
     pub fn deserialize<'de, F: Float, D: Deserializer<'de>>(d: D) -> Result<F, D::Error> {
         if !d.is_human_readable() {
             // A binary format is not self-describing: ask for exactly what `serialize` wrote.
@@ -561,7 +567,7 @@ mod tests {
             small: -7,
             big: u64::MAX,
             huge: u128::MAX,
-            letter: 'я',
+            letter: 'é',
             text: "a \"quoted\" line\n".into(),
             unit: (),
             maybe: Some(Inner { a: 0.1, b: Some(-0.0) }),

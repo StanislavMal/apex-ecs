@@ -5,10 +5,10 @@
 //! The `(kind, target)` pair is NOT a component and does not participate in
 //! archetype identity. The truth about relations lives in two world indexes:
 //!
-//! - [`SubjectIndex`]: `entity.index` → set of [`RelationPair`] (kind + target
+//! - `SubjectIndex`: `entity.index` → set of [`RelationPair`] (kind + target
 //!   **in full**, with generation) — backs `has_relation`,
 //!   `target_of`, serialization;
-//! - [`TargetIndex`]: `(kind, target.index)` → subjects — backs
+//! - `TargetIndex`: `(kind, target.index)` → subjects — backs
 //!   `targets_of` (O(children)), `query_relation`/`query_wildcard` and
 //!   **cascade delete on `despawn(target)`**.
 //!
@@ -60,7 +60,9 @@ use crate::{
 /// A single relation of a subject: kind + target in full (index + generation).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RelationPair {
+    /// The index of the relation kind in the world's [`RelationRegistry`].
     pub kind_idx: u32,
+    /// The target entity.
     pub target: Entity,
 }
 
@@ -602,6 +604,15 @@ impl Default for TargetIndex {
 
 // ── RelationKind ───────────────────────────────────────────────
 
+/// A kind of relation between two entities: a `Copy`, zero-sized marker type such as
+/// [`ChildOf`] or [`Owns`].
+///
+/// Two answers define a kind, both `false` by default: whether despawning a target despawns its
+/// subjects ([`cascade_delete_on_target_despawn`](Self::cascade_delete_on_target_despawn)), and
+/// whether a subject holds at most one target of the kind ([`exclusive`](Self::exclusive)).
+///
+/// Make it a zero-sized type: queuing a relation through [`Commands`](crate::Commands) refuses
+/// any other at compile time.
 pub trait RelationKind: Copy + Send + Sync + 'static {
     /// On `despawn(target)` subjects of this kind are despawned cascadingly.
     /// For other kinds the relation is simply cleared from the indexes
@@ -630,6 +641,10 @@ pub type RelationHookFn = fn(&mut crate::world::World, Entity, Entity);
 /// Per-event hook list of one kind (inline for the common 0–1 case).
 type HookList = SmallVec<[RelationHookFn; 1]>;
 
+/// The relation kinds a world knows: an index per kind, its two flags, its name and its hooks.
+///
+/// Read it through [`World::relation_registry`]. A kind gets its index the first time it is
+/// registered or used; the built-in kinds are known to every world from [`World::new`].
 pub struct RelationRegistry {
     type_to_idx: FxHashMap<TypeId, u32>,
     cascade_flags: Vec<bool>,
@@ -652,6 +667,7 @@ pub struct RelationRegistry {
 }
 
 impl RelationRegistry {
+    /// An empty registry, without even the built-in kinds.
     pub fn new() -> Self {
         Self {
             type_to_idx: FxHashMap::default(),
@@ -667,6 +683,7 @@ impl RelationRegistry {
         }
     }
 
+    /// The index of kind `R`, registering it (flags and type name) on first use.
     pub fn get_or_register<R: RelationKind>(&mut self) -> u32 {
         let type_id = TypeId::of::<R>();
         if let Some(&idx) = self.type_to_idx.get(&type_id) {
@@ -768,10 +785,14 @@ impl RelationRegistry {
                 .is_some_and(|h| !h.is_empty())
     }
 
+    /// The index of kind `R`, or `None` if it was never registered.
     pub fn get_idx<R: RelationKind>(&self) -> Option<u32> {
         self.type_to_idx.get(&TypeId::of::<R>()).copied()
     }
 
+    /// Whether despawning a target of the kind at `kind_idx` despawns its subjects.
+    ///
+    /// `false` for an unknown index.
     #[inline]
     pub fn is_cascade(&self, kind_idx: u32) -> bool {
         self.cascade_flags
@@ -780,6 +801,9 @@ impl RelationRegistry {
             .unwrap_or(false)
     }
 
+    /// Whether a subject holds at most one target of the kind at `kind_idx`.
+    ///
+    /// `false` for an unknown index.
     #[inline]
     pub fn is_exclusive(&self, kind_idx: u32) -> bool {
         self.exclusive_flags
@@ -952,6 +976,9 @@ impl World {
         self.flush_hooks();
     }
 
+    /// Remove the relation `(kind, target)` from `subject`, firing the kind's remove hooks.
+    ///
+    /// Does nothing if the relation does not exist.
     pub fn remove_relation<R: RelationKind>(&mut self, subject: Entity, _kind: R, target: Entity) {
         let kind_idx = match self.relations.get_idx::<R>() {
             Some(idx) => idx,
@@ -1350,6 +1377,11 @@ pub(crate) struct RelationArchState<S> {
     pub state: S,
 }
 
+/// Iterator over the subjects of a relation query and their query items, returned by
+/// [`World::query_relation`] and [`World::query_wildcard`].
+///
+/// Yields `(subject, item)`; a subject that does not match `Q` is skipped. The subjects come
+/// grouped by archetype, not in sibling order.
 pub struct RelationIter<'w, Q: WorldQuery> {
     world: &'w World,
     groups: Vec<RelationArchState<Q::State>>,
@@ -1390,6 +1422,10 @@ impl<'w, Q: WorldQuery> Iterator for RelationIter<'w, Q> {
 
 // ── Built-in relation kinds ────────────────────────────────────
 
+/// The hierarchy: the subject is a child of the target.
+///
+/// Exclusive (an entity has one parent) and cascading (despawning a parent despawns its
+/// children, down the whole tree).
 #[derive(Clone, Copy)]
 pub struct ChildOf;
 impl RelationKind for ChildOf {
@@ -1402,10 +1438,15 @@ impl RelationKind for ChildOf {
     }
 }
 
+/// Ownership: the subject owns the target.
+///
+/// Neither exclusive nor cascading: a subject may own many things, and despawning an owned
+/// target only removes the relation.
 #[derive(Clone, Copy)]
 pub struct Owns;
 impl RelationKind for Owns {}
 
+/// A plain link from the subject to the target, neither exclusive nor cascading.
 #[derive(Clone, Copy)]
 pub struct Likes;
 impl RelationKind for Likes {}

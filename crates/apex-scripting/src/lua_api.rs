@@ -1,9 +1,11 @@
 //! Registration of the global Lua functions: `delta_time`, `entity_count`,
-//! `query`, `commit`, `spawn_entity`, `despawn`, `read_resource`,
-//! `write_resource`, `emit_event`, `get_component`, `set_component`, `log`.
+//! `query`, `commit`, `system`, `spawn_entity`, `despawn`, `read_resource`,
+//! `write_resource`, `emit_event`, `get_component`, `set_component`, `print`,
+//! `log` and its levels, `inspect`.
 //!
 //! All functions obtain the context via `lua.app_data_ref::<Rc<RefCell<ScriptContext>>>()`
-//! and work with the world through it within the scope of a `ScriptEngine::run()` call.
+//! and work with the world through it within a `ScriptEngine::run()` call or a script
+//! system's run.
 
 use std::cell::RefCell;
 use std::rc::Rc;

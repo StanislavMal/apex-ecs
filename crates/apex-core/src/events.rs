@@ -10,7 +10,7 @@
 //!   `pending` → `events`, and the old events from `events`
 //!   are dropped (if every reader has read them).
 //! - `update()` is called by the Scheduler after each Stage
-//!   or manually via [`World::flush_all_events`].
+//!   or manually via [`World::flush_all_events`](crate::World::flush_all_events).
 //! - [`EntityEvent<T>`] — an event addressed to a specific entity.
 //! - [`DelayedQueue<T>`] — deferred delivery of events after N ticks.
 //!   Implemented via `BinaryHeap` for O(log N) insertion and O(K log N) flush.
@@ -85,8 +85,8 @@ use crate::entity::Entity;
 /// `send_batch()` take `&mut self`, so they need exclusive access. Through a
 /// shared `&Events<T>` (from several threads) only `send_sync(&self, event)` /
 /// `send_batch_sync` send: they write into `sync_pending` (an internal
-/// `Mutex<Vec<T>>`), whose contents are merged into `pending` on [`update()`]
-/// or an explicit [`flush_sync()`].
+/// `Mutex<Vec<T>>`), whose contents are merged into `pending` on [`update()`](Events::update)
+/// or an explicit `flush_sync()`.
 pub struct Events<T> {
     /// Buffer available for reading (previous tick).
     events: Vec<T>,
@@ -118,6 +118,7 @@ pub struct Events<T> {
 const STARVATION_WARN_TICKS: u32 = 64;
 
 impl<T> Events<T> {
+    /// An empty queue with no readers.
     pub fn new() -> Self {
         Self {
             events: Vec::new(),
@@ -284,11 +285,12 @@ impl<T> Events<T> {
 
     /// Update the buffers: move `pending` into `events`.
     ///
-    /// Called by the Scheduler after each Stage or manually via [`World::flush_all_events`].
+    /// Called by the Scheduler after each Stage or manually via
+    /// [`World::flush_all_events`](crate::World::flush_all_events).
     /// If every reader has read the previous events, the `events` buffer
-    /// is cleared before loading the new one. If not all readers caught up —
-    /// the old events are appended to the end of the new buffer so that
-    /// lagging readers can catch up on them.
+    /// is cleared before loading the new one. If not all readers caught up,
+    /// the old events stay and the new ones are appended after them, so that
+    /// lagging readers can catch up without losing any.
     ///
     /// Also merges `sync_pending` (from `send_sync`) into `pending`.
     pub fn update(&mut self) {
@@ -360,7 +362,8 @@ impl<T> Events<T> {
     /// Iterate over the unread events in the `events` buffer.
     ///
     /// Returns a slice — does not advance the cursor. To advance, call
-    /// [`advance_reader_mut`] or use [`read`] (auto-advance on drop).
+    /// [`advance_reader_mut`](Self::advance_reader_mut) or use [`read`](Self::read)
+    /// (auto-advance on drop).
     #[inline]
     pub fn iter(&self, reader_id: &EventCursor) -> &[T] {
         let idx = reader_id.0 as usize;
@@ -505,6 +508,7 @@ impl<T> Events<T> {
         self.pending.len()
     }
 
+    /// Whether both buffers are empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.events.is_empty() && self.pending.is_empty()
@@ -517,7 +521,9 @@ impl<T> Events<T> {
         if let Some(sync) = self.sync_pending.get() {
             sync.lock().unwrap().clear();
         }
-        self.free_list.clear();
+        // `free_list` is kept: the slots of removed readers stay free. Forgetting them broke the
+        // rule that every empty slot is in the list, and `remove_reader` then trimmed one off
+        // the end, leaving the next new reader an id past the cursors.
         for pos in self.cursors.iter_mut().flatten() {
             *pos = 0;
         }
@@ -807,11 +813,13 @@ pub struct PeekGuard<'q, T> {
 }
 
 impl<T> PeekGuard<'_, T> {
+    /// Slice of the unread events.
     #[inline]
     pub fn as_slice(&self) -> &[T] {
         &self.queue.events[self.start..]
     }
 
+    /// Iterate over the unread events.
     #[inline]
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.as_slice().iter()
@@ -860,6 +868,7 @@ pub struct EntityEvent<T> {
 }
 
 impl<T> EntityEvent<T> {
+    /// An event carrying `data`, addressed to `target`.
     pub fn new(target: Entity, data: T) -> Self {
         Self { target, data }
     }
@@ -938,6 +947,7 @@ impl<T> Ord for DelayedEvent<T> {
 }
 
 impl<T> DelayedQueue<T> {
+    /// An empty queue.
     pub fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
@@ -990,11 +1000,13 @@ impl<T> DelayedQueue<T> {
         self.heap.len()
     }
 
+    /// Whether no event waits for delivery.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.heap.is_empty()
     }
 
+    /// Drop every waiting event without delivering it.
     pub fn clear(&mut self) {
         self.heap.clear();
         self.sequence = 0;
@@ -1016,10 +1028,15 @@ impl<T> Default for DelayedQueue<T> {
 
 /// Trait object for storing queues of different types in the EventRegistry.
 pub trait AnyEventQueue: Any + Send + Sync {
+    /// Make the events sent since the last update readable (see [`Events::update`]).
     fn update(&mut self);
+    /// The queue as `&dyn Any`, to downcast it to its `Events<T>`.
     fn as_any(&self) -> &dyn Any;
+    /// The queue as `&mut dyn Any`, to downcast it to its `Events<T>`.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// Number of events across both buffers (see [`Events::len`]).
     fn len(&self) -> usize;
+    /// Whether [`len`](Self::len) is zero.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -1091,6 +1108,7 @@ impl<T: Send + Sync + 'static> AnyEventQueue for Events<T> {
 /// (no duplicates and no gaps) and the usual flush discipline (per-stage in the
 /// scheduler / `advance_frame()` without it).
 pub struct Removed<T: crate::component::Component> {
+    /// The entity that lost the component (already dead when the loss came from a despawn).
     pub entity: crate::entity::Entity,
     _marker: std::marker::PhantomData<fn() -> T>,
 }
@@ -1351,6 +1369,27 @@ impl Default for EventRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `clear` kept the removed readers' slots empty but forgot that they were free; the next
+    /// `remove_reader` then trimmed such a slot off the end, and a reader added after it got an
+    /// id past the end of the cursors - one that reads nothing, ever.
+    #[test]
+    fn readers_added_after_a_clear_read_every_event() {
+        let mut queue = Events::new();
+        let _first = queue.add_reader();
+        let second = queue.add_reader();
+        let third = queue.add_reader();
+        queue.remove_reader(third);
+        queue.clear();
+        queue.remove_reader(second);
+
+        let a = queue.add_reader();
+        let b = queue.add_reader();
+        queue.send(7);
+        queue.update();
+        assert_eq!(queue.iter(&a), &[7]);
+        assert_eq!(queue.iter(&b), &[7]);
+    }
 
     #[test]
     fn send_and_read() {

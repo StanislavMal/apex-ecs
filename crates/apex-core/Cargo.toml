@@ -9,7 +9,6 @@ default  = []
 cgmath = ["dep:cgmath"]
 
 [dependencies]
-apex-graph = { path = "../apex-graph" }
 
 rustc-hash.workspace  = true
 smallvec.workspace    = true

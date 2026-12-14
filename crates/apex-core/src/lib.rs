@@ -1,3 +1,46 @@
+//! The core of ApexForge_ECS: the world, entities and components, queries, resources, events,
+//! relations, and the system traits the scheduler runs.
+//!
+//! - A [`World`] holds the entities, their components, the resources and the event queues.
+//! - A component is a plain type with `#[derive(Component)]`; entities with the same set of
+//!   components share an archetype, stored column by column.
+//! - A [`Query`] visits the entities that have what it asks for, narrowed by filters such as
+//!   [`With`], [`Without`], [`Changed`] and [`Added`].
+//! - A system is a plain function whose parameters say what it reads and writes ([`Query`],
+//!   [`Res`], [`ResMut`], [`EventReader`], [`EventWriter`], [`Commands`]), or a function written
+//!   with the [`system!`] macro. The `apex-scheduler` crate orders systems into stages and runs
+//!   them in parallel where their access allows.
+//! - Relations link entities without being components: [`ChildOf`] is the hierarchy, and
+//!   [`RelationKind`] declares kinds of your own.
+//!
+//! Most programs need only the prelude: `use apex_core::prelude::*;`.
+//!
+//! ```
+//! use apex_core::prelude::*;
+//!
+//! #[derive(Component)]
+//! struct Position(f32);
+//!
+//! #[derive(Component)]
+//! struct Velocity(f32);
+//!
+//! let mut world = World::new();
+//! let ball = world.spawn((Position(0.0), Velocity(2.0)));
+//! let wall = world.spawn((Position(5.0),));
+//!
+//! // Every entity with both a `Velocity` and a `Position`: the ball, not the wall.
+//! world
+//!     .query_mut::<(&Velocity, &mut Position)>()
+//!     .for_each_mut(|_entity, (velocity, mut position)| position.0 += velocity.0);
+//!
+//! assert_eq!(world.get::<Position>(ball).unwrap().0, 2.0);
+//! assert_eq!(world.get::<Position>(wall).unwrap().0, 5.0);
+//! ```
+//!
+//! The book in the repository's `book/` directory explains every part of the library with
+//! examples that are run as tests.
+#![warn(missing_docs)]
+
 // ── clippy policy ──────────────────────────────────────────────
 // The core is low-level high-performance code with a large amount of internal
 // `unsafe` (storage/archetype/query). The following lints are deliberately
@@ -17,7 +60,7 @@
 // types INSIDE apex-core itself (transform, etc.).
 extern crate self as apex_core;
 
-/// Emit a `log::warn!` at most once per call site (§0.2a "loud, not silent").
+/// Emit a `log::warn!` at most once per call site.
 ///
 /// Misuse paths — operating on a dead entity, an unknown template name, a
 /// dropped component — must be surfaced, but they can recur every frame and
@@ -36,7 +79,7 @@ macro_rules! warn_once {
     }};
 }
 
-/// Report a §0.2a [`Anomaly`](crate::error::Anomaly) through a world's
+/// Report an [`Anomaly`](crate::error::Anomaly) through a world's
 /// [`ErrorHandler`](crate::error::ErrorHandler) — the policy-driven successor to
 /// [`warn_once!`]. The first `$world` argument is anything exposing
 /// `error_handler()` (a `&World` or `&mut World`); the rest describe the
@@ -72,32 +115,47 @@ macro_rules! anomaly {
     }};
 }
 
+/// The access a system declares - what it reads and writes - which the scheduler uses to order
+/// systems and to run them in parallel.
 pub mod access;
+/// Archetypes: the tables that store the entities of one component set, one column per component.
 pub mod archetype;
 pub mod binary;
 pub mod named;
 pub mod text;
 pub mod clock;
+/// Commands: structural changes a system records and the world applies later.
 pub mod commands;
+/// Components: the [`Component`](component::Component) trait, component ids and the registry,
+/// change ticks, and the serialization functions of a component type.
 pub mod component;
 pub mod dense;
+/// Entity ids, their allocation, and their reservation from other threads.
 pub mod entity;
 pub mod error;
 pub mod events;
 pub mod fn_system;
 pub mod idle_probe;
+/// How parallel iteration cuts the rows of a query into chunks for the worker threads.
 pub mod par_utils;
+/// Queries: what a query asks for (`&T`, `&mut T`, [`Maybe`], [`MaybeWrite`]), its filters
+/// ([`With`], [`Without`], [`Changed`], [`Added`], [`Or`]), and the query types that iterate them.
 pub mod query;
 pub mod registrar;
 pub mod relations;
+/// Resources: one value per type stored in the world, with change ticks and serialization.
 pub mod resources;
+/// [`SubWorld`]: the archetypes and rows one parallel task of a system may touch.
 pub mod sub_world;
+/// The [`system!`] macro, which turns a function into a system and derives its access.
 pub mod system_macro;
 pub mod system_param;
 pub mod template;
 pub mod transform;
 pub mod unsafe_world_cell;
 pub mod visibility;
+/// The [`World`]: entities, components, resources, events and relations in one place, and the
+/// operations on them.
 pub mod world;
 
 pub use access::AccessDescriptor;
@@ -142,13 +200,14 @@ pub use world::{
     ArchetypeStats, Bundle, EventCursors, ParallelWorld, QueryState, SystemContext, World,
 };
 
-/// Shortcut for `Default::default()` in struct-update literals (Bevy idiom):
-/// `PbrMaterial { roughness: 0.5, ..default() }` instead of `..Default::default()`.
+/// Shortcut for `Default::default()`, handy in struct-update literals:
+/// `Settings { volume: 0.5, ..default() }` instead of `..Default::default()`.
 #[inline]
 pub fn default<T: Default>() -> T {
     T::default()
 }
 
+/// The names most programs need: `use apex_core::prelude::*;`.
 pub mod prelude {
     // The golden path plus the first-class way of writing a system by hand: the
     // `AutoSystem`/`ExclusiveSystem` traits with their `SystemContext` and the

@@ -12,6 +12,7 @@ use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watche
 /// A file change — arrives from the background watcher thread.
 #[derive(Debug, Clone)]
 pub struct FileChange {
+    /// The path of the changed file.
     pub path: PathBuf,
 }
 
@@ -21,7 +22,7 @@ pub struct FileChange {
 /// `notify` starts an internal OS-watcher thread. Events arrive in the `Sender`
 /// and are read from the `Receiver` in the game loop via `poll()` — without blocking.
 ///
-/// # Debounce (9b)
+/// # Debounce
 /// `notify`'s `Config::with_poll_interval` only affects the polling backend
 /// (`PollWatcher`); the native backends — `ReadDirectoryChangesW` on Windows,
 /// `inotify` on Linux, `FSEvents`/`kqueue` on macOS — ignore it, so there is no
@@ -30,15 +31,18 @@ pub struct FileChange {
 /// invalid file.
 ///
 /// We therefore debounce **manually** in [`poll`](FileWatcher::poll): each raw
-/// event marks its path as *pending* with the time it was first seen, and a
-/// path is only emitted once `now >= first_seen + debounce` — i.e. once it has
-/// stayed quiet for the debounce window. Re-touching a still-pending path
-/// pushes its deadline back, coalescing a burst of writes into a single change.
+/// event marks its path as *pending* with a deadline `debounce` after the event
+/// is seen, and a path is only emitted once `now` reaches its deadline — i.e.
+/// once it has stayed quiet for the debounce window. Re-touching a still-pending
+/// path pushes its deadline back, coalescing a burst of writes into a single change.
+///
+/// Editor temporary files are ignored: names that start with `.` or end with `~`,
+/// `.swp`, `.tmp` or `.bak`.
 pub struct FileWatcher {
     _watcher: RecommendedWatcher, // kept alive
     rx:       Receiver<FileChange>,
     debounce: Duration,
-    /// Paths seen but not yet settled: path → deadline (`first_seen + debounce`).
+    /// Paths seen but not yet settled: path → deadline (`last_seen + debounce`).
     /// A path is emitted by `poll` only once `now` reaches its deadline.
     pending:  HashMap<PathBuf, Instant>,
 }
@@ -88,7 +92,7 @@ impl FileWatcher {
     /// Returns `Vec<FileChange>` — may be empty if there are no changes.
     /// Called every frame from the game loop.
     ///
-    /// Applies the manual debounce (9b): raw events are folded into the pending
+    /// Applies the manual debounce: raw events are folded into the pending
     /// map and only paths that have stayed quiet for `debounce` are emitted.
     pub fn poll(&mut self) -> Vec<FileChange> {
         self.poll_at(Instant::now())
