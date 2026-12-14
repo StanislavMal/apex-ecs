@@ -1410,6 +1410,79 @@ impl RelationKind for Owns {}
 pub struct Likes;
 impl RelationKind for Likes {}
 
+// ── Related<R>: relations read as a system parameter ──────────
+
+/// The relations of kind `R`, read: a system parameter - of a plain-fn system and of `system!` -
+/// for what [`World::targets_of`], [`World::target_of`] and [`World::has_relation`] read.
+///
+/// A system reads relations through it rather than through its context (CTX-READS): a `Ctx`
+/// reads the whole world, so it cannot sit beside a write parameter, and `Related` can. It
+/// declares no access: the relation indices change only through `&mut World` - commands applied
+/// between stages, exclusive systems - never while systems run side by side.
+pub struct Related<'w, R: RelationKind> {
+    world: &'w World,
+    _kind: std::marker::PhantomData<fn() -> R>,
+}
+
+impl<'w, R: RelationKind> Related<'w, R> {
+    /// The relations of the world `ctx` runs in.
+    pub fn from_context(ctx: &crate::world::SystemContext<'w>) -> Self {
+        Self { world: ctx.world(), _kind: std::marker::PhantomData }
+    }
+
+    /// Subjects relating to `target` by `R`, in sibling order (see [`World::targets_of`]).
+    pub fn targets_of(&self, target: Entity) -> impl Iterator<Item = Entity> + 'w {
+        let world = self.world;
+        let subjects: &'w [Entity] = match world.relations.get_idx::<R>() {
+            Some(kind_idx) if world.entities.is_alive(target) => {
+                world.target_index.subjects(kind_idx, target.index)
+            }
+            _ => &[],
+        };
+        subjects.iter().copied()
+    }
+
+    /// The target of the first relation `R` from `subject` (see [`World::target_of`]).
+    pub fn target_of(&self, subject: Entity) -> Option<Entity> {
+        let world = self.world;
+        if !world.entities.is_alive(subject) {
+            return None;
+        }
+        let kind_idx = world.relations.get_idx::<R>()?;
+        world.subject_index.first_with_kind(subject.index, kind_idx).map(|p| p.target)
+    }
+
+    /// `subject` relates to `target` by `R` (see [`World::has_relation`]).
+    pub fn has_relation(&self, subject: Entity, target: Entity) -> bool {
+        let world = self.world;
+        if !world.entities.is_alive(subject) {
+            return false;
+        }
+        let Some(kind_idx) = world.relations.get_idx::<R>() else {
+            return false;
+        };
+        world.subject_index.has(subject.index, RelationPair { kind_idx, target })
+    }
+}
+
+// SAFETY: reads only the relation indices, which nothing changes while systems run side by side
+// (only `&mut World` does): it declares nothing and aliases nothing another parameter borrows.
+unsafe impl<R: RelationKind> crate::system_param::SystemParam for Related<'_, R> {
+    type Item<'w> = Related<'w, R>;
+    type State = ();
+    fn access() -> crate::access::AccessDescriptor {
+        crate::access::AccessDescriptor::new()
+    }
+    fn param_accesses(out: &mut Vec<crate::access::ParamAccess>) {
+        out.push(crate::access::ParamAccess::named(crate::access::readable_type_name(
+            std::any::type_name::<Self>(),
+        )));
+    }
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Related<'w, R> {
+        Related::from_context(ctx)
+    }
+}
+
 // ── Tests ─────────────────────────────────────────────────────
 
 #[cfg(test)]

@@ -1116,14 +1116,36 @@ pub fn assert_system_params_disjoint<P: SystemParam>(system: &str) {
 }
 
 /// [`assert_system_params_disjoint`] for an [`AutoSystem`]: its query, each of its resources and
-/// each of its event types are its parameters.
+/// each of its event types are its parameters - and the context, when its body reads the whole
+/// world through it (a `Ctx` parameter of `system!`, [`ContextReads::Whole`]).
 pub fn assert_auto_system_params_disjoint<S: AutoSystem>(system: &str) {
     let mut query = ParamAccess::named(param_name::<S::Query>());
     <S::Query as WorldQuerySystemAccess>::param_access(&mut query);
     let mut params = vec![query];
     <S::Resources as ResourceAccessList>::resource_param_accesses(&mut params);
     <S::Events as EventAccessList>::event_param_accesses(&mut params);
+    if S::CONTEXT_READS == ContextReads::Whole {
+        let mut ctx = ParamAccess::named("Ctx");
+        ctx.read_world();
+        params.push(ctx);
+    }
     crate::access::assert_params_disjoint(system, &params);
+}
+
+/// How the body of an [`AutoSystem`] reads the world through its [`SystemContext`]
+/// (CTX-READS).
+///
+/// [`SystemContext`]: crate::world::SystemContext
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextReads {
+    /// A hand-written body: it may call any safe reader of the context, and each one checks the
+    /// type it reads against what the system declared, panicking at the first undeclared one.
+    Checked,
+    /// The body never sees the context: a `system!` without a `Ctx` parameter.
+    Never,
+    /// The body reads the whole world through a `Ctx` parameter of `system!`: the system declares
+    /// the whole world, and is refused when another of its parameters writes anything.
+    Whole,
 }
 
 // ── AutoSystem ─────────────────────────────────────────────────
@@ -1201,6 +1223,11 @@ pub trait AutoSystem: Send + Sync {
     /// Set by the `system!` macro automatically when it detects `cmd: Cmd`.
     /// Lets `compile()` insert auto-apply sync points.
     const HAS_DEFERRED: bool = false;
+
+    /// How the body reads through its context. `system!` sets it; a hand-written system keeps
+    /// [`ContextReads::Checked`].
+    #[doc(hidden)]
+    const CONTEXT_READS: ContextReads = ContextReads::Checked;
 
     fn run(&mut self, ctx: crate::world::SystemContext<'_>);
 

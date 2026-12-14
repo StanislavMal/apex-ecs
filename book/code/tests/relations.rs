@@ -243,9 +243,9 @@ fn relation_hooks() {
 struct Crews(Vec<usize>);
 
 system! {
-    fn count_crews(ctx: Ctx, ships: (&Knight,), crews: ResMut<Crews>) {
+    fn count_crews(ships: (&Knight,), crew: Related<ChildOf>, crews: ResMut<Crews>) {
         crews.0.clear();
-        ships.for_each(|ship, _| crews.0.push(ctx.targets_of(ChildOf, ship).count()));
+        ships.for_each(|ship, _| crews.0.push(crew.targets_of(ship).count()));
     }
 }
 

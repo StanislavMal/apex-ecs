@@ -59,7 +59,8 @@
 /// | `name: &[E]` / `EventReader<E>` | Listen\<E\> | Read events |
 /// | `name: &mut Vec<E>` / `EventWriter<E>` | Emit\<E\> | Send events (`.send()`) |
 /// | `name: Cmd` | Commands | Deferred structural changes |
-/// | `name: Ctx` | SystemContext | Direct access to the context |
+/// | `name: Related<R>` | (none) | Relations of kind `R`, read: `targets_of`, `target_of`, `has_relation` |
+/// | `name: Ctx` | SystemContext | Direct access to the context: reads the whole world, so the system runs alone and takes no write parameter |
 /// | `__whole: WholeWorld` | NEEDS_WHOLE_WORLD | Global access to all entities |
 ///
 /// # Event readers hold a persistent per-system cursor (F4b)
@@ -277,6 +278,22 @@ macro_rules! __sys_whole_world {
     };
 }
 
+/// `AutoSystem::CONTEXT_READS` of a `system!`: `C` in the accumulator is a `Ctx` parameter (the
+/// body reads the whole world through it), `X` a `WholeWorld` one (only the flag).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __sys_context_reads {
+    ( [] ) => {
+        const CONTEXT_READS: $crate::ContextReads = $crate::ContextReads::Never;
+    };
+    ( [ C $($t:tt)* ] ) => {
+        const CONTEXT_READS: $crate::ContextReads = $crate::ContextReads::Whole;
+    };
+    ( [ X $($t:tt)* ] ) => {
+        $crate::__sys_context_reads!([ $($t)* ]);
+    };
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __sys_has_deferred {
@@ -329,7 +346,8 @@ macro_rules! __sys_compile_error {
             - name: &[E]             — event reader\n  \
             - name: &mut Vec<E>      — event writer (use .send())\n  \
             - cmd: Cmd               — commands\n  \
-            - ctx: Ctx               — SystemContext access\n  \
+            - name: Related<R>       — relations of kind R, read\n  \
+            - ctx: Ctx               — SystemContext access (reads the whole world)\n  \
             - __whole: WholeWorld    — NEEDS_WHOLE_WORLD flag"
         ));
     };
@@ -356,6 +374,7 @@ macro_rules! __system_impl {
             type Resources = ( $( $($r)+ ),* );
             type Events = ( $( $($e)+ ),* );
             $crate::__sys_whole_world!([ $( $whole )* ]);
+            $crate::__sys_context_reads!([ $( $whole )* ]);
             $crate::__sys_has_deferred!([ $( $cmd )* ]);
             fn run(&mut self, $ctx: $crate::SystemContext<'_>) {
                 $( let $slf_name = &mut *self; )*
@@ -386,6 +405,7 @@ macro_rules! __system_impl {
                 type Resources = ( $( $($r)+ ),* );
                 type Events = ( $( $($e)+ ),* );
                 $crate::__sys_whole_world!([ $( $whole )* ]);
+                $crate::__sys_context_reads!([ $( $whole )* ]);
                 $crate::__sys_has_deferred!([ $( $cmd )* ]);
                 fn run(&mut self, $ctx: $crate::SystemContext<'_>) {
                     $( $before )* $( $body )* $( $after )*
@@ -409,7 +429,7 @@ macro_rules! __system_impl {
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let $pname: &$crate::SystemContext<'_> = &$ctx; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
-        @slf: [ $( $slf_name )* ], @whole: [ X ], @cmd: [ $( $cmd )* ],
+        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* C ], @cmd: [ $( $cmd )* ],
     }};
 
     // WholeWorld
@@ -423,7 +443,7 @@ macro_rules! __system_impl {
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* ], @after: [ $( $after )* ],
         @params: [ $( $rest )* ], @body: { $( $body )* },
-        @slf: [ $( $slf_name )* ], @whole: [ X ], @cmd: [ $( $cmd )* ],
+        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* X ], @cmd: [ $( $cmd )* ],
     }};
 
     // F6: a SECOND Query parameter is rejected. All query params accumulate into
@@ -499,6 +519,20 @@ macro_rules! __system_impl {
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( ResWrite<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let mut $pname: $crate::system_param::ResMut<'_, $ty> = unsafe { $ctx.resource_mut_unchecked::<$ty>() }; let _ = &mut $pname; ],
+        @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
+        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
+    }};
+
+    // Related<R> - relations of kind R, read (CTX-READS: they need no `Ctx`)
+    { @head: $head:tt, @ctx: $ctx:ident,
+        @q: [ $( ( $($q:tt)+ ) )* ], @r: [ $( ( $($r:tt)+ ) )* ], @e: [ $( ( $($e:tt)+ ) )* ],
+        @before: [ $( $before:tt )* ], @after: [ $( $after:tt )* ],
+        @params: [ $pname:ident : Related < $ty:ty > , $( $rest:tt )* ],
+        @body: { $( $body:tt )* },
+        @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
+    } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
+        @before: [ $( $before )* let $pname = $crate::Related::<$ty>::from_context(&$ctx); ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
     }};
@@ -631,7 +665,7 @@ macro_rules! __system_impl {
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let $pname: &$crate::SystemContext<'_> = &$ctx; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
-        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
+        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* C ], @cmd: [ $( $cmd )* ],
     }};
 
     // WholeWorld (last)
@@ -645,7 +679,7 @@ macro_rules! __system_impl {
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* ], @after: [ $( $after )* ],
         @params: [], @body: { $( $body )* },
-        @slf: [ $( $slf_name )* ], @whole: [ X ], @cmd: [ $( $cmd )* ],
+        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* X ], @cmd: [ $( $cmd )* ],
     }};
 
     // Query tuple (last)
@@ -700,6 +734,20 @@ macro_rules! __system_impl {
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
         @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( ResWrite<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let mut $pname: $crate::system_param::ResMut<'_, $ty> = unsafe { $ctx.resource_mut_unchecked::<$ty>() }; let _ = &mut $pname; ],
+        @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
+        @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
+    }};
+
+    // Related<R> (last)
+    { @head: $head:tt, @ctx: $ctx:ident,
+        @q: [ $( ( $($q:tt)+ ) )* ], @r: [ $( ( $($r:tt)+ ) )* ], @e: [ $( ( $($e:tt)+ ) )* ],
+        @before: [ $( $before:tt )* ], @after: [ $( $after:tt )* ],
+        @params: [ $pname:ident : Related < $ty:ty > ],
+        @body: { $( $body:tt )* },
+        @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
+    } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ],
+        @before: [ $( $before )* let $pname = $crate::Related::<$ty>::from_context(&$ctx); ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
     }};

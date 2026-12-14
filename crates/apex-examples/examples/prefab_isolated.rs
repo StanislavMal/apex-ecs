@@ -278,7 +278,8 @@ fn main() {
         apex_scheduler::StageLabel::Update,
         apex_scheduler::par_access(
         "ai_damage",
-        access_desc!(write<Health>),
+        // The body reads `String` through its context: declared, or the read panics (CTX-READS).
+        access_desc!(write<Health>, read<String>),
         move |ctx| {
             ai_flag.store(true, Ordering::SeqCst);
 

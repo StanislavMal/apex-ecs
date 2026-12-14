@@ -123,8 +123,10 @@ pairs a despawn clears; by then the entities may be dead.
 
 ## In systems
 
-A `system!` reads relations through its `ctx: Ctx` parameter, which has `targets_of`, `target_of`,
-`has_relation`, `query_relation` and `query_wildcard`. Any system changes them through commands:
+A system reads relations through a `Related<R>` parameter - in `system!` and in a plain function
+alike - which has `targets_of`, `target_of` and `has_relation`. It declares no access: relations
+change only between stages, so reading them never races another system. Any system changes them
+through commands:
 
 ```rust
 {{#include ../code/tests/relations.rs:in_systems}}
@@ -134,7 +136,9 @@ A `system!` reads relations through its `ctx: Ctx` parameter, which has `targets
 {{#include ../code/tests/relations.rs:in_systems_run}}
 ```
 
-An exclusive system has the same methods on its `world`.
+An exclusive system has the same methods on its `world`, and `query_relation` and `query_wildcard`
+besides; so does a `ctx: Ctx` parameter, which reads the whole world (see
+[Systems](systems.md#parameters-of-one-system)).
 
 ## Transforms
 

@@ -70,8 +70,8 @@ error[E0277]: the trait bound `&mut Pos: ReadOnlyWorldQuery` is not satisfied
 note: required by a bound in `SystemContext::<'w>::query_relation`
   --> src/world.rs
    |
-   |     pub fn query_relation<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
-   |                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `SystemContext::<'w>::query_relation`
+   | ...: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `SystemContext::<'w>::query_relation`
 
 error[E0277]: the trait bound `&mut Pos: ReadOnlyWorldQuery` is not satisfied
   --> tests/compile_fail/relation_query_is_read_only.rs:20:44
@@ -95,5 +95,5 @@ error[E0277]: the trait bound `&mut Pos: ReadOnlyWorldQuery` is not satisfied
 note: required by a bound in `SystemContext::<'w>::query_wildcard`
   --> src/world.rs
    |
-   |     pub fn query_wildcard<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
-   |                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `SystemContext::<'w>::query_wildcard`
+   | ...: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `SystemContext::<'w>::query_wildcard`

@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+### Changed — чтения через контекст системы сверяются с её объявленным доступом; `Related<R>` (2026-12-14)
+
+- Безопасные читатели `SystemContext` (`query`, `query_changed`, `query_relation`, `query_wildcard`,
+  `resource`, `try_resource`) в теле, которое получает контекст само, — ручной `AutoSystem`, замыкание
+  `par`/`par_access`, динамическая система (`add_dynamic_system`, `add_dynamic_nonsend_system`), —
+  **сверяют читаемый тип с объявленным доступом** и паникуют с именами системы и типа (`CTX-READS`).
+  Раньше необъявленное чтение шло рядом с параллельной системой, которая этот тип пишет: гонка из
+  безопасного кода (подтверждено пробой). Фильтры `With`/`Without`, `entity_count` и чтение связей
+  объявления не требуют. **Миграция:** объявить читаемое (`type Resources`/`type Query`,
+  `access_desc!(read<T>)`) или весь мир (`NEEDS_WHOLE_WORLD`, `AccessDescriptor::whole_world()`).
+- `ctx: Ctx` в `system!` объявляет весь мир **где бы ни стоял** (последним параметром он не объявлял
+  ничего и шёл рядом с писателями) и **отказывается при регистрации рядом с пишущим параметром**
+  (`ResMut<T>`, `(&mut T,)`): тело читало через `ctx` то, что параметр держал как `&mut` (как `&World`
+  рядом с изменяемым параметром в Bevy). **Миграция:** брать читаемое параметрами — `Res<T>`, запросом,
+  связи — `Related<R>`.
+- Новое: `Related<R>` — параметр чтения связей (`targets_of`, `target_of`, `has_relation`) для `system!` и
+  plain-fn систем, без объявления доступа (связи меняются только через `&mut World`); в прелюдии.
+  `AutoSystem::CONTEXT_READS` (`#[doc(hidden)]`, ставит `system!`) и `ContextReads`;
+  `access::ParamAccess::reads_world`/`read_world`, `ParamOverlap::World`; `world::DeclaredReads` и
+  `SystemContext::with_declared_reads` (`#[doc(hidden)]`, шов планировщика).
+- `SystemContext::world_ref` — `unsafe fn` (отдавал `&World` мимо проверки). Безопасные читатели
+  запросов требуют `Q: WorldQuerySystemAccess` (её реализуют все формы запроса).
+- Скриптинг: скрипт-система объявляет чтение всех ресурсов, привязанных к моменту `register_systems`
+  (`read_resource` может назвать любой из них; раньше скрипт читал ресурс рядом с Rust-системой, которая
+  его пишет). Ресурс, привязанный позже, читается из неё как `nil` с предупреждением.
+  `ResourceBinding` получил поле `type_id`.
+
 ### Changed — параметры одной системы сверяются друг с другом; снята роль `Transformer` конвейера (2026-12-14)
 
 - Система, два параметра которой берут одно значение и хоть один его пишет (два `ResMut<T>`, `Res<T>` +

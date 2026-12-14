@@ -197,7 +197,8 @@ fn the_worlds_window_in_a_stage_survives_a_rebuilt_plan() {
         sched.add_dynamic_system(
             "raw",
             AccessDescriptor::new().read::<Pos>(),
-            move |ctx: SystemContext<'_>| log.lock().unwrap().push(changed_in(ctx.world_ref())),
+            // SAFETY: the runner reads only `Pos`, which it declares.
+            move |ctx: SystemContext<'_>| log.lock().unwrap().push(changed_in(unsafe { ctx.world_ref() })),
         );
 
         frame(&mut sched, &mut world, sequential);

@@ -278,6 +278,9 @@ pub struct ParamAccess {
     pub events_written: Vec<(TypeId, &'static str)>,
     /// The parameter is the system's command buffer (`&mut Commands`).
     pub commands: bool,
+    /// The parameter reads any component of any entity and any resource: the context of a
+    /// `system!` (`Ctx`), whose safe readers can name any type. Bevy's `&World`.
+    pub reads_world: bool,
 }
 
 /// What two parameters of one system both borrow (see [`ParamAccess`]).
@@ -291,6 +294,9 @@ pub enum ParamOverlap {
     Event(&'static str),
     /// Both are the command buffer.
     Commands,
+    /// One reads the whole world (see [`ParamAccess::reads_world`]); the other writes this
+    /// component or resource.
+    World(&'static str),
 }
 
 fn push_entry(list: &mut Vec<(TypeId, &'static str)>, entry: (TypeId, &'static str)) {
@@ -406,6 +412,11 @@ impl ParamAccess {
         push_entry(&mut self.events_written, (TypeId::of::<E>(), std::any::type_name::<E>()));
     }
 
+    /// The parameter reads any component and any resource (see [`reads_world`](Self::reads_world)).
+    pub fn read_world(&mut self) {
+        self.reads_world = true;
+    }
+
     /// No entity visited by `self` is visited by `other`: one requires a component the other
     /// excludes.
     pub fn entities_disjoint(&self, other: &ParamAccess) -> bool {
@@ -418,6 +429,16 @@ impl ParamAccess {
     pub fn overlap_with(&self, other: &ParamAccess) -> Option<ParamOverlap> {
         if self.commands && other.commands {
             return Some(ParamOverlap::Commands);
+        }
+        // A reader of the whole world meets every write, whatever entities the writer visits;
+        // two readers of it share nothing mutable.
+        if self.reads_world != other.reads_world {
+            let writer = if self.reads_world { other } else { self };
+            if let Some(&(_, name)) =
+                writer.components_written.first().or(writer.resources_written.first())
+            {
+                return Some(ParamOverlap::World(name));
+            }
         }
         if let Some(name) =
             first_shared(&self.resources_written, &other.resources_read, &other.resources_written)
@@ -483,6 +504,13 @@ pub fn param_overlap_message(system: &str, a: &ParamAccess, b: &ParamAccess, wha
         ParamOverlap::Commands => (
             "are both the command buffer".to_string(),
             "Take `Commands` once",
+        ),
+        ParamOverlap::World(name) => (
+            format!(
+                "meet: one reads the whole world through the context, the other writes {}",
+                named(name, "what it declares")
+            ),
+            "Take what the body reads as parameters instead of the context (`Res<T>`, a query, `Related<R>` for relations)",
         ),
     };
     format!(

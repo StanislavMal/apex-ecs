@@ -575,6 +575,9 @@ struct AutoSystemAdapter<S: AutoSystem> {
     /// survive across frames (the adapter is stored by the scheduler). Installed
     /// into the `SystemContext` per run.
     cursors: apex_core::EventCursors,
+    /// CTX-READS: what a hand-written body may read through its context
+    /// (`AutoSystem::CONTEXT_READS`).
+    declared: Option<Box<apex_core::world::DeclaredReads>>,
 }
 
 impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
@@ -588,11 +591,19 @@ impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
     }
 
     fn run(&mut self, ctx: SystemContext<'_>) {
-        let world = ctx.world_ref();
+        // SAFETY: only the adapter touches the world through it - the cursors of the event types
+        // the system declared.
+        let world = unsafe { ctx.world_ref() };
         // F4b: install this system's persistent cursor store. SAFETY: `cursors` is
         // owned by `self` (alive for the whole run) and an event-reading system is
         // forced single-task (`stateful`), so no other task aliases the store.
         let ctx = unsafe { ctx.with_event_cursors(std::ptr::addr_of_mut!(self.cursors)) };
+        // CTX-READS: a hand-written body checks every safe read of its context against what it
+        // declared. SAFETY: the box lives in `self` for the run and never changes after it is built.
+        let ctx = match &self.declared {
+            Some(d) => unsafe { ctx.with_declared_reads(&**d) },
+            None => ctx,
+        };
         self.inner.run(ctx);
         // Running is reading - also for a declared reader the body never built.
         // SAFETY: a declared event read conflicts with every other access to that
@@ -620,7 +631,6 @@ impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
 
 struct FnParSystem {
     func: Box<dyn FnMut(SystemContext<'_>) + Send + Sync>,
-    #[allow(dead_code)]
     access: AccessDescriptor,
     /// The event types a plain-fn system reads through its `EventReader<E>`
     /// parameters - built on every run, so a cursor declared for them before the
@@ -634,6 +644,10 @@ struct FnParSystem {
     /// The access declares event reads: install `cursors` (such a system is never
     /// row-split, so one task holds `self`).
     reads_events: bool,
+    /// CTX-READS: the body receives the raw context (`par`, `par_access`, a dynamic system), so
+    /// its safe reads are checked against `access` (see [`checked`](Self::checked)). `None` for a
+    /// plain-fn system, whose body sees only its parameters.
+    declared: Option<Box<apex_core::world::DeclaredReads>>,
 }
 
 impl FnParSystem {
@@ -650,7 +664,21 @@ impl FnParSystem {
         reads: Vec<(TypeId, &'static str)>,
     ) -> Self {
         let reads_events = !access.reads_event.is_empty() || !reads.is_empty();
-        Self { func, access, reads, cursors: apex_core::EventCursors::default(), reads_events }
+        Self {
+            func,
+            access,
+            reads,
+            cursors: apex_core::EventCursors::default(),
+            reads_events,
+            declared: None,
+        }
+    }
+
+    /// Check every safe read the body makes through its context against the declared access of
+    /// system `name` (CTX-READS).
+    fn checked(mut self, name: &str) -> Self {
+        self.declared = Some(Box::new(apex_core::world::DeclaredReads::new(name, &self.access)));
+        self
     }
 }
 
@@ -662,6 +690,12 @@ impl ParSystem for FnParSystem {
         AccessDescriptor::new()
     }
     fn run(&mut self, ctx: SystemContext<'_>) {
+        // CTX-READS: a hand-written body checks every safe read of its context against what it
+        // declared. SAFETY: the box lives in `self` for the run and never changes after it is built.
+        let ctx = match &self.declared {
+            Some(d) => unsafe { ctx.with_declared_reads(&**d) },
+            None => ctx,
+        };
         if !self.reads_events {
             // A row-split stateless system lands here from several tasks at once:
             // touch nothing of `self` but the closure.
@@ -708,10 +742,15 @@ struct FnNonSendSystem {
     func: Box<dyn FnMut(SystemContext<'_>)>,
     #[allow(dead_code)]
     access: AccessDescriptor,
+    /// CTX-READS: what the runner may read through the context's safe readers.
+    declared: Box<apex_core::world::DeclaredReads>,
 }
 
 impl NonSendSystem for FnNonSendSystem {
     fn run(&mut self, ctx: SystemContext<'_>) {
+        // CTX-READS: a hand-written body checks every safe read of its context against what it
+        // declared. SAFETY: the box lives in `self` for the run and never changes after it is built.
+        let ctx = unsafe { ctx.with_declared_reads(&*self.declared) };
         (self.func)(ctx);
     }
 }

@@ -8,7 +8,8 @@ error: unsupported parameter in system! macro: "mut"
          - name: &[E]             — event reader
          - name: &mut Vec<E>      — event writer (use .send())
          - cmd: Cmd               — commands
-         - ctx: Ctx               — SystemContext access
+         - name: Related<R>       — relations of kind R, read
+         - ctx: Ctx               — SystemContext access (reads the whole world)
          - __whole: WholeWorld    — NEEDS_WHOLE_WORLD flag
  --> tests/compile_fail/system_unsupported_param.rs:4:1
   |

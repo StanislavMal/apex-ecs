@@ -3092,6 +3092,62 @@ impl EventCursors {
     }
 }
 
+/// What a system declared, for the run-time check of its context's safe readers (CTX-READS).
+///
+/// The scheduler runs systems side by side by what they DECLARE. A body that receives the raw
+/// [`SystemContext`] - a hand-written `AutoSystem`, a `par_access` closure, a dynamic system - can
+/// name any type in `ctx.resource::<T>()` or `ctx.query::<Q>()`, and an undeclared read there
+/// raced a parallel system that writes it. Its runner installs this
+/// ([`SystemContext::with_declared_reads`]); every safe reader of the context checks the types it
+/// reads against it and panics naming the system and the type. A `system!` needs no check: its
+/// body reaches the context only through a `Ctx` parameter, which declares the whole world.
+#[doc(hidden)]
+pub struct DeclaredReads {
+    system: String,
+    /// Components and resources the system declared, read or written.
+    ids: Vec<TypeId>,
+    /// The system declared the whole world: it reads anything, and the scheduler runs nothing
+    /// that touches data beside it.
+    whole_world: bool,
+}
+
+impl DeclaredReads {
+    /// The reads `access`, the declared access of system `system`, allows.
+    pub fn new(system: impl Into<String>, access: &crate::access::AccessDescriptor) -> Self {
+        let mut ids = access.reads.clone();
+        ids.extend(access.writes.iter().copied().filter(|t| !access.reads.contains(t)));
+        Self { system: system.into(), ids, whole_world: access.needs_whole_world }
+    }
+
+    #[inline]
+    fn check(&self, id: TypeId, name: &'static str) {
+        if !self.whole_world && !self.ids.contains(&id) {
+            undeclared_read(&self.system, name);
+        }
+    }
+
+    fn check_query<Q: crate::system_param::WorldQuerySystemAccess>(&self) {
+        if self.whole_world {
+            return;
+        }
+        // Filters (`With`/`Without`) read no data: only the components the query borrows count.
+        let mut p = crate::access::ParamAccess::default();
+        Q::param_access(&mut p);
+        for &(id, name) in p.components_read.iter().chain(&p.components_written) {
+            self.check(id, name);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn undeclared_read(system: &str, name: &str) -> ! {
+    panic!(
+        "system `{system}` reads `{}` through its context without declaring it (CTX-READS). The scheduler runs systems side by side by what they declare, so an undeclared read races a system that writes it. Declare it - in the system's `Query`/`Resources` (an `AutoSystem`) or its `AccessDescriptor` (`par_access`, a dynamic system) - or declare the whole world (`NEEDS_WHOLE_WORLD`, `AccessDescriptor::whole_world`).",
+        crate::access::readable_type_name(name)
+    )
+}
+
 pub struct SystemContext<'w> {
     /// The SubWorlds this system sees. Usually one SubWorld, but there may be
     /// several if the system works with multiple groups of archetypes.
@@ -3125,6 +3181,11 @@ pub struct SystemContext<'w> {
     /// `None` for directly-built contexts / non-event systems ⇒ readers fall back
     /// to a fresh transient cursor.
     pub(crate) event_cursors: Option<*mut EventCursors>,
+    /// CTX-READS: what the running system declared, installed by a runner whose body receives this
+    /// context via [`with_declared_reads`](Self::with_declared_reads). The safe readers check every
+    /// type they read against it. `None` - a directly-built context, or a runner whose body sees
+    /// no context (a plain-fn system, a `system!` without `Ctx`) or reads the whole world.
+    pub(crate) declared: Option<*const DeclaredReads>,
 }
 
 unsafe impl Send for SystemContext<'_> {}
@@ -3138,6 +3199,7 @@ impl<'w> SystemContext<'w> {
             deferred_cmds: None,
             inline_cmds: UnsafeCell::new(Commands::new()),
             event_cursors: None,
+            declared: None,
         }
     }
 
@@ -3149,6 +3211,7 @@ impl<'w> SystemContext<'w> {
             deferred_cmds: None,
             inline_cmds: UnsafeCell::new(Commands::new()),
             event_cursors: None,
+            declared: None,
         }
     }
 
@@ -3202,6 +3265,7 @@ impl<'w> SystemContext<'w> {
             deferred_cmds: Some(deferred_cmds),
             inline_cmds: UnsafeCell::new(Commands::new()),
             event_cursors: None,
+            declared: None,
         }
     }
 
@@ -3220,6 +3284,39 @@ impl<'w> SystemContext<'w> {
     pub unsafe fn with_event_cursors(mut self, cursors: *mut EventCursors) -> Self {
         self.event_cursors = Some(cursors);
         self
+    }
+
+    /// CTX-READS: check every safe read of this context against `declared`, the running system's
+    /// declared access - the runner of a body that receives the context installs it.
+    ///
+    /// # Safety
+    /// `declared` points to a [`DeclaredReads`] that outlives the context and is not mutated
+    /// while it is alive.
+    ///
+    /// `#[doc(hidden)]`: an internal scheduler-core seam, not blessed public API.
+    #[doc(hidden)]
+    #[inline]
+    pub unsafe fn with_declared_reads(mut self, declared: *const DeclaredReads) -> Self {
+        self.declared = Some(declared);
+        self
+    }
+
+    /// Panics unless the running system declared `T` (see [`DeclaredReads`]).
+    #[inline]
+    fn check_read<T: 'static>(&self) {
+        if let Some(d) = self.declared {
+            // SAFETY: `with_declared_reads` - alive and unchanged for the context's lifetime.
+            unsafe { &*d }.check(TypeId::of::<T>(), std::any::type_name::<T>());
+        }
+    }
+
+    /// Panics unless the running system declared every component `Q` reads.
+    #[inline]
+    fn check_query<Q: crate::system_param::WorldQuerySystemAccess>(&self) {
+        if let Some(d) = self.declared {
+            // SAFETY: as in `check_read`.
+            unsafe { &*d }.check_query::<Q>();
+        }
     }
 
     /// Get the `Commands` for the current thread. Commands are applied by the
@@ -3265,7 +3362,7 @@ impl<'w> SystemContext<'w> {
 
     /// Get the World (for backward compatibility).
     /// Used for query, resource, and event access.
-    fn world(&self) -> &'w World {
+    pub(crate) fn world(&self) -> &'w World {
         self.sub_worlds[0].world()
     }
 
@@ -3280,9 +3377,14 @@ impl<'w> SystemContext<'w> {
     ///
     /// `#[doc(hidden)]`: an internal scheduler↔runner seam, not blessed public
     /// API (a typed system declares access as parameters instead).
+    ///
+    /// # Safety
+    /// The caller touches through the result only what the running system declared (CTX-READS:
+    /// as a safe fn, `ctx.world_ref().resource::<T>()` read an undeclared `T` past the check of
+    /// the context's own readers, racing a parallel writer of it).
     #[doc(hidden)]
     #[inline]
-    pub fn world_ref(&self) -> &'w World {
+    pub unsafe fn world_ref(&self) -> &'w World {
         self.sub_worlds[0].world()
     }
 
@@ -3293,8 +3395,12 @@ impl<'w> SystemContext<'w> {
     /// Declare mutable access as a system PARAMETER (`q: Query<&mut T>` in the
     /// signature) — the scheduler validates it and serializes conflicts — rather than
     /// reaching for a mutable `ctx.query`.
+    ///
+    /// CTX-READS: in a body that receives the context (a hand-written `AutoSystem`, `par_access`)
+    /// every component `Q` reads must be declared, or this panics naming it.
     #[inline]
-    pub fn query<Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(&self) -> crate::query::Query<'_, '_, Q> {
+    pub fn query<Q: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(&self) -> crate::query::Query<'_, '_, Q> {
+        self.check_query::<Q>();
         // D6: the change-detection base is THIS system's `last_run` (per-system, set by
         // the scheduler), so `Changed<T>` sees everything written since the system last
         // ran — reliable even for a gated system sharing a stage (TD-9 / Bevy parity).
@@ -3325,17 +3431,22 @@ impl<'w> SystemContext<'w> {
         unsafe { crate::query::Query::from_sub_world(&self.sub_worlds[0], last_run) }
     }
 
+    /// [`query`](Self::query) with an explicit change-detection base.
     #[inline]
-    pub fn query_changed<Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
+    pub fn query_changed<Q: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(
         &self,
         last_run: Tick,
     ) -> crate::query::Query<'_, '_, Q> {
+        self.check_query::<Q>();
         // SAFETY: see `query` above (read-only Q).
         unsafe { crate::query::Query::from_sub_world(&self.sub_worlds[0], last_run) }
     }
 
+    /// Resource `T`, read. CTX-READS: in a body that receives the context (a hand-written
+    /// `AutoSystem`, `par_access`) `T` must be declared, or this panics naming it.
     #[inline]
     pub fn resource<T: Send + Sync + 'static>(&self) -> Res<'_, T> {
+        self.check_read::<T>();
         Res(self.world().resource::<T>())
     }
 
@@ -3364,8 +3475,10 @@ impl<'w> SystemContext<'w> {
         }
     }
 
+    /// [`resource`](Self::resource), `None` when there is none; the same check.
     #[inline]
     pub fn try_resource<T: Send + Sync + 'static>(&self) -> Option<Res<'_, T>> {
+        self.check_read::<T>();
         self.world().try_resource::<T>().map(Res)
     }
 
@@ -3547,21 +3660,23 @@ impl<'w> SystemContext<'w> {
     /// through it would be undeclared access (RELATION-QUERY-ALIAS) - declare a
     /// `Query<&mut T>` parameter and reach the subjects by id instead.
     #[inline]
-    pub fn query_relation<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
+    pub fn query_relation<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(
         &self,
         _kind: R,
         target: Entity,
     ) -> crate::relations::RelationIter<'_, Q> {
+        self.check_query::<Q>();
         self.world().query_relation_since::<R, Q>(target, self.last_run)
     }
 
     /// Wildcard query: find all entities with any relation of kind `R` that also
     /// have components `Q`. `Q` only reads (see [`query_relation`](Self::query_relation)).
     #[inline]
-    pub fn query_wildcard<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
+    pub fn query_wildcard<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(
         &self,
         _kind: R,
     ) -> crate::relations::RelationIter<'_, Q> {
+        self.check_query::<Q>();
         self.world().query_wildcard_since::<R, Q>(self.last_run)
     }
 

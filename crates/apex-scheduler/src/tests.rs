@@ -4012,7 +4012,8 @@
         struct Awake9(bool);
         const N: usize = 60_000; // past the 2-system threshold of 25 000 per system
         fn changed(ctx: &SystemContext<'_>) -> usize {
-            ctx.world_ref().query::<(&P9, Changed<P9>)>().iter().count()
+            // SAFETY: reads only `P9`, which both systems declare.
+            unsafe { ctx.world_ref() }.query::<(&P9, Changed<P9>)>().iter().count()
         }
         let mut world = World::new();
         for _ in 0..N {

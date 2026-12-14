@@ -42,7 +42,8 @@ Other parameters bring resources, events and commands:
 | `name: &[E]` or `name: EventReader<E>` | events of type `E`, read |
 | `name: &mut Vec<E>` or `name: EventWriter<E>` | events of type `E`, sent with `.send(...)` |
 | `name: Cmd` | commands: structural changes applied later |
-| `name: Ctx` | the system's context, for what the other parameters do not cover |
+| `name: Related<R>` | relations of kind `R`, read (see [Relations](relations.md#in-systems)) |
+| `name: Ctx` | the system's context, for what the other parameters do not cover; it reads the whole world |
 
 Three rules of the macro, all checked by the compiler:
 
@@ -95,6 +96,17 @@ term) on one, `Without<M>` on the other. No entity is in both, so no value is bo
 `Changed<T>` and `Added<T>` read the change ticks a `&mut T` writes, so beside a writer of `T` they
 need the same separation. An `Or` keeps entities apart only by what every one of its branches
 requires.
+
+`ctx: Ctx` can read any resource and any component, so it counts as a read of the whole world. The
+scheduler runs such a system alone, and it may not have a parameter that writes anything - take
+what the body reads as parameters instead:
+
+```rust
+{{#include ../code/tests/systems.rs:ctx_whole_world}}
+```
+
+A hand-written `AutoSystem`, whose `run` gets the context itself, is checked as it runs: reading
+through the context a resource or a component the system does not declare panics, naming both.
 
 ## Registering
 

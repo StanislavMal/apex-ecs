@@ -734,7 +734,9 @@ world.query::<&Position>()
 > **Внутри систем** запросы декларируются параметром `q: Query<…>` (плановщик выдаёт `Query` над
 > per-system SubWorld — индексы архетипов предвычислены, вызов не делает ни аллокаций, ни локов).
 > Read-only-доступ есть и через `ctx.query::<Q>()` (`Q: ReadOnlyWorldQuery`); для мутаций объявляйте
-> `Query<&mut T>`-параметр, а не тянитесь за `ctx` (см. §6).
+> `Query<&mut T>`-параметр, а не тянитесь за `ctx` (см. §6). В теле, которое получает `ctx` само (ручной
+> `AutoSystem`, `par`/`par_access`, динамическая система), каждая читаемая через `ctx` компонента должна
+> быть объявлена — иначе паника с именами системы и типа (CTX-READS, §6.7).
 >
 > **Незарегистрированные компоненты.** Каждая форма запроса вносит в список ids ровно своё число записей;
 > не зарегистрированный ещё компонент кодируется сентинелом `ComponentId::INVALID`. Следствия: обязательная
@@ -1774,16 +1776,24 @@ system! {
         events: &[CollisionEvent],               // event reader (биндится EventReader'ом)
         out: &mut Vec<DamageEvent>,              // event writer (.send())
         cmd: Cmd,                                // commands (отложенные)
-        ctx: Ctx,                                // SystemContext
+        crew: Related<ChildOf>,                  // связи вида ChildOf (чтение)
         __whole: WholeWorld,                     // NEEDS_WHOLE_WORLD
     ) {
         for ev in events.iter() { /* ... */ }
         out.send(DamageEvent { target: e, amount: 10.0 });
         cmd.despawn(e);
-        log::info!("Entities: {}", ctx.entity_count());
+        log::info!("Crew of {:?}: {}", e, crew.targets_of(e).count());
     }
 }
 ```
+
+`ctx: Ctx` в этот набор не входит: контекст читает **весь мир** (любой ресурс и любую компоненту), поэтому
+система с `Ctx` объявляет весь мир — планировщик не ставит её рядом ни с одной системой, у которой есть
+доступ, — и **не может иметь пишущего параметра**: `Ctx` рядом с `ResMut<T>` или `(&mut T,)` отказывается
+при регистрации (CTX-READS, как `&World` рядом с изменяемым параметром в Bevy). Где стоит `Ctx` среди
+параметров — не важно (раньше `Ctx` последним параметром не объявлял ничего и шёл рядом с писателем того,
+что читал). Что тело читает через `ctx`, берите параметрами: ресурс — `Res<T>`, сущности — запросом,
+связи — `Related<R>`.
 
 #### Система со состоянием
 
@@ -1862,7 +1872,8 @@ unit-структуру `pilot`, и такие привязки не компи�
 | `name: &[E]` / `EventReader<E>` | `Listen<E>` | чтение событий |
 | `name: &mut Vec<E>` / `EventWriter<E>` | `Emit<E>` | запись событий (`.send()`) |
 | `name: Cmd` | `const HAS_DEFERRED = true` | отложенные команды, не конфликтует |
-| `name: Ctx` | *(none)* | `&SystemContext` |
+| `name: Related<R>` | *(none — связи меняются только между стадиями)* | связи вида `R`, чтение |
+| `name: Ctx` | `NEEDS_WHOLE_WORLD`, `CONTEXT_READS = Whole` | `&SystemContext`; читает весь мир, пишущие параметры рядом — отказ |
 | `__whole: WholeWorld` | `const NEEDS_WHOLE_WORLD = true` | весь SubWorld (без ASD-чанков) |
 | `world: &mut World` | **ExclusiveSystem (FULL)** | **только один**; не комбинируется с другими |
 | `s: &mut Self` (+ `struct {…}`) | состояние системы | с/без дефолтов |
@@ -2441,6 +2452,16 @@ sched.set_deterministic_spawn(true);
 > планировщику, поэтому идёт через `#[doc(hidden)]`-методы `*_unchecked` — `unsafe fn` (UNCHECKED-ESCAPES):
 > их можно звать ТОЛЬКО когда доступ уже объявлен (типами `AutoSystem` или `access_desc!`) и никакое
 > другое заимствование того же значения из `ctx` не живо, иначе это гонка или два `&mut`.
+>
+> **Чтение через `ctx` тоже сверяется с объявленным (CTX-READS).** Планировщик ставит системы рядом по
+> тому, что они ОБЪЯВИЛИ; необъявленное чтение через `ctx.resource`/`ctx.query` шло рядом с системой,
+> которая это пишет. Теперь в теле ручного `AutoSystem`, `par`/`par_access`-замыкания и динамической
+> системы каждый безопасный читатель (`query`, `query_changed`, `query_relation`, `query_wildcard`,
+> `resource`, `try_resource`) проверяет тип по объявленному доступу и паникует с именем системы и
+> типа. Фильтры `With`/`Without` данных не читают и объявления не требуют; `entity_count` и чтение связей
+> (`targets_of`, `target_of`, `has_relation`) — тоже. Объявить всё сразу — `NEEDS_WHOLE_WORLD = true`
+> (`AccessDescriptor::whole_world()`): система читает что угодно и идёт одна. `#[doc(hidden)]`
+> `world_ref` (отдаёт `&World` мимо проверки) — `unsafe fn`.
 
 `SystemContext` даёт read-only доступ к Query, ресурсам и событиям; write-доступ — через
 declared-access escape (`*_unchecked`).
@@ -2915,30 +2936,35 @@ for (entity, hp) in world.query_wildcard::<ChildOf, &Health>(ChildOf) {
 
 ### 8.4 Relations через `system!` макрос
 
-Внутри `system!` Relations доступны через параметры `ctx: Ctx` (чтение) и `cmd: Cmd` (запись):
+Внутри `system!` связи читаются параметром `Related<R>`, пишутся через `cmd: Cmd`. `Related` не объявляет
+доступа — индексы связей меняются только через `&mut World` (команды между стадиями, эксклюзивные
+системы), — поэтому стоит рядом с любыми пишущими параметрами. В plain-fn системе — тот же
+`Related<R>`.
 
 ```rust
 system! {
     fn parent_system(
-        ctx: Ctx,
+        roots: (&Root,),
+        children: Related<ChildOf>,
+        owners: Related<Owns>,
         cmd: Cmd,
-        q: (&mut Position,),
+        speed: ResMut<Speed>,
     ) {
-        // Чтение:
-        for child in ctx.targets_of(ChildOf, root) {
-            if ctx.has_relation(child, Owns, root) {
-                cmd.remove_relation(child, Owns, root);
+        roots.for_each(|root, _| {
+            for child in children.targets_of(root) {
+                // Чтение и запись связей в одной системе:
+                if owners.has_relation(child, root) {
+                    cmd.remove_relation(child, Owns, root);
+                }
             }
-        }
-        // Запрос с компонентами:
-        let iter = ctx.query_relation::<ChildOf, &Position>(ChildOf, parent);
-        for (entity, pos) in iter { /* ... */ }
-
-        // Запись:
-        cmd.add_relation(entity, ChildOf, parent);
+        });
+        speed.0 += 1.0;
     }
 }
 ```
+
+`query_relation`/`query_wildcard` (сущности со связью + их компоненты) есть у `ctx: Ctx` — но `Ctx`
+читает весь мир и не сочетается с пишущими параметрами (§6).
 
 В эксклюзивной системе (`system!` с `world: &mut World`) — те же методы прямо на `world`:
 
@@ -2957,7 +2983,8 @@ system! {
 
 ### 8.5 Чтение Relations через SystemContext / World
 
-Методы доступны как на `SystemContext` (через `ctx: Ctx` в `system!`), так и на `World`:
+Методы доступны на `World`, на `SystemContext` (через `ctx: Ctx` в `system!`) и — `targets_of`,
+`target_of`, `has_relation`, без аргумента вида — на параметре `Related<R>`:
 
 | Метод | Возвращает | Описание |
 |-------|-----------|----------|
@@ -4881,7 +4908,8 @@ generation entity не участвует — НЕ использовать дл
 
 **Параллельная** (`impl AutoSystem`) — параметры:
 `q: (&A, &mut B)` (Write→`Mut<T>`, нужен `mut`-биндинг), `q: &A`, `name: Res<T>`, `name: ResMut<T>`,
-`name: &[E]`, `name: &mut Vec<E>`, `name: Cmd`, `name: Ctx`, `__whole: WholeWorld`.
+`name: &[E]`, `name: &mut Vec<E>`, `name: Cmd`, `name: Related<R>`, `name: Ctx` (весь мир, без пишущих
+параметров), `__whole: WholeWorld`.
 
 **Эксклюзивная** (`impl ExclusiveSystem`, FULL access, alone) — параметр `world: &mut World`
 (**только он**, не комбинируется с другими). Регистрация — bare-идентификатором в
@@ -5152,7 +5180,7 @@ end
 | `commit(entity)` | — | Записать изменения Write-компонентов обратно в ECS |
 | `spawn_entity(components)` | — | Создать entity с компонентами (отложенно, **не возвращает индекс**) |
 | `despawn(entity_id)` | — | Уничтожить entity по id-строке `"index:generation"` (напр. `despawn(entity.entity)`) |
-| `read_resource("TypeName")` | `→ table` | Прочитать ресурс (Lua таблица) |
+| `read_resource("TypeName")` | `→ table` | Прочитать ресурс (Lua таблица). Скрипт-система объявляет чтение всех ресурсов, привязанных к моменту `register_systems`, — планировщик разводит её с Rust-системой, которая такой ресурс пишет; ресурс, привязанный позже, из неё читается как `nil` с предупреждением (CTX-READS) — перерегистрируйте системы |
 | `write_resource("TypeName", value)` | — | Записать ресурс (отложенно) |
 | `emit_event("TypeName", value)` | — | Отправить событие (отложенно) |
 | `log(msg)`/`print(msg)` | — | Логирование в `log::info!` |

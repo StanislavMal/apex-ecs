@@ -72,6 +72,22 @@ fn chase_apart(mut hunters: Query<&mut Position, Without<Player>>, prey: Query<&
 }
 // ANCHOR_END: param_apart
 
+// ANCHOR: ctx_whole_world
+// `Ctx` reads the whole world, so it may not sit beside a parameter that writes.
+system! {
+    fn census(ctx: Ctx, frames: ResMut<Frames>) {
+        frames.0 = ctx.entity_count() as u32;
+    }
+}
+
+// What the body reads, taken as a parameter instead: every entity, through a query.
+system! {
+    fn census_by_query(all: (Entity,), frames: ResMut<Frames>) {
+        frames.0 = all.iter().count() as u32;
+    }
+}
+// ANCHOR_END: ctx_whole_world
+
 // ANCHOR: stateful
 system! {
     struct Counter {
@@ -165,6 +181,16 @@ fn parameters_of_one_system_may_not_borrow_one_value() {
     });
     assert!(refused.is_err(), "`chase` is refused when it is registered");
     // ANCHOR_END: param_refused
+
+    let refused = std::panic::catch_unwind(|| {
+        Scheduler::new().add_systems(StageLabel::Update, census);
+    });
+    assert!(refused.is_err(), "`census` reads the whole world beside a write");
+    let (mut counted, _, _) = world();
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, census_by_query);
+    scheduler.run(&mut counted);
+    assert_eq!(counted.resource::<Frames>().0, 2);
 
     let mut world = World::new();
     let player = world.spawn((Position { x: 10.0, y: 0.0 }, Player));

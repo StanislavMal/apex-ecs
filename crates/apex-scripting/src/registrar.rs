@@ -90,6 +90,9 @@ pub type DeferredWorldOp = Box<dyn FnOnce(&mut apex_core::World) + Send>;
 pub struct ResourceBinding {
     /// String type name of the resource.
     pub name: &'static str,
+    /// The resource's type: a script system declares reading every bound resource, so the
+    /// scheduler keeps it apart from a system that writes one (CTX-READS).
+    pub type_id: std::any::TypeId,
     /// Read the resource from `&World` → mlua::Value.
     /// Takes Lua so it can create tables.
     pub read:   fn(&mlua::Lua, &apex_core::World) -> mlua::Result<mlua::Value>,

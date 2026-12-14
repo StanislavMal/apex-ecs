@@ -372,7 +372,10 @@ impl Scheduler {
         if !access.reads_event.is_empty() {
             access.stateful = true;
         }
-        let adapter = AutoSystemAdapter { inner: system, cursors: apex_core::EventCursors::default() };
+        let declared = (S::CONTEXT_READS == apex_core::ContextReads::Checked)
+            .then(|| Box::new(apex_core::world::DeclaredReads::new(name.clone(), &access)));
+        let adapter =
+            AutoSystemAdapter { inner: system, cursors: apex_core::EventCursors::default(), declared };
         let index = self.systems.len();
         self.systems.push(SystemDescriptor {
             id,
@@ -535,11 +538,12 @@ impl Scheduler {
         if std::mem::size_of::<F>() > 0 {
             access.stateful = true;
         }
-        let system = FnParSystem::new(Box::new(func), access.clone());
+        let name = name.into();
+        let system = FnParSystem::new(Box::new(func), access.clone()).checked(&name);
         let index = self.systems.len();
         self.systems.push(SystemDescriptor {
             id,
-            name: name.into(),
+            name,
             kind: SystemKind::Parallel {
                 system: Box::new(system),
                 access,
@@ -605,9 +609,10 @@ impl Scheduler {
         // provably confined to a query partition, so it must run single-task.
         access.stateful = true;
         let has_deferred = access.uses_commands;
-        let system = FnParSystem::new(Box::new(runner), access.clone());
+        let name = name.into();
+        let system = FnParSystem::new(Box::new(runner), access.clone()).checked(&name);
         self.push_descriptor(
-            name.into(),
+            name,
             SystemKind::Parallel { system: Box::new(system), access },
             stage_label,
             has_deferred,
@@ -650,9 +655,11 @@ impl Scheduler {
     {
         access.stateful = true;
         let has_deferred = access.uses_commands;
-        let system = FnNonSendSystem { func: Box::new(runner), access: access.clone() };
+        let name = name.into();
+        let declared = Box::new(apex_core::world::DeclaredReads::new(name.clone(), &access));
+        let system = FnNonSendSystem { func: Box::new(runner), access: access.clone(), declared };
         self.push_descriptor(
-            name.into(),
+            name,
             SystemKind::NonSend { system: Box::new(system), access },
             stage_label,
             has_deferred,
@@ -1286,13 +1293,17 @@ impl Scheduler {
                 });
                 self.seq_system_indices.push(index);
             }
-            SystemConfigKind::ParClosure { access, func, reads } => {
+            SystemConfigKind::ParClosure { access, func, reads, checked } => {
                 let access = access.merge(&cfg.condition_access);
+                let mut system = FnParSystem::with_reads(func, access.clone(), reads);
+                if checked {
+                    system = system.checked(&cfg.name);
+                }
                 self.systems.push(SystemDescriptor {
                     id,
                     name: cfg.name,
                     kind: SystemKind::Parallel {
-                        system: Box::new(FnParSystem::with_reads(func, access.clone(), reads)),
+                        system: Box::new(system),
                         access,
                     },
                     after: Vec::new(),

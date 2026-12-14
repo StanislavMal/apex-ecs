@@ -126,12 +126,12 @@ pub use query::{
     QuerySingleError, ReadOnlyWorldQuery, Single, With, Without, WorldQuery,
 };
 pub use registrar::WorldRegistrar;
-pub use relations::{ChildOf, Owns, RelationHookFn, RelationKind};
+pub use relations::{ChildOf, Owns, RelationHookFn, RelationKind, Related};
 pub use resources::{ResourceCodec, Resources, SerializedResource};
 pub use smallvec; // re-exported for #[derive(Bundle)] macro
 pub use sub_world::SubWorld;
 pub use system_param::{
-    AutoSystem, CommandsParam, Emit, EventAccessList, EventReader, EventWriter, ExclusiveSystem,
+    AutoSystem, CommandsParam, ContextReads, Emit, EventAccessList, EventReader, EventWriter, ExclusiveSystem,
     IntoAutoSystem, IntoExclusiveSystem, Listen, QueryParam, RemovedComponents, Res, ResMut,
     ResRead, ResWrite, ResourceAccessList, SystemParam, WorldQuerySystemAccess,
 };
@@ -163,7 +163,7 @@ pub mod prelude {
         Added, ArchetypeFilter, Changed, Maybe, MaybeWrite, Mut, Or, Query, QuerySingleError,
         ReadOnlyWorldQuery, Single, With, Without, WorldQuery,
     };
-    pub use crate::relations::{ChildOf, Owns, RelationKind};
+    pub use crate::relations::{ChildOf, Owns, RelationKind, Related};
     pub use crate::system;
     pub use crate::system_param::{
         AutoSystem, CommandsParam, Emit, EventReader, EventWriter, ExclusiveSystem, Listen,

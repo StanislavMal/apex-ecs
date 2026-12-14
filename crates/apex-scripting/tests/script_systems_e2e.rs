@@ -570,3 +570,86 @@ fn a_lua_changed_filter_reads_its_own_window() {
 
     assert_eq!(seen, vec![2, 0, 0, 1]);
 }
+
+/// CTX-READS: a script system declares reading the resources bound when it is registered, so the
+/// scheduler keeps it apart from a Rust system writing one. A resource bound AFTER it was
+/// registered is not declared: the read is refused loudly (`nil` and a warning) rather than racing
+/// a writer the scheduler cannot see.
+#[test]
+fn a_script_system_reads_only_the_resources_bound_when_it_was_registered() {
+    let script = r#"
+        system{
+            name = "bump",
+            query = {"Read:Position"},
+            fn = function()
+                local s = read_resource("Score")
+                if s ~= nil then
+                    s.value = s.value + 1
+                    write_resource("Score", s)
+                end
+            end,
+        }
+    "#;
+    for bound_before in [true, false] {
+        let mut world = World::new();
+        let mut engine = ScriptEngine::new();
+        world.register_scriptable::<Position>(&mut engine);
+        world.spawn((Position { x: 0.0, y: 0.0 },));
+        world.insert_resource(Score { value: 1 });
+        if bound_before {
+            world.register_scriptable_resource::<Score>(&mut engine);
+        }
+        engine.load_script_str("bump", script).expect("script must compile");
+        let mut sched = Scheduler::new();
+        engine.register_systems(&mut sched);
+        if !bound_before {
+            world.register_scriptable_resource::<Score>(&mut engine);
+        }
+        sched.run(&mut world);
+        let expected = if bound_before { 2 } else { 1 };
+        assert_eq!(
+            world.resource::<Score>().value,
+            expected,
+            "bound before registration: {bound_before}"
+        );
+    }
+}
+
+fn writes_score(mut score: ResMut<Score>) {
+    score.value += 100;
+}
+
+/// CTX-READS: the declared read keeps a script system out of the stage of a Rust system that
+/// writes a resource it may read. Without it the two shared a stage: the script read `Score` on the
+/// main thread while a worker wrote it.
+#[test]
+fn a_script_system_is_kept_apart_from_a_writer_of_a_bound_resource() {
+    let mut world = World::new();
+    let mut engine = ScriptEngine::new();
+    world.register_scriptable::<Position>(&mut engine);
+    world.register_scriptable_resource::<Score>(&mut engine);
+    world.spawn((Position { x: 0.0, y: 0.0 },));
+    world.insert_resource(Score { value: 1 });
+    engine
+        .load_script_str(
+            "reader",
+            r#"
+            system{
+                name = "reader",
+                query = {"Read:Position"},
+                fn = function() local s = read_resource("Score") end,
+            }
+            "#,
+        )
+        .expect("script must compile");
+    let mut sched = Scheduler::new();
+    sched.add_systems(apex_scheduler::StageLabel::Update, writes_score);
+    engine.register_systems(&mut sched);
+    sched.compile_with_world(&world).unwrap();
+    let stages = sched.stages().expect("compiled");
+    assert!(
+        stages.iter().all(|s| s.system_ids.len() == 1),
+        "the script system shares a stage with the writer of `Score`: {}",
+        sched.debug_plan()
+    );
+}

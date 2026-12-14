@@ -66,6 +66,8 @@ pub(crate) struct ScriptSystemDecl {
 pub(crate) struct DeclaredAccess {
     pub reads:  Vec<ComponentId>,
     pub writes: Vec<ComponentId>,
+    /// Resources the system declared reading: the ones bound when it was registered.
+    pub resources: Vec<std::any::TypeId>,
 }
 
 // ── ComponentBinding ───────────────────────────────────────────
@@ -237,8 +239,13 @@ impl ScriptContext {
 
     /// Install the running script system's declared component access. While set,
     /// `query`/`commit` refuse any component not declared (§0.2a).
-    pub(crate) fn set_declared_access(&mut self, reads: Vec<ComponentId>, writes: Vec<ComponentId>) {
-        self.declared = Some(DeclaredAccess { reads, writes });
+    pub(crate) fn set_declared_access(
+        &mut self,
+        reads: Vec<ComponentId>,
+        writes: Vec<ComponentId>,
+        resources: Vec<std::any::TypeId>,
+    ) {
+        self.declared = Some(DeclaredAccess { reads, writes, resources });
     }
 
     /// Clear the declared access (back to the unrestricted monolith default).
@@ -452,6 +459,17 @@ impl ScriptContext {
         type_name: &str,
     ) -> Option<mlua::Value> {
         let binding = self.resource_bindings.get(type_name)?;
+        // CTX-READS: a script system declared the resources bound when it was registered; one
+        // bound later is scheduler-blind - refuse loudly (§0.2a), as `get_component` does.
+        if let Some(d) = &self.declared {
+            if !d.resources.contains(&binding.type_id) {
+                log::warn!(
+                    "read_resource: '{}' was bound after the script system was registered, so the system does not declare it - register the systems again",
+                    type_name
+                );
+                return None;
+            }
+        }
         let world = self.world_ref();
         (binding.read)(lua, world).ok()
     }
@@ -523,6 +541,7 @@ mod tests {
         let mut ctx = ScriptContext::new();
         ctx.add_resource_binding(ResourceBinding {
             name:  "Score",
+            type_id: std::any::TypeId::of::<u32>(),
             read:  dummy_resource_read,
             defer_write: dummy_resource_defer,
         });

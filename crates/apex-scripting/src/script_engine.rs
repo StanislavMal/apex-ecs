@@ -257,6 +257,7 @@ impl ScriptEngine {
     {
         let binding = ResourceBinding {
             name: T::type_name_str(),
+            type_id: std::any::TypeId::of::<T>(),
             read: |lua: &mlua::Lua, world: &World| -> mlua::Result<mlua::Value> {
                 let res = world.try_resource::<T>()
                     .ok_or_else(|| mlua::Error::runtime(format!("resource '{}' not found", T::type_name_str())))?;
@@ -594,23 +595,42 @@ impl ScriptEngine {
             let fn_key = decl.fn_key;
             let read_ids = access.read_ids;
             let write_ids = access.write_ids;
+            // CTX-READS: `read_resource(name)` may name any bound resource, and a script system
+            // runs beside Rust systems - declare reading every one bound now, so a writer of
+            // one is kept apart. A resource bound later is refused at the read.
+            let resource_reads: Vec<std::any::TypeId> =
+                self.ctx.borrow().resource_bindings.values().map(|b| b.type_id).collect();
+            let mut descriptor = access.descriptor;
+            for &t in &resource_reads {
+                if !descriptor.reads.contains(&t) {
+                    descriptor.reads.push(t);
+                }
+            }
             let sys_name = decl.name.clone();
 
             let sys_id = scheduler.add_dynamic_nonsend_system(
                 decl.name,
-                access.descriptor,
+                descriptor,
                 move |sys_ctx: apex_core::world::SystemContext<'_>| {
                     // The runtime-declared runner: install the world (SHARED) and
                     // the declared access, run the Lua fn (its query/commit go
                     // through the declared-cell path), then clean up.
-                    let world = sys_ctx.world_ref();
+                    // SAFETY: the script reads and writes the world only through the
+                    // declared-cell path (`query`/`commit`/`get_component`) and the bound
+                    // resources, each checked against the access installed below - the access
+                    // this system declared.
+                    let world = unsafe { sys_ctx.world_ref() };
                     {
                         let mut c = ctx.borrow_mut();
                         // SAFETY: the pointer set from `&World` is read back ONLY as
                         // `&World` (the query/commit declared-cell path) — never as
                         // `&mut World`; the parallel stage holds only `&World`.
                         unsafe { c.set_world_ptr(world); }
-                        c.set_declared_access(read_ids.clone(), write_ids.clone());
+                        c.set_declared_access(
+                            read_ids.clone(),
+                            write_ids.clone(),
+                            resource_reads.clone(),
+                        );
                         c.set_change_window(sys_ctx.last_run());
                     }
 

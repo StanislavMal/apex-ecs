@@ -55,7 +55,7 @@ Prelude = минимальный набор для золотого пути. Ad
 (`Read`/`Write`/`&T`/`&mut T`/`With`/`Without`/`Maybe`/`MaybeWrite`/`Changed`/`Added`/`Or`) +
 `WorldQuery`/`ReadOnlyWorldQuery`/`ArchetypeFilter`; `Res`/`ResMut`; `EventReader`/`EventWriter`;
 `World`/`SystemContext`; `add_systems`+конфиг-ordering; relations-сахар (`ChildOf`/`Owns`/
-`RelationKind`); `default()`. **Плюс маркеры AutoSystem/`system!`** — это первоклассный путь
+`RelationKind`/`Related`); `default()`. **Плюс маркеры AutoSystem/`system!`** — это первоклассный путь
 авторинга систем, не внутренняя кухня: `AutoSystem`/`SystemParam`/`ExclusiveSystem`,
 `ResRead`/`ResWrite` (`type Resources`), `Listen`/`Emit` (`type Events`), `QueryParam`,
 `CommandsParam`, `RemovedComponents`.

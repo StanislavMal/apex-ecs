@@ -30,6 +30,10 @@ pub(crate) enum SystemConfigKind {
         /// Event types the body reads on every run (a plain fn's `EventReader<E>`
         /// parameters); empty for a closure with a hand-declared access.
         reads: Vec<(std::any::TypeId, &'static str)>,
+        /// The body receives the raw context (`par`, `par_access`): its safe reads are checked
+        /// against the declared access (CTX-READS). `false` for a plain fn, which sees only its
+        /// parameters.
+        checked: bool,
     },
 }
 
@@ -161,13 +165,23 @@ impl SystemConfig {
         struct Adapter<S: AutoSystem> {
             inner: S,
             cursors: apex_core::EventCursors,
+            /// CTX-READS: what a hand-written body may read through its context.
+            declared: Option<Box<apex_core::world::DeclaredReads>>,
         }
         impl<S: AutoSystem + 'static> ParSystem for Adapter<S> {
             fn access() -> AccessDescriptor { unreachable!() }
             fn run(&mut self, ctx: SystemContext<'_>) {
-                let world = ctx.world_ref();
+                // SAFETY: only the adapter touches the world through it - the cursors of the
+                // event types the system declared.
+                let world = unsafe { ctx.world_ref() };
                 // F4b: install the persistent cursor store (single-task ⇒ no alias).
                 let ctx = unsafe { ctx.with_event_cursors(std::ptr::addr_of_mut!(self.cursors)) };
+                // CTX-READS: a hand-written body checks every safe read of its context against what it
+                // declared. SAFETY: the box lives in `self` for the run and never changes after it is built.
+                let ctx = match &self.declared {
+                    Some(d) => unsafe { ctx.with_declared_reads(&**d) },
+                    None => ctx,
+                };
                 self.inner.run(ctx);
                 // Running is reading (see `AutoSystemAdapter::run`).
                 unsafe { self.cursors.finish_run(world) };
@@ -181,10 +195,12 @@ impl SystemConfig {
                 self.cursors.take_all()
             }
         }
+        let declared = (S::CONTEXT_READS == apex_core::ContextReads::Checked)
+            .then(|| Box::new(apex_core::world::DeclaredReads::new(name.clone(), &access)));
         Self {
             name,
             kind: SystemConfigKind::Auto(
-                Box::new(Adapter { inner: s, cursors: apex_core::EventCursors::default() }),
+                Box::new(Adapter { inner: s, cursors: apex_core::EventCursors::default(), declared }),
                 access,
             ),
             condition: ConditionTree::default(),
@@ -274,7 +290,7 @@ impl SystemConfig {
             });
         Self {
             name: apex_core::short_system_name::<F>().to_string(),
-            kind: SystemConfigKind::ParClosure { access, func, reads },
+            kind: SystemConfigKind::ParClosure { access, func, reads, checked: false },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
             has_deferred,
@@ -299,6 +315,7 @@ impl SystemConfig {
                 access,
                 func: Box::new(f),
                 reads: Vec::new(),
+                checked: true,
             },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
@@ -320,7 +337,12 @@ impl SystemConfig {
         }
         Self {
             name: name.into(),
-            kind: SystemConfigKind::ParClosure { access, func: Box::new(f), reads: Vec::new() },
+            kind: SystemConfigKind::ParClosure {
+                access,
+                func: Box::new(f),
+                reads: Vec::new(),
+                checked: true,
+            },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
             has_deferred: false,
