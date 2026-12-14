@@ -8,7 +8,7 @@ the kind of link is a type - `ChildOf`, `Owns`, or one of your own.
 {{#include ../code/tests/relations.rs:imports}}
 ```
 
-## Relating entities
+## Relating entities {#relating-entities}
 
 ```rust
 {{#include ../code/tests/relations.rs:relate}}
@@ -22,7 +22,7 @@ costs the same number of archetypes as no hierarchy at all.
 The names read from the subject's side: `target_of(subject, kind)` is the one target of a subject,
 `targets_of(kind, target)` the subjects that point at a target - the children of a parent.
 
-## Parents and children
+## Parents and children {#parents-and-children}
 
 `ChildOf` is the hierarchy. `with_children` spawns children under an entity, `set_parent`,
 `add_child`, `remove_parent` and `clear_children` rearrange them - on an entity of the world, as
@@ -32,7 +32,7 @@ here, or on an entity of `Commands`, deferred:
 {{#include ../code/tests/relations.rs:hierarchy}}
 ```
 
-## Edges the world refuses
+## Edges the world refuses {#edges-the-world-refuses}
 
 Some edges would never be cleaned up or would loop forever. The world logs a warning and does not
 add them:
@@ -46,7 +46,7 @@ refused for the kinds that form hierarchies - exclusive or cascading ones, like 
 a cycle there would spin transform propagation and cascade despawn without end. Other kinds may
 form cycles.
 
-## Kinds of your own
+## Kinds of your own {#kinds-of-your-own}
 
 A kind is a `Copy` type that implements `RelationKind`. Two questions define it:
 
@@ -59,7 +59,7 @@ A kind is a `Copy` type that implements `RelationKind`. Two questions define it:
 - `exclusive`: does a subject hold one target of this kind at most, a new one replacing the old?
   `ChildOf` says yes - an entity has one parent. `Owns` says no - a knight owns many things.
 
-## Despawn
+## Despawn {#despawn}
 
 No relation outlives its target. Despawning a target despawns the subjects of a cascading kind,
 down the whole tree, and for every other kind removes the relation while the subject lives on:
@@ -76,7 +76,7 @@ To tear down a tree of a kind that does not cascade, ask for it:
 {{#include ../code/tests/relations.rs:despawn_recursive}}
 ```
 
-## The order of children
+## The order of children {#the-order-of-children}
 
 The subjects of a `(kind, target)` are kept in order, for every kind. A new relation goes to the
 end, removing one keeps the order of the others, and `targets_of` yields them in that order.
@@ -90,7 +90,7 @@ for a UI's paint order, an editor's outliner, a scene that must come out the sam
 `insert_relation_at` creates the relation if it is missing; `set_relation_index` only moves an
 existing one and says whether it did.
 
-## Queries over relations
+## Queries over relations {#queries-over-relations}
 
 `query_relation` gives the subjects of one target together with their components;
 `query_wildcard` the subjects of any target of a kind:
@@ -103,7 +103,7 @@ These two group the subjects by archetype to fetch their data quickly, so they d
 order of children. When you need both the order and the data, walk `targets_of` and `get` each
 child.
 
-## Hooks
+## Hooks {#hooks}
 
 A relation hook is a plain function called with the subject and the target after the operation is
 complete, on a world that is consistent again. A kind may have several hooks for the same event:
@@ -121,7 +121,7 @@ A move to another parent is a removal and an addition: an exclusive kind drops t
 A reorder changes no pair, so it calls only the reorder hooks. A remove hook also runs for the
 pairs a despawn clears; by then the entities may be dead.
 
-## In systems
+## In systems {#in-systems}
 
 A system reads relations through a `Related<R>` parameter - in `system!` and in a plain function
 alike - which has `targets_of`, `target_of` and `has_relation`. It declares no access: relations
@@ -140,7 +140,7 @@ An exclusive system has the same methods on its `world`, and `query_relation` an
 besides; so does a `ctx: Ctx` parameter, which reads the whole world (see
 [Systems](systems.md#parameters-of-one-system)).
 
-## Transforms
+## Transforms {#transforms}
 
 The core ships hierarchical transforms. `LocalTransform` is an entity's position, rotation and
 scale relative to its parent; `GlobalTransform` is the result in the world, computed by

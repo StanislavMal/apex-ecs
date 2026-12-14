@@ -4,7 +4,7 @@ Most of a program's state does not change from one frame to the next. *Change de
 query visit only what did: the entities whose component was written, or added, since a given
 moment.
 
-## Ticks
+## Ticks {#ticks}
 
 The world keeps a clock, the *change tick*. Every component remembers the tick at which it was
 last written and the tick at which it was added to its entity. A query with a `Changed<T>` filter
@@ -25,7 +25,7 @@ a write at the same tick as the mark is not "after" it:
 {{#include ../code/tests/change_detection.rs:same_tick}}
 ```
 
-## What counts as a change
+## What counts as a change {#what-counts-as-a-change}
 
 A change is a write through `Mut<T>` - the pointer that `get_mut` and `&mut T` in a query hand
 out. Reading through it is not a change:
@@ -59,7 +59,7 @@ Two escape hatches, for when the default is wrong. `set_changed` marks without w
 {{#include ../code/tests/change_detection.rs:bypass}}
 ```
 
-## Added
+## Added {#added}
 
 `Added<T>` visits the entities that got `T` after the tick: spawned with it, or given it by
 `insert`. A component that is added is also changed. Replacing a component's value with `insert`
@@ -75,7 +75,7 @@ Removal leaves nothing to query. To react to it, ask the world to record it -
 The `on_remove` hook from *The world* is the other way: it runs before the value goes, and can
 read it.
 
-## Any of several
+## Any of several {#any-of-several}
 
 `Or` combines change filters like any others:
 
@@ -83,7 +83,7 @@ read it.
 {{#include ../code/tests/change_detection.rs:or}}
 ```
 
-## Slices mark their whole range
+## Slices mark their whole range {#slices-mark-their-whole-range}
 
 `for_each_chunk_mut` hands out a slice, and the world cannot see which rows you wrote through it.
 It marks the whole range as changed when it hands it out:
@@ -95,7 +95,7 @@ It marks the whole range as changed when it hands it out:
 Use the slice form for work that writes every row anyway. When only some rows change, `for_each_mut`
 marks exactly those.
 
-## In systems
+## In systems {#in-systems}
 
 A system's query takes `Changed<T>` and `Added<T>` in its shape, like any filter:
 
@@ -129,7 +129,7 @@ change once, including one made late in the previous frame, after it had already
 {{#include ../code/tests/change_detection.rs:condition}}
 ```
 
-## Resources
+## Resources {#resources}
 
 A resource has the same two ticks as a component: when it was added, and when it was last written.
 Its `Res<T>` answers `is_changed()` and `is_added()` in the system's own window, as the system's
@@ -152,7 +152,7 @@ same window as `world.query`:
 {{#include ../code/tests/change_detection.rs:resource_exclusive}}
 ```
 
-## Outside the scheduler
+## Outside the scheduler {#outside-the-scheduler}
 
 Outside the scheduler, `world.query` and `Query::new` start at the end of the last frame:
 
@@ -162,7 +162,7 @@ Outside the scheduler, `world.query` and `Query::new` start at the end of the la
 
 Before the first frame that is the beginning of the world, so everything is new.
 
-## What it costs
+## What it costs {#what-it-costs}
 
 Reading changes is cheap: besides the tick of each row, the world keeps the newest tick of each
 column and of each block of rows, so a query for changes skips whole archetypes and blocks where

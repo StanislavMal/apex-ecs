@@ -17,7 +17,7 @@ games, simulations and editors:
 - **Worlds can be isolated.** An `IsolatedWorld` has its own scheduler and exchanges events and
   entities with the main world over a channel, so it can live on a thread of its own.
 
-## How this book is organised
+## How this book is organised {#how-this-book-is-organised}
 
 [Quick start](quick-start.md) builds a world, a system and a schedule in a few lines. The chapters
 after it explain one idea each: the data model, queries, systems and the scheduler, then relations,

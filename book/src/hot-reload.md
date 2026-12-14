@@ -9,7 +9,7 @@ part of the next chapter.
 {{#include ../code/tests/hot_reload.rs:imports}}
 ```
 
-## Configs
+## Configs {#configs}
 
 A config is a JSON file that holds a resource. `watch_config` loads it at once and keeps watching
 it:
@@ -41,7 +41,7 @@ the error instead:
 {{#include ../code/tests/hot_reload.rs:broken}}
 ```
 
-## Formats of your own
+## Formats of your own {#formats-of-your-own}
 
 For anything but JSON, implement `ConfigLoader`: read the file and put the result into the world.
 
@@ -53,7 +53,7 @@ For anything but JSON, implement `ConfigLoader`: read the file and put the resul
 {{#include ../code/tests/hot_reload.rs:loader_run}}
 ```
 
-## Prefabs
+## Prefabs {#prefabs}
 
 `PrefabPlugin` keeps prefab files (chapter *Serialization*) loaded and remembers the entities
 spawned from each. A `FileWatcher` reports changed paths, and an `AssetRegistry` turns them into the

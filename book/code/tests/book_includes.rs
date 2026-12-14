@@ -11,6 +11,10 @@
 //!
 //! It also refuses to pass on an empty book: no chapter or no include means it checked nothing.
 //!
+//! A line of a paragraph that starts with `- ` or `1. ` opens a list in Markdown, so a sentence
+//! wrapped before a dash breaks in two on the page (`no_wrapped_line_opens_a_list`; events.md held
+//! one until the translation read it).
+//!
 //! The repository's `README.md` is read on GitHub and crates.io, where an include is not expanded,
 //! so its Rust blocks are written out - and each must be, line for line, an `ANCHOR:` region of a
 //! test here (`the_readme_shows_the_code_its_test_runs`).
@@ -218,3 +222,62 @@ fn the_readme_shows_the_code_its_test_runs() {
     }
 }
 
+/// Whether a line opens a list item: `- `, `* `, `+ `, or a number followed by `. ` or `) `.
+fn opens_list_item(line: &str) -> bool {
+    let line = line.trim_start();
+    if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") {
+        return true;
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") "))
+}
+
+#[test]
+fn no_wrapped_line_opens_a_list() {
+    let mut files = Vec::new();
+    chapters(&book_root().join("src"), &mut files);
+    let mut problems = Vec::new();
+    for chapter in &files {
+        let text = fs::read_to_string(chapter).expect("read chapter");
+        let mut in_fence = false;
+        // What the current block is: a paragraph of prose, or anything else (a list, a heading, a
+        // table, HTML). Only inside a paragraph is a list marker a wrapped sentence.
+        let mut in_paragraph = false;
+        // A block starts after a blank line and after a heading, which is a block of one line.
+        let mut starts_block = true;
+        for (index, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence;
+                in_paragraph = false;
+                starts_block = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if trimmed.is_empty() {
+                in_paragraph = false;
+                starts_block = true;
+                continue;
+            }
+            if starts_block {
+                in_paragraph = !(opens_list_item(line)
+                    || trimmed.starts_with('#')
+                    || trimmed.starts_with('|')
+                    || trimmed.starts_with('<')
+                    || trimmed.starts_with('>'));
+            } else if in_paragraph && opens_list_item(line) {
+                problems.push(format!(
+                    "{}:{}: `{}` - a wrapped line of a paragraph starts a list here; move the marker to the line before",
+                    show(chapter),
+                    index + 1,
+                    trimmed
+                ));
+            }
+            starts_block = trimmed.starts_with('#');
+        }
+    }
+    assert!(!files.is_empty(), "no chapter found: the guard checked nothing");
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}

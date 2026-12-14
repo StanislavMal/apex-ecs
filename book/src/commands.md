@@ -5,13 +5,13 @@ being read. And a system that runs in parallel with others cannot reshape the wo
 *Commands* solve both: they record structural changes - spawn, despawn, insert, remove - and apply
 them later, at a moment when nothing else holds the world.
 
-## By hand
+## By hand {#by-hand}
 
 ```rust
 {{#include ../code/tests/commands.rs:by_hand}}
 ```
 
-## In systems
+## In systems {#in-systems}
 
 A system takes `&mut Commands` (a plain function) or `cmd: Cmd` (`system!`). `entity(...)` gives
 a builder for changes to one entity:
@@ -35,7 +35,7 @@ A system in the same stage does not - it sees the change on the next frame:
 When a system must see another's commands within the same stage, order the two explicitly; the
 *Scheduler* chapter shows how the scheduler then applies the commands between them.
 
-## Ids before the entity exists
+## Ids before the entity exists {#ids-before-the-entity-exists}
 
 `spawn` returns a builder whose `id()` is the entity's real id, reserved at once. The entity itself
 appears when the commands are applied, but the id can already be stored - in a resource, in a
@@ -46,7 +46,7 @@ this one:
 {{#include ../code/tests/commands.rs:children}}
 ```
 
-## Anything else
+## Anything else {#anything-else}
 
 `add` records any closure over the world, for changes the other commands do not cover:
 

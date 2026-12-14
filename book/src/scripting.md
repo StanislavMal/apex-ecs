@@ -11,7 +11,7 @@ thousands of entities in Rust systems, and give Lua the logic that changes.
 {{#include ../code/tests/scripting.rs:imports}}
 ```
 
-## Types for Lua
+## Types for Lua {#types-for-lua}
 
 A type that Lua reads or writes derives `Scriptable`, and is registered with the world and the
 engine together:
@@ -27,7 +27,7 @@ engine together:
 In Lua a component is a table under the type's name in lowercase - `e.position.x` - and every
 registered type has a constructor: `Position.new(x, y)`.
 
-## Lua systems
+## Lua systems {#lua-systems}
 
 A script declares its systems with `system{}`: a name, the query that declares what the system
 touches, and the function to run.
@@ -60,7 +60,7 @@ tabs; `log_debug`, `log_warn` and `log_error` do the same at their levels.
 {{#include ../code/tests/scripting.rs:changed}}
 ```
 
-## Auto-commit
+## Auto-commit {#auto-commit}
 
 `set_auto_commit(true)` makes every loop over `query` commit its rows without `commit(e)`. Each row is
 committed once: when the loop moves on to the next row, or when the loop ends - after its last row,
@@ -74,7 +74,7 @@ a warning names it:
 An iterator called by hand, outside a `for` loop, commits its last row at the end of the run - unless
 the run ended by an error.
 
-## Next to Rust systems
+## Next to Rust systems {#next-to-rust-systems}
 
 A Lua system is a system like any other: the scheduler orders it by what its `query` declares, and
 change detection sees its writes:
@@ -98,7 +98,7 @@ run beside Rust systems that touch other data:
 {{#include ../code/tests/scripting.rs:plan}}
 ```
 
-## Declared access
+## Declared access {#declared-access}
 
 What a system's `query` declares is what the scheduler trusts, so the declaration is enforced. A
 system that names a component nobody registered for scripting is refused: it is not added at all,
@@ -109,7 +109,7 @@ components; asking for more gives nothing:
 {{#include ../code/tests/scripting.rs:declared}}
 ```
 
-## Effects
+## Effects {#effects}
 
 Besides `commit`, a Lua system can spawn and despawn entities, write resources and send events. All
 of them are deferred, like `Commands`, and applied after the stage:
@@ -135,7 +135,7 @@ later stage reads it in the same frame:
 {{#include ../code/tests/scripting.rs:lua_events}}
 ```
 
-## Shapes of data
+## Shapes of data {#shapes-of-data}
 
 A struct with one unnamed field is a table with a `_value` field. An enum without data is a set of
 constants - `Stance.Running`:
@@ -159,7 +159,7 @@ keyed by name. Changes to either go back with `commit`, as any other field does:
 {{#include ../code/tests/scripting.rs:collections_run}}
 ```
 
-## Looking around
+## Looking around {#looking-around}
 
 `entity_count()` is the number of entities in the world. `read_resource("Name")` returns a copy of
 a resource as a table, or `nil` when there is none; change the copy and `write_resource` it back.
@@ -170,7 +170,7 @@ while you work on a script:
 {{#include ../code/tests/scripting.rs:looking_around}}
 ```
 
-## Components without `Scriptable`
+## Components without `Scriptable` {#components-without-scriptable}
 
 A type that cannot derive `Scriptable` - one from another crate, say - can still be reached through
 its serde form. `register_scriptable_json` registers it; a system declares it in its query like any
@@ -187,7 +187,7 @@ iterate over - so iterate over something else and ask for it by entity:
 {{#include ../code/tests/scripting.rs:json}}
 ```
 
-## Errors
+## Errors {#errors}
 
 A script that does not compile is refused when it is loaded. A Lua system that fails at run time
 logs its error, and the frame goes on - the other systems run:
@@ -196,7 +196,7 @@ logs its error, and the frame goes on - the other systems run:
 {{#include ../code/tests/scripting.rs:errors}}
 ```
 
-## Hot reload
+## Hot reload {#hot-reload}
 
 `ScriptEngine::with_dir` loads scripts from a directory and watches it:
 
@@ -222,7 +222,7 @@ every frame is also fine:
 {{#include ../code/tests/scripting.rs:register_every_frame}}
 ```
 
-## What a script can reach
+## What a script can reach {#what-a-script-can-reach}
 
 A script runs in an environment of its own. It has Lua's `math`, `string` and `table`, the basic
 functions (`pairs`, `ipairs`, `tostring`, `pcall` and the like) and the functions of this chapter -
@@ -233,7 +233,7 @@ start programs or load code, and no `setmetatable`:
 {{#include ../code/tests/scripting.rs:sandbox}}
 ```
 
-## The functions at a glance
+## The functions at a glance {#the-functions-at-a-glance}
 
 | Function | What it does |
 |---|---|
@@ -252,7 +252,7 @@ start programs or load code, and no `setmetatable`:
 | `inspect(value)` | Any value as readable text |
 | `print(...)`, `log(...)`, `log_debug`, `log_warn`, `log_error` | Write to the log |
 
-## One function for the whole script
+## One function for the whole script {#one-function-for-the-whole-script}
 
 A script can define a function `run` instead of systems. `engine.run` calls it once, outside the
 scheduler, with the whole world to itself - simple, and nothing else runs beside it:

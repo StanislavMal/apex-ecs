@@ -4,7 +4,7 @@ ApexForge_ECS runs systems on several threads without you writing any synchronis
 that because every system declares what it touches, and the scheduler only runs systems at the same
 time when their declarations do not overlap.
 
-## Systems side by side
+## Systems side by side {#systems-side-by-side}
 
 Three systems that touch different components, and a fourth that writes what one of them reads:
 
@@ -55,7 +55,7 @@ tests and debugging:
 {{#include ../code/tests/parallelism.rs:sequential}}
 ```
 
-## One query across threads
+## One query across threads {#one-query-across-threads}
 
 A system with a lot of rows to process can split its own query: `par_for_each` and
 `par_for_each_mut` hand ranges of rows to different threads:
@@ -69,7 +69,7 @@ whatever it captures must be safe to share. For small queries the split costs mo
 it pays off from thousands of rows of real work. `par_for_each_chunk` and `par_for_each_chunk_mut`
 do the same with slices.
 
-## Deterministic spawning
+## Deterministic spawning {#deterministic-spawning}
 
 Systems that run in parallel and spawn entities through commands reserve ids at the same time, so
 by default which entity gets which id can differ from run to run. For replays, rollback networking

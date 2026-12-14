@@ -12,7 +12,7 @@ The examples in this chapter use these imports:
 Each of their systems writes its name into a `Trace` resource, so the examples can show the order
 the systems ran in.
 
-## Stages
+## Stages {#stages}
 
 A frame is a sequence of stages, always in this order:
 
@@ -46,7 +46,7 @@ so the next stage sees both.
 
 `compile_with_world` builds the plan once, after the systems are added; `run` runs one frame.
 
-## Order within a stage
+## Order within a stage {#order-within-a-stage}
 
 Within a stage, the scheduler orders systems by what they touch:
 
@@ -63,7 +63,7 @@ Within a stage, the scheduler orders systems by what they touch:
 {{#include ../code/tests/scheduler.rs:writer_first}}
 ```
 
-## Explicit order
+## Explicit order {#explicit-order}
 
 When the order the data implies is not the one you want, say it. `.after(other)` and
 `.before(other)` take the other system itself, so a typo is a compile error; `.chain()` runs a tuple
@@ -76,7 +76,7 @@ does not matter once they are given:
 
 An explicit order outranks the one the data implies.
 
-## Two systems that feed each other
+## Two systems that feed each other {#two-systems-that-feed-each-other}
 
 Sometimes each of two systems writes what the other reads:
 
@@ -99,7 +99,7 @@ every run:
 {{#include ../code/tests/scheduler.rs:independent}}
 ```
 
-## Commands between ordered systems
+## Commands between ordered systems {#commands-between-ordered-systems}
 
 Commands are applied at the end of a stage. When one system's commands must be visible to another
 in the same stage, order the two: the scheduler then applies the commands between them.
@@ -112,7 +112,7 @@ in the same stage, order the two: the scheduler then applies the commands betwee
 {{#include ../code/tests/scheduler.rs:deferred_run}}
 ```
 
-## Run conditions
+## Run conditions {#run-conditions}
 
 A condition is a function of the world; the system runs on the frames it returns `true`:
 
@@ -140,7 +140,7 @@ count every frame.
 
 A system skipped by a condition keeps its unread events for when it runs again - see *Events*.
 
-## States
+## States {#states}
 
 A *state* is a value that says which part of the program is live: a menu, a level, a pause screen.
 `init_state` sets it up; a system asks for a change through the `NextState` resource:
@@ -157,7 +157,7 @@ whole frame always sees one state:
 {{#include ../code/tests/scheduler.rs:states_use}}
 ```
 
-## A fixed step
+## A fixed step {#a-fixed-step}
 
 Simulation often needs a fixed time step, whatever the frame rate. With a `FixedTime` resource in
 the world, the scheduler runs the `FixedUpdate` stage as many times per frame as the accumulated

@@ -7,7 +7,7 @@ between two of them as a *diff*, and an entity with its children as a *prefab*.
 {{#include ../code/tests/serialization.rs:imports}}
 ```
 
-## What is saved
+## What is saved {#what-is-saved}
 
 Only what you register. A world holds state worth saving next to state that is rebuilt on every
 run - a GPU handle, a physics body - and only the first kind belongs in a save. Components and
@@ -29,7 +29,7 @@ format text; `register_component_serde` and `register_resource_serde` make it co
 default matters little: every snapshot can choose its format, as the section on binary forms
 shows.
 
-## Save and load
+## Save and load {#save-and-load}
 
 ```rust
 {{#include ../code/tests/serialization.rs:save_load}}
@@ -48,7 +48,7 @@ handler (chapter *The world*):
 {{#include ../code/tests/serialization.rs:unknown_kind}}
 ```
 
-## The document
+## The document {#the-document}
 
 `to_json` writes a document meant to be read and diffed by people. Each component is written under
 its full type name, as `std::any::type_name` spells it (the test crate here is `serialization`):
@@ -61,7 +61,7 @@ A component without data - a marker - is written as `null`. The ids are the worl
 indexes, and the order of entities follows its archetypes: two worlds in the same state can write
 different documents. When that matters, write a canonical snapshot (below).
 
-## Binary forms
+## Binary forms {#binary-forms}
 
 The same snapshot can be written as binary. `Payloads::Named` writes each value as MessagePack
 with field names, in a binary container - several times smaller than the text, and still readable
@@ -83,7 +83,7 @@ read it back. Use it for a snapshot that lives within one run, never for a save 
 {{#include ../code/tests/serialization.rs:evolve}}
 ```
 
-## References to entities
+## References to entities {#references-to-entities}
 
 An `Entity` stored inside a component is an id of the world that saved it. After `restore` the
 entities have new ids, so such a component must say how to rewrite its references:
@@ -99,7 +99,7 @@ entities have new ids, so such a component must say how to rewrite its reference
 Without `register_map_entities` the gun would aim at whatever entity got the old id in the new
 world.
 
-## Canonical snapshots
+## Canonical snapshots {#canonical-snapshots}
 
 An ordinary snapshot depends on the world's history: its ids are the allocator's indexes, its
 order the order of the archetypes. A *canonical* snapshot depends only on the state: equal worlds
@@ -118,7 +118,7 @@ Entities are written in key order and numbered 0, 1, 2 in that order, and so are
 that `MapEntities` rewrites and the ends of relations. Use it to compare a world before a save with
 the world after the load, to hash a game state, or to diff two saves.
 
-## Numbers JSON cannot write
+## Numbers JSON cannot write {#numbers-json-cannot-write}
 
 JSON has no infinity and no NaN. A snapshot refuses to write them rather than produce a document
 that will not open. A field where such a value is legitimate - "never", "no limit" - gets a
@@ -134,7 +134,7 @@ spelling:
 
 In the document the field reads `"Infinity"`, `"-Infinity"` or `"NaN"`.
 
-## Diffs
+## Diffs {#diffs}
 
 A diff holds what changed between a snapshot and the world, value by value - for an incremental
 save, or to see what a step of a simulation touched:
@@ -145,7 +145,7 @@ save, or to see what a step of a simulation touched:
 
 A diff also lists added and removed entities, components, relations and resources.
 
-## Prefabs
+## Prefabs {#prefabs}
 
 A prefab describes an entity and its children in JSON, to spawn as many copies as you like. Its
 components are written by full type name, and each child is either written inline, as here, or
@@ -181,7 +181,7 @@ inline, ready to be saved as one file:
 {{#include ../code/tests/serialization.rs:to_prefab}}
 ```
 
-## Outside references
+## Outside references {#outside-references}
 
 A component that refers to something outside the world - an asset, a file - cannot be saved by
 `serde` alone: the reference must become a stable name on save and a live reference again on load.

@@ -3,10 +3,12 @@
 This chapter builds a tiny world: two entities, one system that moves them, and a scheduler that
 runs it.
 
-## Add the crates
+## Add the crates {#add-the-crates}
 
 ApexForge_ECS is split into crates. The two you always need are `apex-core` (the world, queries
 and systems) and `apex-scheduler` (stages and parallel execution).
+
+<!-- i18n:skip -->
 
 ```toml
 [dependencies]
@@ -20,7 +22,7 @@ Then import the prelude and the scheduler:
 {{#include ../code/tests/quick_start.rs:imports}}
 ```
 
-## Components
+## Components {#components}
 
 A component is a plain Rust type with `#[derive(Component)]`:
 
@@ -28,7 +30,7 @@ A component is a plain Rust type with `#[derive(Component)]`:
 {{#include ../code/tests/quick_start.rs:components}}
 ```
 
-## A system
+## A system {#a-system}
 
 A system is a function over a query. The `system!` macro turns the function into something the
 scheduler can run: `q` matches every entity that has both a `Velocity` and a `Position`, reading
@@ -41,7 +43,7 @@ the first and writing the second.
 Writing through `position` marks the component as changed, so a later `Changed<Position>` query
 will see it.
 
-## The world
+## The world {#the-world}
 
 Entities are created with `spawn`, from a tuple of components:
 
@@ -49,7 +51,7 @@ Entities are created with `spawn`, from a tuple of components:
 {{#include ../code/tests/quick_start.rs:world}}
 ```
 
-## Running it
+## Running it {#running-it}
 
 The scheduler places systems in stages and runs them in order, in parallel where it can:
 

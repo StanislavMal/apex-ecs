@@ -19,7 +19,7 @@ and these resources:
 
 There are two ways to write a system: with the `system!` macro, or as a plain function.
 
-## The `system!` macro
+## The `system!` macro {#the-system-macro}
 
 You have seen it in the Quick start. A query parameter is written as a tuple of the query's shape;
 filters can stand in it and yield `()`:
@@ -56,7 +56,7 @@ Three rules of the macro, all checked by the compiler:
 
 The parameters are bound mutably for you: `frames.0 += 1` above needs no `mut`.
 
-## Plain functions
+## Plain functions {#plain-functions}
 
 A plain function is a system too. Its parameters are the same as in Bevy: `Query<D, F>` for
 components, `Res<T>` and `ResMut<T>` for resources, `EventReader<E>` and `EventWriter<E>` for
@@ -69,7 +69,7 @@ events, `&mut Commands` for commands:
 The two forms mix freely. Use whichever reads better; the macro is shorter for a system with one
 query, a plain function is familiar if you come from Bevy.
 
-## Parameters of one system
+## Parameters of one system {#parameters-of-one-system}
 
 All the parameters of a system are built for the same run, so two of them may not borrow one value
 when either writes it: two `ResMut<T>`, a `Res<T>` beside a `ResMut<T>`, a `Query<&mut A>` beside a
@@ -108,7 +108,7 @@ what the body reads as parameters instead:
 A hand-written `AutoSystem`, whose `run` gets the context itself, is checked as it runs: reading
 through the context a resource or a component the system does not declare panics, naming both.
 
-## Registering
+## Registering {#registering}
 
 Systems are added to a stage of the scheduler, alone or several at once in a tuple. A system is
 registered under its function's name:
@@ -119,7 +119,7 @@ registered under its function's name:
 
 The *Scheduler* chapter covers stages, order and conditions.
 
-## Systems with state
+## Systems with state {#systems-with-state}
 
 A system that remembers something between runs is a struct. Its fields, with their starting
 values, come first; `s: &mut Self` gives the run access to them:
@@ -134,7 +134,7 @@ It is registered as a value:
 {{#include ../code/tests/systems.rs:stateful_register}}
 ```
 
-## Exclusive systems
+## Exclusive systems {#exclusive-systems}
 
 A system whose only parameter is `world: &mut World` gets the whole world, with every power that
 gives - spawning and despawning at once, running queries of any kind, replacing resources:

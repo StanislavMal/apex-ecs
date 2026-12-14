@@ -9,7 +9,7 @@ The examples in this chapter run on this small scene:
 {{#include ../code/tests/queries.rs:scene}}
 ```
 
-## Reading
+## Reading {#reading}
 
 `world.query::<D>()` takes the shape of the data you want, `D`. It matches every entity that has
 all the components in `D`, whatever else it has, and skips the rest. `for_each` calls a closure
@@ -26,7 +26,7 @@ need the entity too:
 {{#include ../code/tests/queries.rs:iter}}
 ```
 
-## Writing
+## Writing {#writing}
 
 `world.query` only reads, so it can be used while anything else reads the world too. To write,
 use `world.query_mut`, which borrows the world exclusively, and `for_each_mut`:
@@ -48,7 +48,7 @@ The iterator form works the same way, through `iter_mut`:
 
 Asking `world.query` for `&mut T` does not compile: the read-only query cannot hand out writes.
 
-## The shapes of a query
+## The shapes of a query {#the-shapes-of-a-query}
 
 | In the shape | You get | The entity must have it |
 |---|---|---|
@@ -70,7 +70,7 @@ condition of the match:
 {{#include ../code/tests/queries.rs:maybe_write}}
 ```
 
-## One entity
+## One entity {#one-entity}
 
 `get` looks up one entity through the query. It returns `None` when the entity does not match:
 
@@ -90,7 +90,7 @@ type parameter of `Query`; the next chapter is about filters:
 {{#include ../code/tests/queries.rs:single}}
 ```
 
-## Keeping a query
+## Keeping a query {#keeping-a-query}
 
 Building a query means finding the archetypes that match its shape. `world.query` takes that
 list from a cache the world keeps. Code that runs the same query over and over - every frame -
@@ -109,7 +109,7 @@ In a struct, the references in the shape are written `'static`:
 
 Inside systems you rarely need this: the scheduler keeps the state of a system's query for you.
 
-## Whole columns at once
+## Whole columns at once {#whole-columns-at-once}
 
 `for_each_chunk` and `for_each_chunk_mut` hand out the matched columns as slices, one call per
 archetype, instead of one call per entity:
@@ -122,7 +122,7 @@ A loop over slices is the easiest form for the compiler to vectorise, and it is 
 run plain arithmetic over many entities. A write slice marks every row of its range as changed,
 written or not - the *Change detection* chapter shows it.
 
-## And then
+## And then {#and-then}
 
 - *Filters*: which entities a query visits, beyond the components it reads.
 - *Change detection*: visiting only what changed.

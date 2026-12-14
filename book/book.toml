@@ -13,3 +13,16 @@ edit-url-template = "https://github.com/StanislavMal/apex-ecs/edit/main/book/{pa
 # `cargo test -p apex-book-code` instead (ADR-026).
 [output.html.playground]
 runnable = false
+
+# The Russian book is a translation of this one through gettext (ADR-026): the text is pulled
+# out of book/src into po/messages.pot, and po/ru.po holds its translation; book/po/README.md
+# has the workflow. The preprocessor runs before `links`, so it sees the chapters with their
+# {{#include}} lines not yet expanded: the code a chapter includes is never offered for
+# translation and is the same in both books. Without a language set it changes nothing, so the
+# English book builds without mdbook-i18n-helpers installed (`optional`); CI builds both.
+[preprocessor.gettext]
+before = ["links"]
+optional = true
+
+[build]
+extra-watch-dirs = ["po"]

@@ -4,7 +4,7 @@ A game spawns the same kinds of entities again and again: a goblin, an orc, a re
 A *template* is the recipe for one kind, registered in the world under a name. Code that spawns a
 goblin then names it instead of repeating its components, and the recipe lives in one place.
 
-## A template
+## A template {#a-template}
 
 A template is any type that implements `EntityTemplate`: its `spawn` builds the entity in the world
 and returns it.
@@ -20,7 +20,7 @@ template has that name:
 {{#include ../code/tests/templates.rs:register}}
 ```
 
-## Parameters
+## Parameters {#parameters}
 
 One recipe often needs a few values chosen at spawn time. A *parameter* is a marker type that
 implements `TemplateParam` and names the type of its value. The template reads it from
@@ -34,7 +34,7 @@ implements `TemplateParam` and names the type of its value. The template reads i
 {{#include ../code/tests/templates.rs:params_use}}
 ```
 
-## In systems
+## In systems {#in-systems}
 
 A system spawns from a template through its commands. The entities appear when the commands are
 applied, as any other spawn by commands does:
@@ -56,7 +56,7 @@ every call that cannot do what it was asked (see *When something is used wrongly
 {{#include ../code/tests/templates.rs:unknown}}
 ```
 
-## A parent
+## A parent {#a-parent}
 
 A template whose `parent` returns an entity makes each new entity a child of it: the world adds the
 `ChildOf` relation after `spawn`.
@@ -69,7 +69,7 @@ A template whose `parent` returns an entity makes each new entity a child of it:
 {{#include ../code/tests/templates.rs:parent_use}}
 ```
 
-## A shorter form
+## A shorter form {#a-shorter-form}
 
 For a template that is only its `spawn`, `impl_entity_template!` writes the impl from a closure:
 
@@ -81,7 +81,7 @@ For a template that is only its `spawn`, `impl_entity_template!` writes the impl
 {{#include ../code/tests/templates.rs:macro_use}}
 ```
 
-## Prefabs
+## Prefabs {#prefabs}
 
 A prefab - an entity and its children read from a file - is a template too, and its parameters can
 replace the values of its components. The [Serialization](serialization.md) chapter shows how.

@@ -8,7 +8,7 @@ each resource type. Any `Send + Sync + 'static` type can be a resource; no deriv
 {{#include ../code/tests/resources.rs:types}}
 ```
 
-## In the world
+## In the world {#in-the-world}
 
 ```rust
 {{#include ../code/tests/resources.rs:basics}}
@@ -28,7 +28,7 @@ When a resource may legitimately be absent, use the `try_` forms, `has_resource`
 {{#include ../code/tests/resources.rs:optional}}
 ```
 
-## Changes
+## Changes {#changes}
 
 `resource_mut` returns a `ResMut<T>`, which works like `Mut<T>` for components: taking it is not a
 change, writing through it is.
@@ -47,7 +47,7 @@ And like `Mut<T>`, it has `set_if_neq` for a writer that may write the same valu
 `world.resource_added_tick::<T>()` when it was added. Inserting a resource the world already holds
 replaces the value: that is a change, not an addition.
 
-## In systems
+## In systems {#in-systems}
 
 A system names the resources it uses as `Res<T>` (read) and `ResMut<T>` (write). The scheduler
 reads those declarations: two systems that only read a resource can run at the same time, a

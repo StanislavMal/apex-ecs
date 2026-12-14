@@ -4,10 +4,12 @@ How fast an ECS is depends on the machine, the compiler and the shape of the wor
 does not give a speed-up to quote. It gives a way to measure, one measurement with everything needed
 to repeat it, and what the measurement does and does not say.
 
-## The benchmarks
+## The benchmarks {#the-benchmarks}
 
 `crates/apex-bench` runs the same workloads on ApexForge_ECS, on `bevy_ecs` and on `legion`, under
 criterion:
+
+<!-- i18n:skip -->
 
 ```sh
 cargo bench -p apex-bench --bench benchmarks --features "bevy legion"
@@ -49,7 +51,7 @@ versions are in `crates/apex-bench/src/bevy` and `src/legion`, beside the ApexFo
 `simple_iter` is also measured as `apex_chunked`: the same work through `for_each_chunk_mut`, which
 hands out slices of a column instead of one row at a time.
 
-## A snapshot
+## A snapshot {#a-snapshot}
 
 One run of the suite, the median of each group:
 
@@ -89,7 +91,7 @@ In brackets: the other library's time divided by ApexForge_ECS's. Above 1, ApexF
 
 A dash: the library has no such feature, or the group is not written for it.
 
-## Reading it
+## Reading it {#reading-it}
 
 **Where ApexForge_ECS is ahead.** Finding out what changed costs little when little did: besides a tick
 for each row, every column keeps the newest tick of each block of rows and of the whole column, so
@@ -118,15 +120,19 @@ than the times do, but not exactly: caches, core counts and the compiler all mov
 none of these groups is such a frame. To see the whole frame cost of the scheduler and its parallel
 execution, run the harnesses in `crates/apex-bench/examples`:
 
+<!-- i18n:skip -->
+
 ```sh
 cargo run -p apex-bench --release --example perf
 cargo run -p apex-bench --release --example parallel_diagnostics
 ```
 
-## Keeping it fast
+## Keeping it fast {#keeping-it-fast}
 
 The repository holds the numbers of the last recorded run in
 `tools/baselines/core_bench.baseline.json`. On Windows, after `cargo bench`,
+
+<!-- i18n:skip -->
 
 ```sh
 powershell -File tools/bench_baseline.ps1

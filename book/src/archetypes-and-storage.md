@@ -4,7 +4,7 @@ You can use ApexForge_ECS without knowing how it stores components. This chapter
 want to know what an operation costs, and why some ways of building a world are faster than
 others.
 
-## Archetypes
+## Archetypes {#archetypes}
 
 An *archetype* holds all the entities that have exactly the same set of component types. Inside
 it, each component type has its own column, and an entity is one row across the columns:
@@ -27,7 +27,7 @@ The set is what counts, not the order in which you list it:
 {{#include ../code/tests/archetypes_and_storage.rs:same_set}}
 ```
 
-## Structural changes move entities
+## Structural changes move entities {#structural-changes-move-entities}
 
 Adding a component to an entity, or removing one, changes its set, so the entity moves to another
 archetype: its row is copied there. Removing the component again moves it back:
@@ -44,7 +44,7 @@ not search - but it is a copy of the whole row. Two habits follow:
 - **Change values, not sets, in hot code.** Replacing a component's value never moves the entity.
   If a flag flips every frame, a `bool` field is cheaper than adding and removing a marker.
 
-## Fragmentation
+## Fragmentation {#fragmentation}
 
 Every distinct set of components is an archetype. A few optional components multiply them: three
 markers that can each be present or not make up to eight sets of the same entity type. The rows
@@ -63,7 +63,7 @@ again; `empty_archetypes` counts them.
 Fragmentation is not a mistake to avoid at all costs - markers are often the clearest way to say
 what a thing is. It is a number to watch, on the scenes your program really has.
 
-## Relations do not fragment
+## Relations do not fragment {#relations-do-not-fragment}
 
 Links between entities - a parent and its children, an owner and what it owns - are *relations*,
 and they are not part of the set of components. A hierarchy with a hundred different parents

@@ -14,7 +14,7 @@ The code in this chapter uses these imports:
 {{#include ../code/tests/coming_from_bevy.rs:imports}}
 ```
 
-## The same program
+## The same program {#the-same-program}
 
 A player and a box move along a line; when the player passes the finish, a system sends an event
 and another counts it:
@@ -44,7 +44,7 @@ The differences you can see in it:
 - `Commands` is a parameter by reference, `commands: &mut Commands`.
 - `world.spawn` returns the `Entity` itself.
 
-## Names
+## Names {#names}
 
 | Bevy 0.20 | ApexForge_ECS |
 |---|---|
@@ -67,7 +67,7 @@ The differences you can see in it:
 | `fn f(world: &mut World)` | the same (see [Systems](systems.md#exclusive-systems)) |
 | `DynamicWorld`, `#[derive(Reflect)]` | snapshots (see [Serialization](serialization.md)) |
 
-## Order within a stage
+## Order within a stage {#order-within-a-stage}
 
 This is the difference you will meet first. In Bevy, two systems of one schedule that touch the same
 data and are not ordered run in an order the schedule does not promise, and by default nothing tells
@@ -96,21 +96,21 @@ does not pick one:
 `.chain()`, `.before()` and `.after()` still decide when the data does not say what you mean, and
 outrank it. [The scheduler](scheduler.md#order-within-a-stage) has the whole set of rules.
 
-## Events stay until read
+## Events stay until read {#events-stay-until-read}
 
 Bevy keeps a message for two updates and then drops it, read or not. Here each reader keeps its own
 place in the queue, and an event stays until the reader has had its chance: a system that a run
 condition skips finds, when it runs again, everything sent meanwhile. See
 [Events](events.md#a-system-that-does-not-run).
 
-## Hooks may change the world
+## Hooks may change the world {#hooks-may-change-the-world}
 
 A Bevy hook gets a `DeferredWorld`, which does not allow structural changes: a hook that wants to
 spawn or insert goes through commands. Here a hook is `fn(&mut World, Entity)` and may do anything,
 spawning and inserting included. `on_replace` and `on_remove` run before the value goes, so the hook
 can still read it. See [The world](the-world.md#hooks).
 
-## Relations are not components
+## Relations are not components {#relations-are-not-components}
 
 `ChildOf` cascades as in Bevy: despawning a parent despawns its children, down the whole tree:
 
@@ -124,14 +124,14 @@ any size adds no archetypes. Any number of relation kinds can be declared, each 
 cascades on despawn and whether a subject holds one target or many. See
 [Relations and hierarchies](relations.md).
 
-## Parameters that overlap
+## Parameters that overlap {#parameters-that-overlap}
 
 As in Bevy, a system whose parameters borrow the same value is refused - Bevy panics with error
 B0001 when the system is initialised, here it is refused when it is registered, naming both
 parameters. `Without<T>` keeps two queries apart in both. See
 [Systems](systems.md#parameters-of-one-system).
 
-## The same `Single`
+## The same `Single` {#the-same-single}
 
 `Single` behaves as in Bevy: a system whose `Single` does not match exactly one entity is skipped
 for that frame, without an error.
@@ -144,7 +144,7 @@ for that frame, without an error.
 {{#include ../code/tests/coming_from_bevy.rs:single_run}}
 ```
 
-## What is here and not in Bevy's ECS
+## What is here and not in Bevy's ECS {#what-is-here-and-not-in-bevys-ecs}
 
 - The [`system!` macro](systems.md#the-system-macro), a shorter form for a system with one query.
 - [Isolated worlds](isolated-worlds.md): a world of its own, run apart and talking to the main world
@@ -153,7 +153,7 @@ for that frame, without an error.
 - [Hot reload](hot-reload.md) of data files while the program runs.
 - [Systems written in Lua](scripting.md), run by the scheduler beside Rust ones.
 
-## What Bevy has and this crate does not
+## What Bevy has and this crate does not {#what-bevy-has-and-this-crate-does-not}
 
 - Observers and triggered events (`On<E>`, `world.trigger`). Hooks and events cover the same
   ground here.

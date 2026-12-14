@@ -7,7 +7,7 @@ which components it has: give a thing a `Position` and a `Velocity` and it moves
 
 The examples in this chapter import the prelude, `use apex_core::prelude::*;`.
 
-## Components
+## Components {#components}
 
 Any `Send + Sync + 'static` type becomes a component with `#[derive(Component)]`. Structs, tuple
 structs and enums all work, and a type without fields is a *marker*: it carries no data, and
@@ -17,7 +17,7 @@ having it is the information.
 {{#include ../code/tests/entities_and_components.rs:components}}
 ```
 
-## Spawning entities
+## Spawning entities {#spawning-entities}
 
 `World::spawn` creates an entity from a *bundle* of components and returns its handle. A tuple of
 components is a bundle, a single component is a bundle, and so is the empty tuple:
@@ -26,7 +26,7 @@ components is a bundle, a single component is a bundle, and so is the empty tupl
 {{#include ../code/tests/entities_and_components.rs:spawn}}
 ```
 
-## Reading and writing
+## Reading and writing {#reading-and-writing}
 
 `get` returns a component by reference, or `None` when the entity does not have it;
 `has_component` only asks:
@@ -45,7 +45,7 @@ change-detection queries look for:
 These per-entity calls are for the odd lookup. To go over many entities, use a query - see the
 *Queries* chapter.
 
-## Adding and removing components
+## Adding and removing components {#adding-and-removing-components}
 
 `insert` adds a component to an existing entity, or replaces its value if the entity already has
 one. `remove` takes it away and tells you whether there was anything to take:
@@ -63,7 +63,7 @@ one. `remove` takes it away and tells you whether there was anything to take:
 Adding or removing a component changes the entity's set of components, and with it where its data
 is stored; the next chapters explain what that costs. Replacing a value does not.
 
-## Despawning
+## Despawning {#despawning}
 
 `despawn` removes an entity with all its components. Its handle is dead from then on: `is_alive`
 says so and every lookup returns `None`.
@@ -78,7 +78,7 @@ data:
 
 Despawning a dead handle again does nothing and returns `false`.
 
-## Bundles with names
+## Bundles with names {#bundles-with-names}
 
 A tuple is fine for a few components. When the same set is spawned in many places, give it a name
 with `#[derive(Bundle)]`. A field of a bundle can be another bundle; it is flattened into the
@@ -94,7 +94,7 @@ A named bundle spawns like any other, alone or in a tuple with loose components:
 {{#include ../code/tests/entities_and_components.rs:spawn_bundle}}
 ```
 
-## Spawning many
+## Spawning many {#spawning-many}
 
 `spawn_many` creates many entities with the same set of components in one call. The closure gets
 the index of the entity it is building:
@@ -106,7 +106,7 @@ the index of the entity it is building:
 It is the fastest way to fill a world: the storage for the set is looked up once and grows once,
 instead of per entity.
 
-## Required components
+## Required components {#required-components}
 
 Some components make no sense alone: a rigid body needs a position and a mass. Declare that with
 `#[require(...)]`. The required types must implement `Default`:

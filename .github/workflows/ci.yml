@@ -34,7 +34,7 @@ jobs:
         run: cargo run --release -p apex-bench --bin frag_world
 
   book:
-    name: Book (mdBook build)
+    name: Book (mdBook build, English and Russian)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,11 +42,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Код книги компилируется и запускается в `cargo test --workspace` (крейт book/code, ADR-026);
       # здесь — что книга собирается: include на несуществующий файл mdBook роняет ошибкой.
-      # Версия закреплена: та же, что собирает книгу локально.
-      - name: Install mdBook
-        run: cargo install mdbook --version 0.5.4 --locked
-      - name: Build the book
+      # Версии закреплены: те же, что собирают книгу локально.
+      - name: Install mdBook and the gettext tools
+        run: |
+          cargo install mdbook --version 0.5.4 --locked
+          cargo install mdbook-i18n-helpers --version 0.4.0 --locked
+          sudo apt-get install -y gettext
+      - name: Build the English book
         run: mdbook build book
+      # Русская книга — перевод через gettext (book/po/README.md). Полноту и верность каталога
+      # проверяет тест `translation` крейта book/code; здесь — что каталог покрывает ТЕКУЩИЙ
+      # английский текст: шаблон вынимается заново (без раскрытия include — код не переводится),
+      # и msgcmp падает на строке, которой в ru.po нет, она пустая или fuzzy.
+      - name: The Russian catalog covers the English text
+        run: |
+          MDBOOK_BUILD__USE_DEFAULT_PREPROCESSORS=false MDBOOK_OUTPUT='{"xgettext": {}}' mdbook build book -d target/book-pot
+          msgcmp book/po/ru.po target/book-pot/messages.pot
+      - name: Build the Russian book
+        run: |
+          MDBOOK_BOOK__LANGUAGE=ru MDBOOK_BOOK__TITLE="Книга ApexForge_ECS" mdbook build book -d target/book-ru
+          # Без препроцессора gettext (optional в book.toml) русская сборка молча вышла бы английской.
+          if grep -q "How this book is organised" target/book-ru/introduction.html; then
+            echo "the Russian book came out in English: is mdbook-gettext installed?"; exit 1
+          fi
 
   wasm:
     name: wasm32 check + run (core crates)

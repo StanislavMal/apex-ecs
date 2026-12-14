@@ -9,7 +9,7 @@ worlds: messages, events and entities.
 {{#include ../code/tests/isolated_worlds.rs:imports}}
 ```
 
-## A world with its own scheduler
+## A world with its own scheduler {#a-world-with-its-own-scheduler}
 
 An `IsolatedWorld` is a `World` and a `Scheduler` together:
 
@@ -26,7 +26,7 @@ An `IsolatedWorld` is a `World` and a `Scheduler` together:
 world: its own entities, resources, events and systems. The two worlds' schedulers know nothing of
 each other, so nothing orders a system of one before a system of the other.
 
-## Bridges
+## Bridges {#bridges}
 
 An `IsolatedWorld` can be moved to another thread. A `WorldBridge` connects it with the world that
 stays behind: `WorldBridge::new()` returns two ends, each sending to the other.
@@ -46,7 +46,7 @@ other world while it runs. Apply them at a moment of your choice - typically at 
 frame, before `tick`: an event that arrives this way is read by the systems of the next frame, like
 any event sent from outside the systems (chapter *Events*).
 
-## Sending from systems
+## Sending from systems {#sending-from-systems}
 
 A `WorldBridge` end is driven from outside the worlds: `apply_incoming` needs the world mutably, so
 the end cannot also be a resource of that world for its systems to send through. A
@@ -68,7 +68,7 @@ world holds one `CloneableBridge` resource, so one such bridge per world; `pair_
 the same `BridgeConfig` as `WorldBridge::with_config`, and the ends have the same `send_event`,
 `register_event` and `stats`.
 
-## Typed events
+## Typed events {#typed-events}
 
 `send_event` serializes the event (with `postcard`) and the receiving end turns it back into an
 event, but only for types registered on the receiving world:
@@ -84,7 +84,7 @@ event, but only for types registered on the receiving world:
 An event of a type nobody registered is dropped with a warning in the log. `send_action_event`
 needs no registration and no serialization; prefer it unless you need the bytes.
 
-## Backpressure
+## Backpressure {#backpressure}
 
 A bridge's queue is bounded: 1024 messages in each direction by default. When the receiver falls
 behind, `BridgeOverflow::Block` (the default) makes the sender wait - nothing is lost, and a stalled
@@ -97,7 +97,7 @@ chooses `DropLoud`: a message that finds the queue full is dropped, counted and 
 
 `stats()` counts what was sent, what was dropped, and the deepest the queue has been.
 
-## Moving entities between worlds
+## Moving entities between worlds {#moving-entities-between-worlds}
 
 `exchange` copies entities from one world into another: an entity with its whole `ChildOf` tree,
 with fresh ids in the receiving world; the relations between them, and the references that

@@ -10,7 +10,7 @@ The examples in this chapter use these imports:
 {{#include ../code/tests/the_world.rs:imports}}
 ```
 
-## Creating a world
+## Creating a world {#creating-a-world}
 
 ```rust
 {{#include ../code/tests/the_world.rs:new}}
@@ -18,7 +18,7 @@ The examples in this chapter use these imports:
 
 Components need no registration: a type is registered the first time the world sees it.
 
-## Resources, briefly
+## Resources, briefly {#resources-briefly}
 
 A resource is a single value stored by type. Resources get their own chapter; here is the one
 used below:
@@ -34,7 +34,7 @@ next level:
 {{#include ../code/tests/the_world.rs:clear}}
 ```
 
-## Hooks
+## Hooks {#hooks}
 
 A hook is a function the world calls when a component appears on an entity (`on_add`), when a
 value of it is written (`on_insert`), when a value of it is about to be overwritten or to leave
@@ -80,7 +80,7 @@ world. Renaming by inserting a new value calls `on_replace` with the old name st
 {{#include ../code/tests/the_world.rs:index_use}}
 ```
 
-## When something is used wrongly
+## When something is used wrongly {#when-something-is-used-wrongly}
 
 Some calls cannot do what they were asked: inserting into an entity that was already despawned,
 for example. The world never fails silently. What it does instead is set by its *error mode*:

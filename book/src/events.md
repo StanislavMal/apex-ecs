@@ -9,7 +9,7 @@ An event is any `Send + Sync + 'static` type:
 {{#include ../code/tests/events.rs:event}}
 ```
 
-## Sending and reading
+## Sending and reading {#sending-and-reading}
 
 A system sends events through an `EventWriter<E>` and reads them through an `EventReader<E>`.
 `read()` hands out the events this system has not seen yet:
@@ -61,10 +61,10 @@ unread events, `iter()` looks at them without taking them and is an ordinary ite
 {{#include ../code/tests/events.rs:macro_systems}}
 ```
 
-## A system that does not run
+## A system that does not run {#a-system-that-does-not-run}
 
-A reader keeps its events until it runs. A system the scheduler skips - its run condition is false
-- finds everything that was sent meanwhile when it does run, whether it has run before or is
+A reader keeps its events until it runs. A system the scheduler skips - its run condition is false -
+finds everything that was sent meanwhile when it does run, whether it has run before or is
 skipped from the very first frame:
 
 ```rust
@@ -79,7 +79,7 @@ A system that runs has had its chance: whatever it did not read in that run is g
 it returned early without looking. To let events pile up, skip the system with a condition rather
 than returning from it.
 
-## Outside the scheduler
+## Outside the scheduler {#outside-the-scheduler}
 
 After each stage the scheduler makes the events its systems sent readable. Code that drives a world
 without a scheduler calls `advance_frame` once per frame, which does the same and advances the
@@ -104,7 +104,7 @@ starts, and the readers of that frame see it:
 {{#include ../code/tests/events.rs:from_outside_run}}
 ```
 
-## Removals as events
+## Removals as events {#removals-as-events}
 
 Removing a component leaves nothing to query. To learn about removals, ask the world to report
 them for a type; each removal, or despawn of an entity that had the component, becomes a
