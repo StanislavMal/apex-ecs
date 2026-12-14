@@ -535,6 +535,11 @@ impl World {
         self.resources.len()
     }
 
+    /// The type of every present resource, with its name (for diagnostics that hold a `TypeId`).
+    pub fn resource_type_names(&self) -> impl Iterator<Item = (std::any::TypeId, &'static str)> + '_ {
+        self.resources.type_names()
+    }
+
     /// Get the current chunking configuration.
     #[inline]
     pub fn chunk_config(&self) -> &ChunkConfig {

@@ -18,6 +18,8 @@ use crate::component::{Tick, SERDE_FORMAT_JSON, SERDE_FORMAT_MSGPACK, SERDE_FORM
 /// [`Resources::changed_tick`] / `World::resource_changed_tick`.
 struct ResourceCell {
     value: UnsafeCell<Box<dyn Any + Send + Sync>>,
+    /// The resource's type name, for diagnostics that only hold its `TypeId`.
+    type_name: &'static str,
     changed: TickCell,
 }
 
@@ -330,6 +332,7 @@ impl Resources {
             TypeId::of::<T>(),
             ResourceCell {
                 value: UnsafeCell::new(Box::new(value)),
+                type_name: std::any::type_name::<T>(),
                 changed: TickCell::new(tick),
             },
         );
@@ -415,6 +418,11 @@ impl Resources {
     #[inline]
     pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
         self.data.contains_key(&TypeId::of::<T>())
+    }
+
+    /// The type of every present resource, with its name.
+    pub fn type_names(&self) -> impl Iterator<Item = (TypeId, &'static str)> + '_ {
+        self.data.iter().map(|(id, cell)| (*id, cell.type_name))
     }
 
     pub fn len(&self) -> usize {

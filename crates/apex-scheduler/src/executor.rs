@@ -136,7 +136,7 @@ impl Scheduler {
             main_prof_world_stats(world);
         }
         // Populate the component-name registry for conflict diagnostics
-        self.populate_type_names(world.registry());
+        self.populate_type_names(world);
         if self.execution_plan.is_none() {
             self.compile().expect("Failed to compile schedule");
         }
@@ -173,7 +173,7 @@ impl Scheduler {
         // long-lived `&mut *world_ptr` instead would make every SubWorld read a foreign
         // access to that outstanding `&mut` (UB under Stacked/Tree Borrows).
         let world_ptr = world as *mut World;
-        self.populate_type_names(unsafe { &*world_ptr }.registry());
+        self.populate_type_names(unsafe { &*world_ptr });
         if self.execution_plan.is_none() {
             self.compile().expect("Failed to compile schedule");
         }

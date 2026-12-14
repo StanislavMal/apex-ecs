@@ -483,6 +483,31 @@
         );
     }
 
+    #[test]
+    fn the_plan_names_resources_and_types_that_appear_later() {
+        struct Gravity(#[allow(dead_code)] f32);
+        struct Score(#[allow(dead_code)] u32);
+        fn fall(_gravity: Res<Gravity>, _q: Query<&mut Pos>) {}
+        fn score(_score: ResMut<Score>) {}
+
+        let mut world = World::new();
+        world.insert_resource(Gravity(9.8));
+        let mut sched = Scheduler::new();
+        sched.add_systems(StageLabel::Update, fall);
+        sched.compile_with_world(&world).unwrap();
+        let plan = sched.debug_plan_verbose();
+        assert!(plan.contains("Gravity"), "a resource is named: {plan}");
+        assert!(!plan.contains("<unnamed type>"), "every type is named: {plan}");
+
+        // A resource inserted after the first compile is named once the scheduler runs again.
+        world.insert_resource(Score(0));
+        sched.add_systems(StageLabel::Update, score);
+        sched.run(&mut world);
+        let plan = sched.debug_plan_verbose();
+        assert!(plan.contains("Score"), "a later resource is named: {plan}");
+        assert!(!plan.contains("<unnamed type>"), "every type is named: {plan}");
+    }
+
     // ── Incrementality test ────────────────────────────────
 
     #[test]

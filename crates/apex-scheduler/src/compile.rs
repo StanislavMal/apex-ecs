@@ -31,8 +31,7 @@ impl Scheduler {
         if self.type_names.is_empty() {
             log::debug!(
                 "Scheduler::compile: type_names is empty. \
-                 Call populate_type_names(&world.registry()) or \
-                 compile_with_world(&world) to show component names \
+                 Call compile_with_world(&world) to show component and resource names \
                  in debug_plan_verbose()"
             );
         }
@@ -187,7 +186,7 @@ impl Scheduler {
     /// println!("{}", sched.debug_plan_verbose()); // with component names!
     /// ```
     pub fn compile_with_world(&mut self, world: &World) -> Result<(), SchedulerError> {
-        self.populate_type_names(world.registry());
+        self.populate_type_names(world);
         self.compile()
     }
 

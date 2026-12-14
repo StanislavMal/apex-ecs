@@ -106,7 +106,7 @@ mod registration;
 
 use apex_core::commands::Commands;
 use apex_core::{
-    component::ComponentRegistry, system_param::WorldQuerySystemAccess, world::World,
+    system_param::WorldQuerySystemAccess, world::World,
     AccessDescriptor,
 };
 use apex_graph::Graph;
@@ -1050,8 +1050,11 @@ pub struct Scheduler {
     /// Registry of component names TypeId → &'static str.
     /// Populated from the ComponentRegistry before compile() in run()/run_sequential().
     /// Used by `component_type_name()` to show real component names
-    /// in ConflictKind (instead of the "<component>" placeholder).
+    /// and resource names in ConflictKind and `debug_plan_verbose`.
     type_names: FxHashMap<TypeId, &'static str>,
+    /// How many component types and resources `type_names` was last filled from: it is filled
+    /// again when the world has grown, so a type that appears after the first run is named too.
+    type_names_seen: (usize, usize),
 
     /// Flag: whether to account for Emit<E>/Listen<E> when building the dependency graph.
     ///
@@ -1355,12 +1358,12 @@ fn split_at_apply_boundaries(
 /// Get a type name by TypeId.
 ///
 /// Looks the name up in the given `type_names` (populated from the ComponentRegistry).
-/// If not found — returns `"<component>"`.
+/// If not found — returns `"<unnamed type>"`.
 fn component_type_name(
     type_id: TypeId,
     type_names: &FxHashMap<TypeId, &'static str>,
 ) -> &'static str {
-    type_names.get(&type_id).copied().unwrap_or("<component>")
+    type_names.get(&type_id).copied().unwrap_or("<unnamed type>")
 }
 
 /// Format a condition tree for debug output.

@@ -31,6 +31,7 @@ impl Scheduler {
             stage_order: None,
             default_stage_label: StageLabel::Update,
             type_names: FxHashMap::default(),
+            type_names_seen: (0, 0),
             event_ordering_enabled: true,
             last_added_system_id: None,
             scope_condition: None,
@@ -1407,20 +1408,23 @@ impl Scheduler {
             .and_then(|&idx| self.systems.get(idx)?.kind.access())
     }
 
-    /// Populate `type_names` from the World's ComponentRegistry.
+    /// Populate `type_names` from the world's component registry and its resources, so
+    /// `component_type_name()` names both. Filled again only when the world has more component
+    /// types or resources than last time (two integer compares on the frame path); a type that
+    /// appears after the first run is named as well.
     ///
-    /// After calling this, `component_type_name()` returns
-    /// real component names instead of `"<component>"`.
-    ///
-    /// Called automatically in `run()` / `run_sequential()`.
-    /// Can be called manually before `compile()` if you need real names
-    /// in `debug_plan_verbose()`.
-    pub(crate) fn populate_type_names(&mut self, registry: &ComponentRegistry) {
-        if !self.type_names.is_empty() {
-            return; // Already populated — all worlds have the same components
+    /// Called automatically in `run()` / `run_sequential()` and `compile_with_world()`.
+    pub(crate) fn populate_type_names(&mut self, world: &World) {
+        let seen = (world.registry().len(), world.resource_count());
+        if seen == self.type_names_seen {
+            return;
         }
-        for info in registry.iter() {
+        self.type_names_seen = seen;
+        for info in world.registry().iter() {
             self.type_names.insert(info.type_id, info.name);
+        }
+        for (type_id, name) in world.resource_type_names() {
+            self.type_names.insert(type_id, name);
         }
     }
 
