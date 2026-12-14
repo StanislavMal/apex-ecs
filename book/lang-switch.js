@@ -18,7 +18,7 @@
     link.lang = russian ? "en" : "ru";
     link.hreflang = link.lang;
     // "Russian" in Russian, written as escapes: the repository's code holds no Cyrillic.
-    link.textContent = russian ? "English" : "Русский";
+    link.textContent = russian ? "English" : "\u0420\u0443\u0441\u0441\u043a\u0438\u0439";
     link.title = russian ? "Read this page in English" : "Read this page in Russian";
 
     // Follow the reader's place on the page: the anchor of the section they scroll to.
