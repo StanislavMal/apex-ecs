@@ -18,8 +18,6 @@ default  = []
 
 rustc-hash.workspace  = true
 smallvec.workspace    = true
-thunderdome.workspace = true
-bitvec.workspace      = true
 thiserror.workspace   = true
 log.workspace         = true
 rayon.workspace = true

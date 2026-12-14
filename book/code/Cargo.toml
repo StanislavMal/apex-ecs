@@ -9,7 +9,6 @@ description = "The code of the ApexForge_ECS book: every snippet a chapter shows
 
 [dev-dependencies]
 apex-core      = { path = "../../crates/apex-core" }
-apex-macros    = { path = "../../crates/apex-macros" }
 apex-scheduler = { path = "../../crates/apex-scheduler" }
 apex-serialization = { path = "../../crates/apex-serialization" }
 apex-isolated  = { path = "../../crates/apex-isolated" }

@@ -48,8 +48,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build every target of the workspace
-        run: cargo build --workspace --all-targets
+      # A newer cargo names a dependency a crate declares and never uses (1.100 found bitvec and
+      # thunderdome in apex-core, rustc-hash in apex-scripting): a published crate would make every
+      # user build it. The pinned toolchain does not see them, so this job keeps them out.
+      - name: Build every target of the workspace, with no unused dependency
+        run: |
+          cargo build --workspace --all-targets 2>&1 | tee build.log
+          if grep -E "warning: unused (workspace )?dependency" build.log; then exit 1; fi
 
   # What the dependency graph of the published crates may contain: known vulnerabilities, yanked
   # versions, licences from an explicit list, crates.io only (`deny.toml`). It runs on every push,

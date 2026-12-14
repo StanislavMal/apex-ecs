@@ -15,6 +15,8 @@
 - Every published crate carries a description, keywords, categories, the repository, the book as
   its homepage, the README and the MIT licence text (`LICENSE`). Dependencies between the crates
   carry versions. `apexforge` and `apexforge-ecs` hold the brand names.
+- `apex-core` no longer depends on `bitvec` and `thunderdome`, nor `apex-scripting` on `rustc-hash`:
+  none of them was used, and every user would have built them.
 
 ### Added — the book is published (2026-12-14)
 
