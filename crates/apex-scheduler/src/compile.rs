@@ -20,10 +20,12 @@ impl Scheduler {
         // The plan (and thus execution-stage indices) is rebuilt — reset the per-stage
         // change-detection baselines (TD-52). One extra "everything changed" next frame is safe.
         self.stage_last_run.clear();
-        // D6: reset the per-system change-detection baselines too (same rationale — one
-        // "everything changed" frame after a recompile is safe; keeps the two windows
-        // consistent).
-        self.system_last_run.clear();
+        // D6: the per-system baselines are KEPT. They are keyed by `SystemId`, which never
+        // changes or gets reused (a removed system takes its entry with it), so a rebuilt plan
+        // does not invalidate them. Clearing them made every system see every entity as
+        // changed on the frame after ANY system was added or removed - a script hot-reload
+        // re-registering every frame turned `Changed` into "everything, always"
+        // (SCRIPT-RELOAD-LOOP).
         // Sh2: stage indices changed — drop the cost-model history (it re-learns in a
         // couple of frames; a stale index would mis-classify a different stage).
         self.stage_cost_ema_ns.clear();

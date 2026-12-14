@@ -474,3 +474,53 @@ fn unregistered_component_refuses_registration() {
         "the system was refused (unregistered Ghost) — it never ran, world untouched"
     );
 }
+
+#[derive(Default)]
+struct RustRuns(u32);
+
+fn rust_counter(mut runs: ResMut<RustRuns>) {
+    runs.0 += 1;
+}
+
+fn rust_counter_too(mut runs: ResMut<RustRuns>) {
+    runs.0 += 1;
+}
+
+/// `register_systems` remembers the scheduler it registered into. Into the same one with no
+/// script changed it does nothing (one script system, not a fresh one each call); into another
+/// one it registers there and removes nothing from it - a `SystemId` of the first scheduler names
+/// a different system in the second (here one of the user's own Rust systems, ids 0 and 1).
+#[test]
+fn register_systems_follows_the_scheduler_it_is_given() {
+    let mut world = World::new();
+    let mut engine = ScriptEngine::new();
+    world.register_scriptable::<Position>(&mut engine);
+    world.insert_resource(RustRuns::default());
+    let e = world.spawn((Position { x: 0.0, y: 0.0 },));
+    engine
+        .load_script_str(
+            "push",
+            r#"
+            system{ name = "push", query = {"Write:Position"}, fn = function()
+                for e in query({"Write:Position"}) do
+                    e.position.x = e.position.x + 1
+                    commit(e)
+                end
+            end }
+            "#,
+        )
+        .expect("script must compile");
+
+    let mut first = Scheduler::new();
+    engine.register_systems(&mut first);
+    engine.register_systems(&mut first); // nothing changed: no-op
+    first.run(&mut world);
+    assert_eq!(world.get::<Position>(e).unwrap().x, 1.0, "one script system, not two");
+
+    let mut second = Scheduler::new();
+    second.add_systems(apex_scheduler::StageLabel::Update, (rust_counter, rust_counter_too));
+    engine.register_systems(&mut second);
+    second.run(&mut world);
+    assert_eq!(world.resource::<RustRuns>().0, 2, "the second scheduler keeps its own systems");
+    assert_eq!(world.get::<Position>(e).unwrap().x, 2.0, "and runs the script system");
+}

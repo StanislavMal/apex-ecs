@@ -149,18 +149,21 @@ logs its error, and the frame goes on - the other systems run:
 {{#include ../code/tests/scripting.rs:hot_reload}}
 ```
 
-When a file changes, `poll_hot_reload` recompiles it, and `register_systems` replaces the script's
-systems with the new ones:
+When a file changes, `poll_hot_reload` recompiles it and says so, and `register_systems` replaces
+the script's systems with the new ones:
 
 ```rust
 {{#include ../code/tests/scripting.rs:hot_reload_frame}}
 ```
 
 The replacements are new systems, and a new system has no last run: on its first frame, `Changed`
-and `Added` match every entity. In the current release `poll_hot_reload` does not say whether a
-file changed, so the loop above registers the systems again on every frame, and a script's
-`Changed` and `Added` filters match everything on every frame. A script that relies on them should
-be reloaded on demand - on a key press, say - rather than every frame.
+and `Added` match every entity. Every other system, Rust or Lua, keeps its change detection.
+`register_systems` does nothing while no script has changed since its last call, so calling it on
+every frame is also fine:
+
+```rust
+{{#include ../code/tests/scripting.rs:register_every_frame}}
+```
 
 ## One function for the whole script
 

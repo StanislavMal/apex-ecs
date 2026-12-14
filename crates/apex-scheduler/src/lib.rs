@@ -883,6 +883,8 @@ enum SystemArchetypes {
 /// `dirty_systems` tracks systems added since the last compile —
 /// on the next compile only new nodes/edges are added.
 pub struct Scheduler {
+    /// Unique within the process (see [`Scheduler::id`]).
+    scheduler_id: u64,
     systems: Vec<SystemDescriptor>,
     /// Fast system lookup by SystemId: O(1) instead of O(n)
     system_indices: FxHashMap<SystemId, usize>,
@@ -1051,7 +1053,8 @@ pub struct Scheduler {
     /// execution stage with systems that ran while it was skipped (Bevy
     /// `SystemMeta::last_run` parity; the per-execution-stage `stage_last_run` window
     /// was correct only for solo-gated systems). Absent key ⇒ `Tick::ZERO` (first run
-    /// sees everything as new). Cleared on `compile` (system ids can change).
+    /// sees everything as new). Survives `compile` (ids are stable); `remove_system`
+    /// drops the removed system's entry.
     system_last_run: FxHashMap<SystemId, apex_core::Tick>,
 
     // ── Sh2: SEQ/PAR dispatch policy (ADR-003) ──────────────────────────────────

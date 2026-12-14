@@ -273,8 +273,10 @@ fn hot_reload() -> Result<(), ScriptError> {
         let before = world.get::<Position>(ship).unwrap().x;
         // ANCHOR: hot_reload_frame
         // Once a frame, before the scheduler runs:
-        engine.poll_hot_reload(); // recompiles a changed file
-        engine.register_systems(&mut scheduler); // replaces the script's systems
+        if engine.poll_hot_reload() {
+            // a changed file was recompiled: replace the script's systems
+            engine.register_systems(&mut scheduler);
+        }
         scheduler.run(&mut world);
         // ANCHOR_END: hot_reload_frame
         step = world.get::<Position>(ship).unwrap().x - before;
@@ -427,30 +429,36 @@ fn changed_in_lua() -> Result<(), ScriptError> {
     Ok(())
 }
 
+const WATCH: &str = r#"
+system{ name = "watch", query = {"Read:Position", "Changed:Position"}, fn = function()
+    local n = 0
+    for e in query({"Read:Position", "Changed:Position"}) do n = n + 1 end
+    write_resource("Score", Score.new(n))
+end }
+"#;
+
 #[test]
-fn registering_again_resets_change_detection() -> Result<(), ScriptError> {
+fn registering_again_without_a_change_costs_nothing() -> Result<(), ScriptError> {
     let (mut world, mut engine) = setup();
     world.insert_resource(Score { value: 0 });
-    engine.load_script_str(
-        "watch",
-        r#"
-        system{ name = "watch", query = {"Read:Position", "Changed:Position"}, fn = function()
-            local n = 0
-            for e in query({"Read:Position", "Changed:Position"}) do n = n + 1 end
-            write_resource("Score", Score.new(n))
-        end }
-        "#,
-    )?;
+    engine.load_script_str("watch", WATCH)?;
     world.spawn(Position { x: 0.0, y: 0.0 });
     world.spawn(Position { x: 5.0, y: 0.0 });
     let mut scheduler = Scheduler::new();
+    // ANCHOR: register_every_frame
     let mut seen = Vec::new();
     for _ in 0..3 {
-        engine.register_systems(&mut scheduler); // a new system each frame
+        engine.register_systems(&mut scheduler); // nothing changed since the last call: no-op
         scheduler.run(&mut world);
         seen.push(world.resource::<Score>().value);
         world.increment_change_tick();
     }
-    assert_eq!(seen, vec![2, 2, 2]); // nothing changed after the first frame
+    assert_eq!(seen, vec![2, 0, 0]); // nothing changed after the first frame
+
+    engine.load_script_str("watch", WATCH)?; // a new version of the script
+    engine.register_systems(&mut scheduler); // replaces its systems
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<Score>().value, 2); // a new system's first run sees everything
+    // ANCHOR_END: register_every_frame
     Ok(())
 }

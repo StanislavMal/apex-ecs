@@ -2,7 +2,9 @@ use super::*;
 
 impl Scheduler {
     pub fn new() -> Self {
+        static NEXT_SCHEDULER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            scheduler_id: NEXT_SCHEDULER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             systems: Vec::new(),
             system_indices: FxHashMap::default(),
             next_id: 0,
@@ -45,6 +47,13 @@ impl Scheduler {
             event_readers_declared: true,
             released_event_readers: Vec::new(),
         }
+    }
+
+    /// This scheduler's id, unique within the process. A [`SystemId`] means something only in
+    /// the scheduler that issued it; a caller that keeps ids across calls (a script engine
+    /// re-registering its systems) checks it is handed the same scheduler.
+    pub fn id(&self) -> u64 {
+        self.scheduler_id
     }
 
     /// D6: this system's change-detection baseline — the tick at which it last ran, or

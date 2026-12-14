@@ -67,6 +67,13 @@ pub struct ScriptEngine {
     /// so a re-registration (hot-reload) can remove the previous set first, making
     /// [`register_systems`](Self::register_systems) idempotent.
     registered_system_ids: Vec<apex_scheduler::SystemId>,
+    /// Bumped whenever the set of compiled scripts or the active script changes
+    /// (load, hot-reload, `set_active`).
+    generation: u64,
+    /// The scheduler (its [`id`](apex_scheduler::Scheduler::id)) and the `generation` the
+    /// current script systems were registered from; `register_systems` with both unchanged
+    /// does nothing.
+    registered_from: Option<(u64, u64)>,
 }
 
 impl ScriptEngine {
@@ -94,6 +101,8 @@ impl ScriptEngine {
             last_reload:    HashMap::new(),
             registered_components: Vec::new(),
             registered_system_ids: Vec::new(),
+            generation: 0,
+            registered_from: None,
         }
     }
 
@@ -332,6 +341,7 @@ impl ScriptEngine {
                 Ok((chunk_key, env_key)) => {
                     log::info!("ScriptEngine: loaded script '{}'", name);
                     self.scripts.insert(name.clone(), CompiledScript { chunk_key, env_key, path });
+                    self.generation += 1;
                     if first_name.is_none() {
                         first_name = Some(name);
                     }
@@ -378,6 +388,7 @@ impl ScriptEngine {
             env_key,
             path: PathBuf::from(format!("<{}>", name)),
         });
+        self.generation += 1;
 
         if self.active_script.is_empty() {
             self.active_script = name;
@@ -389,7 +400,10 @@ impl ScriptEngine {
     pub fn set_active(&mut self, name: impl Into<String>) -> Result<(), ScriptError> {
         let name = name.into();
         if self.scripts.contains_key(&name) {
-            self.active_script = name;
+            if self.active_script != name {
+                self.active_script = name;
+                self.generation += 1;
+            }
             Ok(())
         } else {
             Err(ScriptError::NotFound(name))
@@ -495,15 +509,35 @@ impl ScriptEngine {
     /// The monolithic [`run`](Self::run) remains the fallback for scripts that
     /// define a top-level `run()` instead of `system{}` declarations.
     ///
-    /// Idempotent: calling it again (e.g. after a hot-reload) first REMOVES the
-    /// previously-registered script systems from the scheduler, then re-registers
-    /// from the current declarations — so a reloaded script's changed `system{}`
-    /// set replaces the old one cleanly (no duplicate/stale systems).
+    /// Idempotent and cheap to call every frame: it does nothing unless a script was
+    /// loaded or reloaded, or the active script changed, since it last registered into
+    /// this scheduler. When something did change it first REMOVES the previously
+    /// registered script systems, then registers the current declarations - so a
+    /// reloaded script's changed `system{}` set replaces the old one cleanly (no
+    /// duplicate/stale systems). The replacements are new systems: their first run sees
+    /// every entity as changed, as any newly added system does; every other system keeps
+    /// its change detection.
     pub fn register_systems(&mut self, scheduler: &mut apex_scheduler::Scheduler) {
-        // Remove the previous generation of script systems (hot-reload safety).
-        for id in std::mem::take(&mut self.registered_system_ids) {
-            scheduler.remove_system(id);
+        let current = (scheduler.id(), self.generation);
+        if self.registered_from == Some(current) {
+            return; // nothing changed: re-registering would only reset the plan
         }
+        // Remove the previous generation of script systems (hot-reload safety) - from the
+        // scheduler that holds them: a `SystemId` of another scheduler names a different system.
+        let previous = std::mem::take(&mut self.registered_system_ids);
+        match self.registered_from {
+            Some((holder, _)) if holder == scheduler.id() => {
+                for id in previous {
+                    scheduler.remove_system(id);
+                }
+            }
+            Some(_) if !previous.is_empty() => log::warn!(
+                "register_systems: registering into a different scheduler - the {} script system(s) registered into the previous one stay there",
+                previous.len()
+            ),
+            _ => {}
+        }
+        self.registered_from = Some(current);
 
         // Run the active script's chunk so its top-level `system{}` calls record
         // their declarations on the context. (No world access here — `system{}`
@@ -611,10 +645,14 @@ impl ScriptEngine {
 
     // ── Hot reload ─────────────────────────────────────────────
 
-    pub fn poll_hot_reload(&mut self) {
+    /// Recompile the scripts whose files changed on disk. Returns whether any script was
+    /// reloaded - then call [`register_systems`](Self::register_systems) to replace the
+    /// script systems (calling it every frame regardless is cheap: it does nothing while
+    /// no script changed).
+    pub fn poll_hot_reload(&mut self) -> bool {
         let rx = match &self.watch_rx {
             Some(rx) => rx,
-            None     => return,
+            None     => return false,
         };
 
         let mut changed_paths: Vec<PathBuf> = Vec::new();
@@ -642,6 +680,7 @@ impl ScriptEngine {
 
         let now = Instant::now();
         let debounce = Duration::from_millis(50);
+        let mut reloaded = false;
 
         for path in &changed_paths {
             let name = match path.file_stem().and_then(|s| s.to_str()) {
@@ -655,15 +694,17 @@ impl ScriptEngine {
                 }
             }
 
-            self.reload_file(path);
+            reloaded |= self.reload_file(path);
             self.last_reload.insert(name, now);
         }
+        reloaded
     }
 
-    fn reload_file(&mut self, path: &Path) {
+    /// Recompile one script file; `true` when it compiled and replaced the old version.
+    fn reload_file(&mut self, path: &Path) -> bool {
         let name = match path.file_stem().and_then(|s| s.to_str()) {
             Some(n) => n.to_string(),
-            None    => return,
+            None    => return false,
         };
 
         if !self.scripts.contains_key(&name) {
@@ -675,9 +716,12 @@ impl ScriptEngine {
         match self.compile_file(path) {
             Ok((chunk_key, env_key)) => {
                 self.scripts.insert(name, CompiledScript { chunk_key, env_key, path: path.to_path_buf() });
+                self.generation += 1;
+                true
             }
             Err(e) => {
                 log::error!("ScriptEngine: recompilation error '{}': {}", name, e);
+                false
             }
         }
     }

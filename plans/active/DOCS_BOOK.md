@@ -123,3 +123,7 @@
 - **2026-12-14 — `SERDE-RELKIND` закрыт в ядре.** Глава Serialization: свой вид связи `Tows` в схеме
   вместо `ChildOf`; пример неизвестного вида — на `Tows`, с отчётом в обработчик ошибок мира; новый тест
   `every_world_knows_the_hierarchy`; из схемы главы Isolated worlds регистрация `ChildOf` убрана.
+- **2026-12-14 — `SCRIPTABLE-MLUA-PATH` и `SCRIPT-RELOAD-LOOP` закрыты в ядре.** Крейт книги больше не
+  зависит от `mlua`, глава Lua не называет требование; цикл кадра в главе — `if engine.poll_hot_reload()
+  { register_systems }`, фиксатор `[2, 2, 2]` переписан в `registering_again_without_a_change_costs_nothing`
+  (`[2, 0, 0]`, затем новая версия скрипта — 2). Новая находка ядра: `EXCL-CHANGED` (в реестре).
