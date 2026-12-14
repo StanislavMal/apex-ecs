@@ -126,18 +126,13 @@ name = "apex-examples"
 version = "0.1.0"
 dependencies = [
  "apex-core",
- "apex-graph",
  "apex-hot-reload",
  "apex-isolated",
- "apex-macros",
  "apex-scheduler",
  "apex-scripting",
  "apex-serialization",
- "crossbeam-channel",
  "env_logger",
- "glam 0.32.1",
  "log",
- "rayon",
  "serde",
  "serde_json",
 ]
@@ -212,6 +207,7 @@ dependencies = [
  "apex-core",
  "apex-macros",
  "apex-scheduler",
+ "apex-test-dir",
  "log",
  "mlua",
  "notify",

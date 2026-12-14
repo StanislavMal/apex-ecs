@@ -37,6 +37,10 @@ use crate::{
     lua_api,
 };
 
+/// How long after a script's reload a new change of its file waits before it is reloaded: one
+/// save often arrives as several file events.
+const RELOAD_DEBOUNCE: Duration = Duration::from_millis(50);
+
 // ── CompiledScript ─────────────────────────────────────────────
 
 struct CompiledScript {
@@ -62,6 +66,9 @@ pub struct ScriptEngine {
     watcher:        Option<Box<dyn Watcher>>,
     watch_rx:       Option<mpsc::Receiver<notify::Result<Event>>>,
     last_reload:    HashMap<String, Instant>,
+    /// Scripts whose file changed within [`RELOAD_DEBOUNCE`] of their last reload: reloaded by
+    /// the first `poll_hot_reload` after the window passes (name → path).
+    pending_reload: HashMap<String, PathBuf>,
     registered_components: Vec<String>,
     /// Scheduler ids of the script systems this engine registered (phase B). Held
     /// so a re-registration (hot-reload) can remove the previous set first, making
@@ -99,6 +106,7 @@ impl ScriptEngine {
             watcher:        None,
             watch_rx:       None,
             last_reload:    HashMap::new(),
+            pending_reload: HashMap::new(),
             registered_components: Vec::new(),
             registered_system_ids: Vec::new(),
             generation: 0,
@@ -434,9 +442,11 @@ impl ScriptEngine {
                 }
             };
 
+            let mut failed = false;
             // Run the chunk — defines functions in the sandbox _ENV
             if let Err(e) = chunk.call::<()>(()) {
                 log::error!("ScriptEngine: execution error '{}': {}", self.active_script, e);
+                failed = true;
             }
 
             // Call run() from the sandbox environment
@@ -444,6 +454,7 @@ impl ScriptEngine {
                 Ok(t) => t,
                 Err(e) => {
                     log::error!("ScriptEngine: failed to get sandbox '{}': {}", self.active_script, e);
+                    crate::iterators::flush_open_rows(&self.ctx, true);
                     self.ctx.borrow_mut().clear_world_ptr();
                     return;
                 }
@@ -452,12 +463,14 @@ impl ScriptEngine {
                 Ok(run_fn) => {
                     if let Err(e) = run_fn.call::<()>(()) {
                         log::error!("ScriptEngine: error in run() '{}': {}", self.active_script, e);
+                        failed = true;
                     }
                 }
                 Err(_) => {
                     // run() is not defined — script without a function, only top-level code (already run)
                 }
             }
+            crate::iterators::flush_open_rows(&self.ctx, failed);
         } else {
             log::warn!("ScriptEngine::run: active script '{}' not found", self.active_script);
             self.ctx.borrow_mut().clear_world_ptr();
@@ -641,9 +654,10 @@ impl ScriptEngine {
                             Ok(())
                         }
                     };
-                    if let Err(e) = result {
+                    if let Err(e) = &result {
                         log::error!("script system '{}' runtime error: {}", sys_name, e);
                     }
+                    crate::iterators::flush_open_rows(&ctx, result.is_err());
 
                     {
                         let mut c = ctx.borrow_mut();
@@ -671,6 +685,10 @@ impl ScriptEngine {
     /// reloaded - then call [`register_systems`](Self::register_systems) to replace the
     /// script systems (calling it every frame regardless is cheap: it does nothing while
     /// no script changed).
+    ///
+    /// A file that changes again within 50 ms of its script's reload is reloaded by the first
+    /// call after those 50 ms, so call this every frame: an editor that saves in several writes
+    /// ends with its last write loaded.
     pub fn poll_hot_reload(&mut self) -> bool {
         let rx = match &self.watch_rx {
             Some(rx) => rx,
@@ -697,26 +715,39 @@ impl ScriptEngine {
             }
         }
 
+        self.reload_changed(changed_paths, Instant::now())
+    }
+
+    /// Reload the scripts of `changed_paths` and the pending ones, as of `now`.
+    ///
+    /// A save often arrives as several file events. A change within [`RELOAD_DEBOUNCE`] of the
+    /// script's last reload is not reloaded at once but remembered as pending, and the first call
+    /// after the window passes reloads it - the file as it is then, so the last write of a burst
+    /// is always the version loaded.
+    fn reload_changed(&mut self, mut changed_paths: Vec<PathBuf>, now: Instant) -> bool {
         changed_paths.sort();
         changed_paths.dedup();
-
-        let now = Instant::now();
-        let debounce = Duration::from_millis(50);
-        let mut reloaded = false;
-
-        for path in &changed_paths {
-            let name = match path.file_stem().and_then(|s| s.to_str()) {
-                Some(n) => n.to_string(),
-                None    => continue,
-            };
-
-            if let Some(last) = self.last_reload.get(&name) {
-                if now.duration_since(*last) < debounce {
-                    continue;
-                }
+        for path in changed_paths {
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                self.pending_reload.insert(name.to_string(), path.clone());
             }
+        }
 
-            reloaded |= self.reload_file(path);
+        let due: Vec<(String, PathBuf)> = self
+            .pending_reload
+            .iter()
+            .filter(|(name, _)| {
+                self.last_reload
+                    .get(*name)
+                    .is_none_or(|last| now.duration_since(*last) >= RELOAD_DEBOUNCE)
+            })
+            .map(|(name, path)| (name.clone(), path.clone()))
+            .collect();
+
+        let mut reloaded = false;
+        for (name, path) in due {
+            self.pending_reload.remove(&name);
+            reloaded |= self.reload_file(&path);
             self.last_reload.insert(name, now);
         }
         reloaded
@@ -789,9 +820,14 @@ impl ScriptEngine {
         !self.scripts.is_empty()
     }
 
-    /// Enable/disable auto-commit in query iterators.
-    /// When enabled, `commit(entity)` is called automatically when moving
-    /// to the next entity in the `for entity in query(...) do ... end` loop.
+    /// Enable/disable auto-commit in query iterators (off by default).
+    ///
+    /// When enabled, every row a `query(...)` iterator yields is committed without
+    /// `commit(entity)`, exactly once: when the iterator moves on to the next row, when the
+    /// `for e in query(...)` loop ends however it ends (`break`, `return`, `goto` out of it, or
+    /// its last row), or - for an iterator called by hand outside a `for` loop - at the end of the
+    /// run. A row whose loop body raised an error is not committed, and a warning names it. An
+    /// explicit `commit(e)` in such a loop is harmless: the auto-commit writes the same values again.
     pub fn set_auto_commit(&mut self, enabled: bool) {
         self.ctx.borrow_mut().auto_commit = enabled;
     }
@@ -811,5 +847,46 @@ fn is_lua_modify_event(event: &Event) -> bool {
             })
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The global `VERSION` the compiled script `name` sets when its chunk runs.
+    fn version(engine: &ScriptEngine, name: &str) -> i64 {
+        let script = &engine.scripts[name];
+        let chunk: mlua::Function = engine.lua.registry_value(&script.chunk_key).unwrap();
+        chunk.call::<()>(()).unwrap();
+        let env: mlua::Table = engine.lua.registry_value(&script.env_key).unwrap();
+        env.get("VERSION").unwrap()
+    }
+
+    /// An editor that saves in two writes across two polls: the second write lands inside the
+    /// debounce window of the first one's reload. It is not reloaded at once, but the first poll
+    /// after the window - with no new file event - loads it.
+    #[test]
+    fn a_change_inside_the_debounce_window_is_reloaded_after_it() {
+        let dir = apex_test_dir::TestDir::new("script_engine_debounce");
+        let path = dir.join("game.lua");
+        std::fs::write(&path, "VERSION = 1").unwrap();
+        let mut engine = ScriptEngine::new();
+        engine.script_dir = Some(dir.to_path_buf());
+        engine.load_scripts().unwrap();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+
+        std::fs::write(&path, "VERSION = 2").unwrap(); // the first, partial write
+        assert!(engine.reload_changed(vec![path.clone()], t0));
+        assert_eq!(version(&engine, "game"), 2);
+
+        std::fs::write(&path, "VERSION = 3").unwrap(); // the last write, 10 ms later
+        assert!(!engine.reload_changed(vec![path.clone()], t0 + ms(10)));
+        assert_eq!(version(&engine, "game"), 2); // inside the window: not yet
+
+        assert!(engine.reload_changed(Vec::new(), t0 + ms(60)), "the pending change is reloaded");
+        assert_eq!(version(&engine, "game"), 3);
+        assert!(!engine.reload_changed(Vec::new(), t0 + ms(120))); // nothing left pending
     }
 }

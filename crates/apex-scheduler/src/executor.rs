@@ -473,8 +473,12 @@ impl Scheduler {
                     // `dyn ParSystem` itself (D3). A filtered system always
                     // declares component access, i.e. is `Parallel`; a
                     // `Sequential` system has nothing to run on this path.
+                    let splittable;
                     let par_ptr: *mut dyn ParSystem = match &mut self.systems[sys_idx].kind {
-                        SystemKind::Parallel { system, .. } => &mut **system,
+                        SystemKind::Parallel { system, .. } => {
+                            splittable = system.splittable();
+                            &mut **system
+                        }
                         // NonSend systems were already collected into `nonsend_infos`
                         // above (they `continue` before reaching here); a Sequential
                         // system cannot share a parallelizable stage. Defensive.
@@ -489,6 +493,7 @@ impl Scheduler {
                         uses_par_for_each,
                         needs_whole_world,
                         stateful,
+                        splittable,
                         non_query_side_effects,
                     });
                 } else {
@@ -562,7 +567,10 @@ impl Scheduler {
             //      would be multiplied by the chunk count (+ a race across parallel chunks). Decomposition
             //      is allowed ONLY when a system's effects are confined to its per-entity query
             //      partition (component writes over disjoint row ranges).
-            if info.has_events
+            //   g) systems that cannot run through a shared borrow (`ParSystem::splittable`):
+            //      the row-split tasks of one system run at once, so none may hold a `&mut` of it.
+            if !info.splittable
+                || info.has_events
                 || info.uses_par_for_each
                 || info.needs_whole_world
                 || info.stateful
@@ -574,6 +582,7 @@ impl Scheduler {
                 let slot = slot_of[&info.sys_id];
                 tasks.push(AsdTask {
                     ptr: info.ptr,
+                    split: false,
                     arch_indices: SmallVec::from_slice(arch_slice),
                     chunk_ranges: SmallVec::new(), // empty = the whole SubWorld
                     cmds: Some(SendPtr((cmds_base as *mut Commands).wrapping_add(slot))),
@@ -633,6 +642,7 @@ impl Scheduler {
                         // system declares no side effects, so it emits no commands.
                         tasks.push(AsdTask {
                             ptr: info.ptr,
+                            split: true,
                             arch_indices: chunk_arch_set,
                             chunk_ranges,
                             cmds: None,
@@ -667,17 +677,13 @@ impl Scheduler {
             for task in &tasks {
                 s.spawn(move |_| {
                     let _span = probe_ref.map(|p| p.task_guard());
-                    // SAFETY (W3-4 + D3): multiple tasks of one system exist
-                    // ONLY for stateless systems (`stateful`/`has_events`/
-                    // `uses_par_for_each`/`needs_whole_world` get a single
-                    // per-system scope). For them `run(&mut self)` neither reads
-                    // nor writes any bytes of self (ZST/no captures). `task.ptr` points
-                    // DIRECTLY at the `dyn ParSystem` (a ZST target), so concurrent
-                    // `&mut *task.ptr.0` do not alias any real bytes — unlike
-                    // the former `&mut SystemDescriptor` (owns a `String` name etc.).
-                    // Task row ranges are disjoint by construction.
+                    // SAFETY (W3-4 + D3 + ROWSPLIT-SELF-ALIAS): several tasks of one system
+                    // exist ONLY for a `splittable` system without state, events, whole-world
+                    // access or side effects beyond its query partition; those tasks form only
+                    // `&*task.ptr.0` and run through `run_split`. A single task is the only one
+                    // holding its system and forms `&mut`. Task row ranges are disjoint by
+                    // construction.
                     unsafe {
-                        let sys: &mut dyn ParSystem = &mut *task.ptr.0;
                         let sub = if task.chunk_ranges.is_empty() {
                             // Full SubWorld — all of the system's archetypes, unrestricted
                             apex_core::SubWorld::from_raw(world as *const World, &task.arch_indices)
@@ -702,7 +708,13 @@ impl Scheduler {
                             None => SystemContext::new(sws),
                         }
                         .with_last_run(task.last_run);
-                        sys.run(ctx);
+                        if task.split {
+                            let sys: &dyn ParSystem = &*task.ptr.0;
+                            sys.run_split(ctx);
+                        } else {
+                            let sys: &mut dyn ParSystem = &mut *task.ptr.0;
+                            sys.run(ctx);
+                        }
                     }
                 });
             }

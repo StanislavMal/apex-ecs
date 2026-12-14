@@ -160,8 +160,7 @@ fn main() {
     sched.compile().unwrap();
 
     for _ in 0..60 {
-        world.tick();            // инкремент тика кадра (база change detection)
-        sched.run(&mut world);   // флашит события и продвигает change-tick сам
+        sched.run(&mut world);   // один кадр: сам продвигает тик и флашит события
     }
 
     println!("entities: {}", world.entity_count());
@@ -460,7 +459,9 @@ stateless — это осознанная граница двух диалект
 - **state-системы `system!`** — см. выше.
 - **`IsolatedWorld` + `WorldBridge`** (§12): настоящий 2-поточный main↔render
   параллелизм (Bevy делит один поток).
-- **Авто-регистрация** компонентов (derive+linkme) и событий — нет `app.add_event::<E>()`.
+- **Авто-регистрация** компонентов (derive+linkme) — нет `app.register_type::<T>()`. Типы
+  событий для систем регистрируются явно, `world.add_event::<E>()` (как у Bevy); сам регистрирует
+  только `world.send_event` (см. §5.2).
 - **Детерминированный compile-time access-вывод**: расписание строится из деклараций,
   а не рантайм-наблюдения — важно для replay/netcode; конфликты диагностируются
   именованно (`ConflictKind`).
@@ -943,6 +944,20 @@ if let Some(mut stats) = world.try_resource_mut::<FrameStats>() {
     stats.frame += 1;
 }
 
+// Изменился ли ресурс — у ресурса, как у компонента, два тика: добавления и записи.
+// В системе Res<T>/ResMut<T> отвечают в окне САМОЙ системы (с её прошлого запуска,
+// как её Changed<T>-запросы; первый запуск видит всё новым):
+fn apply_gravity(cfg: Res<PhysicsConfig>, mut log: ResMut<FrameStats>) {
+    if cfg.is_changed() { /* записан (insert, замена, deref_mut, set_if_neq с другим значением) */ }
+    if cfg.is_added()   { /* добавлен в мир, где его не было; insert поверх — НЕ добавление */ }
+}
+// Ресурс, которого может не быть, — параметром Option<Res<T>> / Option<ResMut<T>>
+// (простой Res<T> на отсутствующем ресурсе паникует).
+// Эксклюзивная система и условие-замыкание спрашивают мир (окно мира = их окно):
+let changed = world.is_resource_changed::<PhysicsConfig>();
+// Условие на целую систему — typed-условия conditions::resource_changed::<T>() /
+// resource_exists_and_changed::<T>() / resource_added::<T>() (см. §6.0).
+
 // В системах — те же методы через ctx (см. раздел 6.6):
 let cfg   = ctx.resource::<PhysicsConfig>();       // Res<T>
 let stats = ctx.try_resource::<FrameStats>();       // Option<Res<T>>
@@ -974,7 +989,15 @@ world.insert_resource_with_tick(borrowed, taken_at);   // заём невиди�
 
 Внутренний тип очереди — [`Events<T>`](crates/apex-core/src/events.rs:63). Доступ к нему осуществляется через `world.events::<T>()` (immutable) и `world.events_mut::<T>()` (mutable).
 
-> **Авторегистрация:** `world.send_event::<T>()` автоматически регистрирует тип события, если он ещё не был зарегистрирован. Явный вызов `world.add_event::<T>()` нужен только до первого создания `EventReader::new()`, когда события ещё ни разу не отправлялись.
+> **Регистрация типа события.** Каждый тип, который читает или пишет система (параметр
+> `EventReader<E>` / `EventWriter<E>`, `Listen<E>` / `Emit<E>`, в `system!` — `&[E]` / `&mut Vec<E>`),
+> регистрируется явно — `world.add_event::<E>()` до первого запуска планировщика. Сам регистрирует
+> тип только `world.send_event::<T>()` (и `world.event_reserve::<T>()`): отправка снаружи систем
+> идёт через эксклюзивный `&mut World`. `world.event_reader()` / `world.event_writer()` /
+> `world.events()` не регистрируют. Незарегистрированный тип — паника с именем типа и готовым
+> вызовом: ``call `world.add_event::<my_game::Alarm>()` ``. Проверку по декларациям системы
+> (имя системы + тип, до запуска первой системы) даёт `world.check_event_access(name, &access)` →
+> `Result<(), UnregisteredEvent>` и паникующая пара `world.assert_event_access(name, &access)`.
 
 #### 5.2.1 Базовая отправка и чтение через `EventReader`
 
@@ -1011,17 +1034,18 @@ struct DamageEvent { target: Entity, amount: f32 }
 #[derive(Clone, Copy)]
 struct DeathEvent { entity: Entity }
 
-// Регистрация типа события (опционально — send_event регистрирует сам):
-// world.add_event::<DamageEvent>();
-// world.add_event::<DeathEvent>();
+// Регистрация типа события (обязательна для систем и для EventReader до первой отправки):
+world.add_event::<DamageEvent>();
+world.add_event::<DeathEvent>();
 
 // Создание читателя событий (safe — сам вызывает add_reader()):
 let mut reader = EventReader::new(world.events_mut::<DamageEvent>());
 
-// Отправка события (авторегистрация — add_event не нужен):
+// Отправка события снаружи систем (send_event зарегистрировал бы тип и сам):
 world.send_event(DamageEvent { target: enemy, amount: 35.0 });
 
-// Чтение непрочитанных событий через slice (без продвижения курсора):
+// Просмотр непрочитанных без продвижения курсора: iter() — обычный итератор
+// (.map/.filter/.sum работают), as_slice() — срез:
 for ev in reader.iter() {
     println!("damage: {} → entity {:?}", ev.amount, ev.target);
 }
@@ -1252,6 +1276,11 @@ delayed.flush_delayed(world.current_tick().0, world.events_mut::<&str>());
 // события теперь в pending — станут доступны после flush_all_events() (или Scheduler.run())
 ```
 
+Очередь — самостоятельная утилита: ни мир, ни планировщик ею не владеют и `flush_delayed` сами не
+вызывают. Владелец держит её (в ресурсе, в состоянии системы, в локальной переменной) и раз в кадр
+вызывает `flush_delayed` с теми же часами, по которым отправлял (тик мира или свой счётчик кадров), и
+целевой очередью (`world.events_mut::<T>()`).
+
 | Метод | Описание |
 |-------|----------|
 | `new() -> Self` | Создать пустую очередь |
@@ -1270,7 +1299,12 @@ delayed.flush_delayed(world.current_tick().0, world.events_mut::<&str>());
 
 Методы `send_sync` и `send_batch_sync` пишут во внутренний `Mutex<Vec<T>>`, который лениво инициализируется через `OnceLock` (нулевой overhead для однопоточных сценариев).
 
-Содержимое `sync_pending` автоматически сливается в основной `pending` при вызове `update()` (т.е. при каждом `world.tick()`), либо вручную через `flush_sync()`.
+Содержимое `sync_pending` автоматически сливается в основной `pending` при вызове `update()` (т.е. при каждом флаше событий: планировщиком после стадии, `world.advance_frame()` / `world.flush_all_events()`; `world.tick()` событий не трогает), либо вручную через `flush_sync()`.
+
+`Events<T>` — `Send` и `Sync`, когда `T: Send + Sync` (выводится автоматически: буферы — обычные `Vec`,
+общий буфер — `Mutex`). Все методы, меняющие очередь, берут `&mut self`, кроме `send_sync` /
+`send_batch_sync`: через общий `&Events<T>` (например, `Arc<Events<T>>` в нескольких потоках) можно
+одновременно отправлять ими и читать `&self`-методами (`iter`, `len`) — и только это.
 
 ```rust
 let queue: &Events<DamageEvent> = world.events::<DamageEvent>();
@@ -1313,18 +1347,43 @@ Bevy-совместимое имя — алиас `RemovedComponents<'w, T>` (= 
 работает и параметром plain-fn системы.
 
 **Хуки состава** — синхронные наблюдатели (`fn(&mut World, Entity)`, без захватов; один хук
-на компонент на вид события — для нескольких подписчиков используйте события):
+на компонент на вид события — для нескольких подписчиков используйте события). Видов четыре
+(как в Bevy):
 
 ```rust
-world.on_add::<MeshRenderer>(|w, e| { /* появился у e (spawn/insert нового) */ });
-world.on_remove::<MeshRenderer>(|w, e| { /* e потеряла компонент (remove/despawn) */ });
+world.on_add::<MeshRenderer>(|w, e| { /* T появился у e (spawn / insert нового) */ });
+world.on_insert::<MeshRenderer>(|w, e| { /* значение T записано: новое или поверх старого */ });
+world.on_replace::<MeshRenderer>(|w, e| { /* значение T сейчас уйдёт: перезапись или удаление */ });
+world.on_remove::<MeshRenderer>(|w, e| { /* T сейчас уйдёт с e (remove / despawn) */ });
 ```
 
-Дисциплина вызова: структурная операция **сначала завершается**, затем диспетчер зовёт хуки на
-консистентном мире — хук может делать любые операции, включая структурные (вложенные хуки
-встают в ту же очередь, без рекурсии). `on_add` НЕ дёргается на replace существующего
-компонента (это `Changed`, см. §4.3.4); `on_remove` вызывается после удаления — значение
-компонента уже уничтожено; при `despawn` entity уже мертва (`is_alive == false`).
+Дисциплина вызова:
+
+- `on_add` и `on_insert` — **после** структурной операции, на консистентном мире с новым
+  значением; на spawn и insert нового компонента — сначала все `on_add`, потом `on_insert`.
+  `on_add` НЕ дёргается на replace существующего компонента (это `Changed`, см. §4.3.4), а
+  `on_insert` — дёргается.
+- `on_replace` и `on_remove` — **до** того, как значение уйдёт: оно ещё читается
+  `world.get::<T>(e)`, а при `despawn` entity ещё жива (`is_alive == true`) со всеми компонентами и
+  связями. `on_replace` — на перезапись значения insert'ом и на удаление (тогда перед `on_remove`);
+  `on_remove` — только на удаление. Дороги удаления все: `remove`, `despawn`, каскад despawn'а
+  родителя (`ChildOf`), команды (`remove`/`remove_raw`/`despawn`/вставка-перезапись пачкой),
+  `clear_entities`.
+- Хук может делать любые операции, включая структурные: операция после хуков перечитывает мир
+  заново. Повторная та же операция над той же парой (entity, компонент) изнутри её собственного
+  `on_replace`/`on_remove` хуки не зовёт снова (нет бесконечной рекурсии); компонент, который хук
+  выдал умирающей entity, получает свои `on_replace`/`on_remove` тоже. Вложенные `on_add`/
+  `on_insert` встают в общую очередь, без рекурсии. Паника в хуке не отключает последующие.
+
+`on_replace` + `on_insert` держат индекс по ЗНАЧЕНИЮ компонента в ногу с миром — переименование
+обычным `insert` поверх старого значения: `on_replace` видит старое имя, `on_insert` — новое
+(пример `component_hooks`).
+
+> **Миграция (2026-12-14).** Раньше `on_remove` звался после удаления (значения уже нет, при
+> despawn entity мертва). Хук, который проверял «компонента уже нет» / «entity мертва», теперь
+> видит их на месте; хук, который искал индекс по entity за неимением значения, может читать
+> значение. Обход «remove + insert заново, чтобы хуки сработали на переименование» больше не
+> нужен — `on_replace`/`on_insert`.
 
 ### 5.3 Event Pipeline — конвейерная обработка событий
 
@@ -1562,12 +1621,15 @@ sys("respawn", respawn_system)
 // Выполнится если n == 0 ИЛИ n > 100
 ```
 
-> **Важно об OR:** дефолтное дерево условий — всегда `true`. При первом `.or_else()` оно оборачивается в `Or([true, new_cond])` → результат всегда `true`. Чтобы создать чистый OR без always-true базы, сначала сбросьте дерево через `.condition()`:
-> ```rust
-> .condition(ConditionTree::And(vec![ConditionTree::leaf(|_| false)]))
-> .or_else(|w| w.has_resource::<Paused>())
-> // Теперь: false OR has_resource::<Paused>()
-> ```
+> **`or_else` первым условием** — это всё условие системы: `respawn.or_else(a).or_else(b)` = `a ИЛИ b`.
+> У системы без условий дерево «всегда истина», и `or_else` его заменяет, а не дописывает альтернативу
+> к «всегда» (раньше такая система выполнялась каждый кадр). `run_if_cond`, `or_else`, `or_else_cond`
+> и `par_for_each_used` вызываются прямо на функции-системе; готовые условия и трейт `Condition`
+> (`.not()`) — в `apex_scheduler::prelude`.
+>
+> **Порядок проверки.** Условия проверяются по порядку и останавливаются на первом решающем. Условие
+> со счётчиком (`every_n_frames`, `run_until`) считает кадры, на которых его СПРОСИЛИ: после ложного
+> условия его не спрашивают, и счётчик стоит. Если оно должно считать каждый кадр — ставьте его первым.
 
 **Условия** (opaque и typed) оцениваются на **главном потоке до** запуска stage'а. Когда `false` — система пропускается целиком (не создаются ASD-таски, ноль CPU).
 
@@ -1577,6 +1639,9 @@ sys("respawn", respawn_system)
 |---|---|---|
 | `resource_exists::<T>()` | typed | `read<T>` |
 | `resource_equals(value)` | typed | `read<T>` |
+| `resource_changed::<T>()` | typed — ресурс записан с прошлой проверки условия (паника с именем, если ресурса нет) | `read<T>` |
+| `resource_exists_and_changed::<T>()` | typed — то же, `false` без ресурса | `read<T>` |
+| `resource_added::<T>()` | typed — ресурс добавлен с прошлой проверки (`false` без ресурса) | `read<T>` |
 | `any_with_component::<T>()` | typed | `read<T>` |
 | `run_until(n)` | typed (opaque access) | empty |
 | `every_n_frames(n)` | typed (opaque access) | empty |
@@ -1869,7 +1934,7 @@ unit-структуру `pilot`, и такие привязки не компи�
 | `q: (&A,)` (1-кортеж) | `type Query = (&A,)` | одиночный компонент — ВСЕГДА кортеж; bare `q: &A`/`q: &mut A` — compile-ошибка (ловушка «ресурс», см. ниже) |
 | `name: Res<T>` | `ResRead<T>` | ресурс (чтение); bare `&T` — compile-ошибка |
 | `name: ResMut<T>` | `ResWrite<T>` | ресурс (запись); bare `&mut T` — compile-ошибка |
-| `name: &[E]` / `EventReader<E>` | `Listen<E>` | чтение событий |
+| `name: &[E]` / `EventReader<E>` | `Listen<E>` | чтение событий; в обоих написаниях тело получает `EventReader<E>`: `.read()` — прочитать, `.iter()` — итератор без продвижения (`.iter().map(..)` работает), `.as_slice()` — срез |
 | `name: &mut Vec<E>` / `EventWriter<E>` | `Emit<E>` | запись событий (`.send()`) |
 | `name: Cmd` | `const HAS_DEFERRED = true` | отложенные команды, не конфликтует |
 | `name: Related<R>` | *(none — связи меняются только между стадиями)* | связи вида `R`, чтение |
@@ -2198,9 +2263,8 @@ sched.compile().expect("circular dependency detected");
 // Диагностика плана:
 println!("{}", sched.debug_plan());
 
-// Игровой цикл (tick() только инкрементирует, flush в sched.run()):
-world.tick();
-sched.run(&mut world);   // ← автоматически флашит события после каждого Stage
+// Игровой цикл: run сам продвигает тик (на каждую стадию) и флашит события после каждой стадии
+sched.run(&mut world);
 
 // Последовательный запуск (тесты/отладка):
 sched.run_sequential(&mut world);
@@ -2212,7 +2276,9 @@ sched.run_sequential(&mut world);
 > sched.compile_with_world(&world).expect("circular dependency detected");
 > ```
 >
-> Разница с `compile()`: `compile_with_world()` также вызывает `populate_type_names(world.registry())`, что позволяет `debug_plan_verbose()` показывать реальные имена компонентов и событий (например, `Position` или `CollisionEvent` вместо `<component>`). Вызывайте его после регистрации всех систем и компонентов, но перед первым `run()`.
+> Разница с `compile()`: `compile_with_world()` также заполняет имена типов мира — компонентов и ресурсов, — так что `debug_plan_verbose()` пишет `Position`, `Gravity` вместо `<unnamed type>`. Типы, появившиеся позже, именуются при следующем `run()`.
+>
+> В выводе плана строка **`Group N [...] (Update)`** — это группа систем, которые могут выполняться одновременно; стадия (`Update` и др.) состоит из одной или нескольких групп. Для кода, а не для глаз: `plan_groups()` отдаёт имена систем по группам в порядке выполнения, `system_name(id)` — имя системы по её `SystemId`.
 
 #### 6.4.1 Группировка систем по этапам (StageLabel)
 
@@ -2282,7 +2348,13 @@ sched.configure_stages(vec![
 // Результат: input → sim (physics + ai параллельно) → render
 ```
 
-> **Как это работает:** `StageLabel` — это enum (Startup, First, PreUpdate, FixedUpdate, Update, PostUpdate, Last, Custom). `StageLabel::tag()` — краткий конструктор для `Custom`. `configure_stages()` задаёт порядок этапов — системы с неуказанными этапами выполняются после всех указанных. Скоуп-условий это не касается — см. `scoped()` (§6.0b).
+> **Как это работает:** `StageLabel` — это enum (Startup, First, PreUpdate, FixedUpdate, Update, PostUpdate, Last, Custom). `StageLabel::tag()` — краткий конструктор для `Custom`. `configure_stages()` задаёт порядок этапов — системы с неуказанными этапами выполняются после всех указанных. **Значит, список выше ставит и стандартные `Startup`/`First`/`Update` ПОСЛЕ `render`** — `configure_stages` перечисляет все этапы, чьё место важно. Скоуп-условий это не касается — см. `scoped()` (§6.0b).
+>
+> **Свой этап рядом со стандартным** — `insert_stage_before` / `insert_stage_after`: остальные этапы остаются на местах (основа — заданный порядок или `StageLabel::standard_order()`):
+> ```rust
+> sched.insert_stage_before(StageLabel::Update, StageLabel::tag("ai")); // ... PreUpdate → ai → Update ...
+> ```
+> Без места свой этап выполняется после `Last`.
 
 **Порядок этапов — сам по себе упорядочивание (ADR-021).** Этапы исполняются строго друг за
 другом, и между ними всегда сброс. Поэтому две системы из этапов, которые порядок ранжирует, уже
@@ -2523,7 +2595,7 @@ fn run(&mut self, ctx: SystemContext<'_>) {
 - `Producer` → зависит от предыдущей не-Consumer стадии, становится новым барьером
 - `Consumer` → зависит от последнего Producer-барьера, НО не от других Consumer — они параллельны
 
-**Полный пример:** `cargo run -p apex-examples --example event_pipeline --release`
+**Пример:** `cargo run -p apex-examples --example events` — цепочка «столкновение → урон → броня → рана → здоровье и звук» без построителя конвейера: планировщик сам ставит писателя события перед его читателями (построитель называет системы строками и ничего к этому не добавляет).
 
 ---
 
@@ -2539,6 +2611,8 @@ fn run(&mut self, ctx: SystemContext<'_>) {
 
 ```rust
 use apex_core::prelude::*;
+// QueryParam / CommandsParam — не в prelude: их единственное применение — небезопасное извлечение.
+use apex_core::{CommandsParam, QueryParam};
 
 // Набор параметров как тип-кортеж из маркеров:
 type MyParams = (
@@ -3075,7 +3149,7 @@ let template = MonsterTemplate { base_hp: 100.0 };
 world.register_template("Monster", template);
 
 // Проверка:
-assert!(world.has_template("Monster"));
+assert!(world.template_registry().has("Monster"));
 ```
 
 ### 9.3 Параметры шаблонов (`TemplateParams`)
@@ -3098,30 +3172,31 @@ let boss = world.spawn_template_with("Monster", &params)
     .expect("template not found");
 ```
 
-#### 9.3.1 Автоматические overrides для PrefabManifest
+#### 9.3.1 Параметры, задающие компонент префаба
 
-Параметры автоматически преобразуются в overrides компонентов при спавне через `PrefabManifest`. Для этого `TemplateParam` должен объявить полное имя типа компонента через `component_type_name()`:
+Параметр, у которого `component_type_name()` называет компонент, задаёт значение этого компонента у **корневой** entity префаба — и в `PrefabLoader::instantiate(.., Some(&params))`, и при спавне префаба, зарегистрированного как шаблон (`spawn_template_with`). Имя — полное имя типа, как его пишет `std::any::type_name` и файл префаба; значение должно сериализоваться в JSON-форму компонента, поэтому `Value` обычно — сам тип компонента:
 
 ```rust
 struct MonsterHealth;
 impl TemplateParam for MonsterHealth {
-    type Value = f32;
+    type Value = Health;
     fn component_type_name() -> &'static str {
-        "my_game::Health"  // ← должно совпадать с type_name в PrefabComponent
+        std::any::type_name::<Health>()  // "my_game::Health" — как type_name в префабе
     }
 }
 
-// Параметр автоматически становится override'ом:
-let params = TemplateParams::new()
-    .set::<MonsterHealth>(200.0f32);
+let params = TemplateParams::new().set::<MonsterHealth>(Health { current: 200.0, max: 200.0 });
 
-// PrefabManifest::spawn() применит overrides:
-world.spawn_template_with("MonsterPrefab", &params);
+let boss = loader.instantiate(&mut world, &monster, &[], None, Some(&params))?;  // через загрузчик
+let boss2 = world.spawn_template_with("MonsterPrefab", &params);               // через шаблон
 ```
 
-Значение сериализуется в JSON в момент `set::<P>()` и хранится в `TemplateParams` до спавна. Параметры без `component_type_name()` (по умолчанию `""`) игнорируются для overrides, но по-прежнему доступны через `get::<P>()`.
+Правила:
+- параметр **заменяет** компонент, который у корня префаба есть, и **никогда не добавляет** новый: параметр, назвавший компонент, которого у корня нет, пропускается с предупреждением в логе (добавить компонент — per-copy override, аргумент `overrides`);
+- параметры действуют **только на корень**; дети сохраняют свои значения и overrides, записанные для них в родительском префабе;
+- приоритет на корне, от младшего: компоненты префаба → параметры → per-copy `overrides`.
 
-Метод `json_overrides_iter()` возвращает итератор пар `(&str, &serde_json::Value)` — готовые PrefabComponent-переопределения.
+Значение сериализуется в JSON в момент `set::<P>()`. Параметры без `component_type_name()` (по умолчанию `""`) префабом не применяются — их читают шаблоны через `get::<P>()`. `json_overrides_iter()` возвращает пары `(&str, &serde_json::Value)` параметров, называющих компонент.
 
 ### 9.4 Спавн через `Commands`
 
@@ -3159,11 +3234,16 @@ let child = world.spawn_template_with("Child", &TemplateParams::new());
 
 ### 9.6 Макрос `impl_entity_template!`
 
-Для быстрой регистрации шаблона с именем:
+Реализует `EntityTemplate` для типа телом-замыканием (`this` — сам шаблон, `world`, `params`); регистрация — как обычно, `register_template`:
 
 ```rust
-impl_entity_template!(MonsterTemplate, "Monster");
-// Эквивалентно: world.register_template("Monster", MonsterTemplate { ... })
+use apex_core::impl_entity_template;
+
+impl_entity_template!(MonsterTemplate, |this, world, params| {
+    let hp = params.get::<HpParam>().copied().unwrap_or(this.base_hp);
+    world.spawn((Health { current: hp, max: this.base_hp },))
+});
+world.register_template("Monster", MonsterTemplate { base_hp: 100.0 });
 ```
 
 ---
@@ -3529,17 +3609,19 @@ world.register_component_serde_json::<Health>();
 // world.register_component_serde::<Position>();
 ```
 
+Компонент записывается полным именем типа — как его пишет `std::any::type_name` (путь модуля крейта, где объявлен тип). Ниже типы объявлены в крейте `my_game`:
+
 ```json
 {
   "name": "Orc",
   "components": [
-    { "type_name": "prefab_isolated::Position", "value": { "x": 0.0, "y": 0.0 } },
-    { "type_name": "prefab_isolated::Health",   "value": { "current": 100.0, "max": 100.0 } },
-    { "type_name": "prefab_isolated::Enemy",    "value": null }
+    { "type_name": "my_game::Position", "value": { "x": 0.0, "y": 0.0 } },
+    { "type_name": "my_game::Health",   "value": { "current": 100.0, "max": 100.0 } },
+    { "type_name": "my_game::Enemy",    "value": null }
   ],
   "children": [
     { "prefab": "Weapon", "overrides": [
-      { "type_name": "prefab_isolated::Damage", "value": 15 }
+      { "type_name": "my_game::Damage", "value": 15 }
     ]}
   ]
 }
@@ -3558,20 +3640,24 @@ use apex_serialization::prefab::PrefabLoader;
 
 let mut loader = PrefabLoader::new();
 
-// Загрузка из JSON-строки:
+// Загрузка из JSON-строки (клон — `load_json` возвращает ссылку в кэш загрузчика):
 let manifest = loader.load_json(r#"{
     "name": "Orc",
     "components": [
-        { "type_name": "prefab_isolated::Position", "value": { "x": 10.0, "y": 0.0 } },
-        { "type_name": "prefab_isolated::Health",   "value": { "current": 100.0, "max": 100.0 } },
-        { "type_name": "prefab_isolated::Enemy",    "value": null }
+        { "type_name": "my_game::Position", "value": { "x": 10.0, "y": 0.0 } },
+        { "type_name": "my_game::Health",   "value": { "current": 100.0, "max": 100.0 } },
+        { "type_name": "my_game::Enemy",    "value": null }
     ]
-}"#).expect("invalid prefab");
+}"#).expect("invalid prefab").clone();
 
-// Инстанциирование:
+// Инстанциирование: (world, manifest, overrides, parent, params)
 let orc = loader.instantiate(&mut world, &manifest, &[], None, None)
     .expect("prefab instantiation failed");
 ```
+
+- `overrides: &[PrefabComponent]` — значения компонентов корня ЭТОЙ копии: заменяют компонент префаба с тем же `type_name` или добавляют его;
+- `parent: Option<Entity>` — копия становится ребёнком (`ChildOf`);
+- `params: Option<&TemplateParams>` — параметры, называющие компонент корня, заменяют его значение (§9.3.1). Приоритет на корне: префаб → параметры → `overrides`.
 
 #### 10.4.3 `PrefabManifest` как `EntityTemplate`
 
@@ -3579,8 +3665,10 @@ let orc = loader.instantiate(&mut world, &manifest, &[], None, None)
 
 ```rust
 world.register_template("Orc", manifest);
-world.spawn_template_with("Orc", &TemplateParams::new());
+world.spawn_template_with("Orc", &params);  // параметры применяются как в instantiate (§9.3.1)
 ```
+
+У такого шаблона нет загрузчика: дети-ссылки (`{ "prefab": ... }`) не найдутся, и спавн упадёт с паникой, называющей префаб и причину. Детей шаблона-префаба пишите inline.
 
 #### 10.4.4 Экспорт entity в префаб
 
@@ -3773,14 +3861,11 @@ use apex_isolated::IsolatedWorld;
 
 let mut sub = IsolatedWorld::new();
 
-// Зарегистрировать компоненты и системы как в обычном мире:
-sub.world_mut().register_component::<Position>();
-sub.scheduler_mut().add_systems(
-    StageLabel::Update,
-    seq("move", |w: &mut World| { /* ... */ }),
-);
+// Компоненты, ресурсы и системы — как в обычном мире:
+sub.world_mut().insert_resource(Steps::default());
+sub.scheduler_mut().add_systems(StageLabel::Update, step);  // fn step(mut steps: ResMut<Steps>)
 
-// Один кадр: scheduler.run() + world.tick()
+// Один кадр: один scheduler.run() над миром
 sub.tick();
 
 // P2c: обмен миров для pipelined rendering
@@ -3863,15 +3948,19 @@ assert_eq!(world.events::<ScoreEvent>().len(), 1);
 
 > **Внимание:** Без `register_event` сериализованное событие будет отброшено с предупреждением в лог. `send_action_event` не требует регистрации и предпочтителен для внутрипроцессной передачи.
 
-#### 12.2.3 Создание каналов (правильная схема)
+#### 12.2.3 Два конца
 
-`WorldBridge::new()` возвращает пару `(main_to_sub, sub_to_main)`. Важно не перепутать каналы:
+`WorldBridge::new()` возвращает два конца; каждый отправляет другому, а `apply_incoming` на конце применяет то, что прислал другой:
 
 ```rust
-// main_to_sub: отправляет в IsolatedWorld, принимает из IsolatedWorld
-// sub_to_main: отправляет в основной мир, принимает из основного мира
-let (main_to_sub, sub_to_main) = WorldBridge::new();
+let (main_end, sim_end) = WorldBridge::new();
+main_end.send_action_event(Ping);          // в мир, к которому применяют sim_end
+sim_end.apply_incoming(sim.world_mut());   // Ping доходит сюда
+sim_end.send_action_event(Pong);           // обратно
+main_end.apply_incoming(&mut world);       // Pong доходит сюда
 ```
+
+Конец `WorldBridge` используется снаружи миров: `apply_incoming` требует `&mut World`, поэтому тот же конец не может быть ресурсом этого мира, через который шлют системы. Для этого — `CloneableBridge` (§12.3).
 
 #### 12.2.4 `send_action` (низкоуровневый)
 
@@ -3883,71 +3972,63 @@ bridge_a.send_action(Box::new(|world: &mut World| {
 }));
 ```
 
-### 12.3 `CloneableBridge`
+### 12.3 `CloneableBridge` — отправка из систем
 
-`CloneableBridge` — клонируемый мост для хранения в `Resources` (требуется `Clone`). Имеет тот же API, что и `WorldBridge`.
-
-```rust
-use apex_isolated::{CloneableBridge, sync_bridge_cloneable};
-
-// Создаём каналы вручную — то же что WorldBridge::new():
-let (main_tx, sub_rx) = crossbeam_channel::unbounded();  // main → sub
-let (sub_tx, main_rx) = crossbeam_channel::unbounded();  // sub → main
-
-// Мост для основного мира: to_sub = main_tx (отправляет в sub),
-// from_sub = main_rx (принимает из sub)
-let main_bridge = CloneableBridge::new(main_tx, main_rx);
-world.insert_resource(main_bridge);
-
-// Мост для изолированного мира:
-let sub_bridge = CloneableBridge::new(sub_tx, sub_rx);
-
-// Использование — полный аналог WorldBridge:
-main_bridge.send_action_event("action".to_string());       // без сериализации
-main_bridge.register_event::<String>(sub.world_mut());     // регистрация
-main_bridge.send_event(&"serialized".to_string());          // с сериализацией
-main_bridge.apply_incoming(&mut main_world);                // приём
-
-// Система синхронизации — применяет входящие события каждый кадр:
-sched.add_systems(StageLabel::PreUpdate, seq("sync_bridge", |world: &mut World| {
-    sync_bridge_cloneable(world);
-}));
-```
-
-### 12.4 Полный пример: два мира
+Конец `CloneableBridge` клонируем (клоны делят те же очереди, реестр и счётчики), поэтому он может быть ресурсом мира: системы шлют через `Res<CloneableBridge>`, а эксклюзивная система `sync_bridge_cloneable` применяет пришедшее (из клона). `CloneableBridge::pair()` делает два конца, каждый шлёт другому — перепутать направления нельзя (`pair_with_config(BridgeConfig)` — с явной ёмкостью и политикой переполнения). API конца тот же, что у `WorldBridge`: `send_action`, `send_action_event`, `send_event`, `register_event`, `apply_incoming`, `stats`.
 
 ```rust
-use apex_isolated::{IsolatedWorld, WorldBridge, CloneableBridge, sync_bridge_cloneable};
-use crossbeam_channel;
+use apex_isolated::{sync_bridge_cloneable, CloneableBridge, IsolatedWorld};
 
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-struct ScoreEvent(u32);
+struct Hit(u32); // симуляция -> основной мир
+
+fn strike(bridge: Res<CloneableBridge>) {
+    bridge.send_action_event(Hit(3)); // система шлёт через конец своего мира
+}
+
+fn take_hits(mut hits: EventReader<Hit>, mut hp: ResMut<Hp>) {
+    for hit in hits.read() {
+        hp.0 -= hit.0;
+    }
+}
+
+let (main_end, sim_end) = CloneableBridge::pair();
 
 let mut world = World::new();
+world.add_event::<Hit>();
+world.insert_resource(Hp(20));
+world.insert_resource(main_end);
+let mut scheduler = Scheduler::new();
+scheduler.add_systems(StageLabel::First, sync_bridge_cloneable); // применяет пришедшее
+scheduler.add_systems(StageLabel::Update, take_hits);
 
-// 1. Создаём мосты
-let (to_sub, from_sub) = crossbeam_channel::unbounded();   // main → sub
-let (sub_tx, main_rx) = crossbeam_channel::unbounded();    // sub → main
-let main_bridge = CloneableBridge::new(to_sub, main_rx);
-world.insert_resource(main_bridge);
+let mut sim = IsolatedWorld::new();
+sim.world_mut().insert_resource(sim_end);
+sim.scheduler_mut().add_systems(StageLabel::Update, strike);
 
-// 2. Изолированный мир
-let mut iso = IsolatedWorld::new();
-let iso_bridge = CloneableBridge::new(sub_tx, from_sub);
+for _ in 0..2 {
+    sim.tick();                 // шлёт удар
+    scheduler.run(&mut world);  // применяет его в First, читает в Update
+}
+assert_eq!(world.resource::<Hp>().0, 14);
+```
 
-// 3. Регистрируем событие и отправляем
-iso_bridge.register_event::<ScoreEvent>(iso.world_mut());
-iso_bridge.send_event(&ScoreEvent(100));
+`sync_bridge_cloneable` ставится в планировщик того мира, который принимает, — в `First`, чтобы системы того же кадра прочли пришедшее. Ресурс `CloneableBridge` в мире один, значит и такой мост — один на мир. `CloneableBridge::new(outgoing, incoming)` собирает конец из сырых каналов crossbeam; там направления легко перепутать — используйте `pair()`.
 
-// 4. Применяем
-iso_bridge.apply_incoming(iso.world_mut());
-iso.world_mut().tick();
-let events = iso.world_mut().events::<ScoreEvent>();
-assert_eq!(events.len(), 1);
+Полный пример — `crates/apex-examples/examples/isolated_world.rs` (`cargo run -p apex-examples --example isolated_world`).
 
-// 5. Или проще — send_action_event (без регистрации):
-iso_bridge.send_action_event(ScoreEvent(200));
-iso_bridge.apply_incoming(iso.world_mut());
+### 12.4 Типизированные события через `CloneableBridge`
+
+`send_event` сериализует событие (`postcard`); тип регистрируется на ПРИНИМАЮЩЕМ конце, для мира, к которому этот конец применяют:
+
+```rust
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ScoreEvent(u32);
+
+let (main_end, sim_end) = CloneableBridge::pair();
+main_end.register_event::<ScoreEvent>(&mut world); // main_end принимает
+sim_end.send_event(&ScoreEvent(100));
+main_end.apply_incoming(&mut world);
+assert_eq!(world.events::<ScoreEvent>().len(), 1);
 ```
 
 ### 12.5 Важные ограничения
@@ -4341,8 +4422,16 @@ cargo run --release
 ### 14.7 Эталонные метрики производительности
 
 Измерения на **i5-12400F (6P+4E, 12 потоков) + RTX 4060 Ti**, release + LTO, пример
-`cargo run --release -p apex-examples --example perf` (медиана из 7 прогонов, warmup).
+старым стендом `perf` из `apex-examples` (медиана из 7 прогонов, warmup).
 Актуализировано **2026-06-16**.
+
+> ⚠ **Таблицы этого раздела сняты старыми стендами** (`perf`, `parallel_diagnostics` из
+> `apex-examples`). 2026-12-14 стенды перенесены в `apex-bench` и исправлены: в части замеров `perf`
+> в отсчёт попадали сборка планировщика и сброс мира, конфигурация чанков печаталась, но не
+> применялась; `parallel_diagnostics` делил время кадра на число кадров дважды в строке прогресса и
+> мерил окнами по 20 кадров. Числа ниже — не перемерены; сравнимы только между собой. Перемерить:
+> `cargo run -p apex-bench --release --example perf` и `... --example parallel_diagnostics`
+> (`-- --quick` — короткий прогон).
 
 > ⚠ **Разброс машины.** На i5-12400F (P/E-ядра без пиннинга) абсолютные числа гуляют ±20-40%
 > между сессиями в зависимости от фоновой нагрузки. Абсолютная таблица ниже — снимок текущей
@@ -4607,7 +4696,7 @@ fn main() {
     world.register_component_serde::<Health>();
     // Player авторегистрируется через #[derive(Component)]; serde ему не нужен
     world.insert_resource(DeltaTime(0.016));
-    world.add_event::<DeathEvent>();  // опционально — send_event регистрирует сам
+    world.add_event::<DeathEvent>();  // до запуска систем, читающих или пишущих DeathEvent
 
     // Спавн
     let player = world.spawn((
@@ -4639,7 +4728,6 @@ fn main() {
 
     // Game loop
     for _ in 0..3 {
-        world.tick();
         sched.run(&mut world);
     }
 
@@ -4744,14 +4832,17 @@ fn main() {
 | `component_id::<T>()` | ComponentId типа → `Option<ComponentId>` |
 | `get_by_id::<T>(entity, cid)` | `get` по заранее взятому ComponentId — без TypeId-hash на вызов (горячие циклы) |
 | `get_mut_by_id::<T>(entity, cid)` | `get_mut` по ComponentId (стампит change-tick) |
-| `insert_resource(value)` | Вставить ресурс |
+| `insert_resource(value)` | Вставить ресурс (поверх имеющегося — замена значения: изменение, не добавление) |
 | `resource::<T>()` | Прочитать ресурс (panic если нет) |
+| `is_resource_changed::<T>()` / `is_resource_added::<T>()` | Записан / добавлен ли ресурс после начала окна мира (`last_run_tick`: в эксклюзивной системе и условии — их собственное окно) → `bool` (`false`, если ресурса нет) |
+| `resource_changed_tick::<T>()` / `resource_added_tick::<T>()` | Тик последней записи / добавления ресурса → `Option<Tick>` |
 | `resource_mut::<T>()` | Изменить ресурс → ленивый `ResMut<T>` (штамп на записи, не на взятии; ADR-012) |
 | `try_resource::<T>()` | Безопасное чтение ресурса → `Option<Res<T>>` |
 | `try_resource_mut::<T>()` | Безопасное мутабельное чтение → `Option<ResMut<T>>` (та же ленивость) |
 | `has_resource::<T>()` | Проверить наличие ресурса → `bool` |
 | `remove_resource::<T>()` | Удалить ресурс → `Option<T>` |
-| `add_event::<T>()` | Зарегистрировать тип события (опционально — `send_event` регистрирует сам) |
+| `add_event::<T>()` | Зарегистрировать тип события — обязательно до запуска систем, которые его читают или пишут (сам регистрирует только `send_event`) |
+| `check_event_access(system, &access)` | Все ли типы событий из декларации системы зарегистрированы → `Result<(), UnregisteredEvent>` (ошибка называет систему, тип и вызов `add_event`); `assert_event_access` — то же с паникой |
 | `send_event(event)` | Отправить событие (авторегистрация, не паникует) |
 | `event_reserve::<T>(cap)` | Предаллоцировать буфер для событий типа T (избежать реаллокаций) |
 | `event_reserve_by_type(type_id, cap)` | То же по `TypeId` (для планировщика) |
@@ -4780,7 +4871,9 @@ fn main() {
 | `register_component_serde_json::<T>()` | Зарегистрировать + JSON-сериализация (для префабов) |
 | `require_component::<C, R>()` | Объявить: C требует R — спавн дотягивает `R::default()` (§2.2.1; derive-атрибут `#[require(…)]`) |
 | `on_add::<T>(fn)` | Хук «компонент T появился у entity» (§5.2.10); один хук на компонент, fn-pointer без захватов |
-| `on_remove::<T>(fn)` | Хук «entity потеряла T» (remove/despawn; значение уже уничтожено, при despawn entity мертва) |
+| `on_insert::<T>(fn)` | Хук «значение T записано» — spawn, insert нового или поверх старого (после `on_add`) |
+| `on_replace::<T>(fn)` | Хук «значение T сейчас уйдёт» — перезапись insert'ом или удаление; старое значение ещё читается |
+| `on_remove::<T>(fn)` | Хук «entity сейчас потеряет T» (remove/despawn/каскад/команды); вызывается ДО удаления — значение читается, при despawn entity жива |
 | `track_removals::<T>()` | Включить эмиссию событий `Removed<T>` при потере компонента (аналог Bevy `RemovedComponents`) |
 | `on_relation_add::<R>(fn)` | Хук появления пары вида R: `fn(&mut World, subject, target)` (§8.7) |
 | `on_relation_remove::<R>(fn)` | Хук исчезновения пары (явный remove ИЛИ despawn-вычистка, вкл. каскад) |
@@ -4795,7 +4888,7 @@ fn main() {
 | `last_run_tick()` | База change-detection для систем → `Tick` |
 | `register_template(name, tmpl)` | Зарегистрировать EntityTemplate по имени |
 | `spawn_template_with(name, params)` | Создать entity из шаблона с параметрами |
-| `has_template(name)` | Проверить наличие шаблона → `bool` |
+| `template_registry().has(name)` | Проверить наличие шаблона → `bool` |
 | `id()` | Уникальный id мира в процессе (привязка `QueryState`) |
 | `check_change_ticks()` | Кламп старых change-тиков к окну `Tick::MAX_CHANGE_AGE`; автозапуск из `tick()`/`advance_change_tick()` раз в ~67M тиков — вручную нужен только при собственном цикле без них |
 
@@ -4965,10 +5058,10 @@ generation entity не участвует — НЕ использовать дл
 | `TemplateParams::new()` | Создать пустые параметры |
 | `TemplateParams::set::<P>(value)` | Установить значение типизированного параметра |
 | `TemplateParams::get::<P>()` | Получить значение параметра |
-| `TemplateParams::json_overrides_iter()` | Итератор пар `(type_name, serde_json::Value)` для PrefabManifest overrides |
+| `TemplateParams::json_overrides_iter()` | Пары `(type_name, serde_json::Value)` параметров, называющих компонент (их применяет префаб к корню) |
 | `TemplateParam` | Трейт для типизированного параметра (`type Value = ...`) |
-| `TemplateParam::component_type_name()` | Полное имя типа компонента (для auto-override в PrefabManifest) |
-| `impl_entity_template!(T, name)` | Макрос: зарегистрировать тип как шаблон |
+| `TemplateParam::component_type_name()` | Полное имя типа компонента, который параметр задаёт у корня префаба |
+| `impl_entity_template!(T, \|this, world, params\| body)` | Макрос: реализовать `EntityTemplate` замыканием |
 
 ### Prefab API
 
@@ -4977,7 +5070,7 @@ generation entity не участвует — НЕ использовать дл
 | `PrefabLoader::new()` | Создать загрузчик префабов |
 | `PrefabLoader::load_json(json)` | Загрузить префаб из JSON-строки |
 | `PrefabLoader::load_file(path)` | Загрузить префаб из файла |
-| `PrefabLoader::instantiate(world, manifest, overrides, parent, params)` | Создать entity из префаба |
+| `PrefabLoader::instantiate(world, manifest, overrides, parent, params)` | Создать entity из префаба (приоритет на корне: префаб → `params` → `overrides`) |
 | `WorldSerializer::entity_to_prefab(world, e)` | Экспорт entity в префаб |
 | `WorldSerializer::hierarchy_to_prefab(world, e)` | Экспорт entity + children в префаб |
 
@@ -4999,20 +5092,21 @@ generation entity не участвует — НЕ использовать дл
 | Метод | Описание |
 |---|---|
 | `IsolatedWorld::new()` | Создать изолированный мир |
-| `IsolatedWorld::tick()` | Выполнить один кадр (scheduler.run + world.tick) |
+| `IsolatedWorld::tick()` | Выполнить один кадр (один `scheduler.run` над миром) |
 | `IsolatedWorld::read_resource::<T>()` | Прочитать ресурс → `Option<&T>` |
-| `WorldBridge::new()` | Создать пару мостов (main_to_sub, sub_to_main) |
+| `WorldBridge::new()` | Создать два конца моста; каждый шлёт другому |
 | `WorldBridge::send_action_event::<T>(event)` | Отправить action-событие (без сериализации) |
 | `WorldBridge::send_event::<T>(event)` | Отправить сериализуемое событие (нужен register_event) |
 | `WorldBridge::send_action(f)` | Отправить произвольное замыкание |
 | `WorldBridge::register_event::<T>(world)` | Зарегистрировать тип для десериализации |
 | `WorldBridge::apply_incoming(world)` | Применить входящие события в мир |
-| `CloneableBridge::new(to_sub, from_sub)` | Создать клонируемый мост из пары каналов |
+| `CloneableBridge::pair()` / `pair_with_config(config)` | Создать два клонируемых конца; каждый шлёт другому |
+| `CloneableBridge::new(outgoing, incoming)` | Собрать конец из сырых каналов crossbeam (предпочтительнее `pair()`) |
 | `CloneableBridge::send_action_event::<T>(event)` | Отправить action-событие |
 | `CloneableBridge::send_event::<T>(event)` | Отправить сериализуемое событие |
 | `CloneableBridge::register_event::<T>(world)` | Зарегистрировать тип для десериализации |
 | `CloneableBridge::apply_incoming(world)` | Применить входящие события |
-| `sync_bridge_cloneable(world)` | Система синхронизации CloneableBridge |
+| `sync_bridge_cloneable(world)` | Эксклюзивная система: применяет пришедшее на ресурс `CloneableBridge` |
 
 ### Регистрация, условия и порядок систем (справочник)
 
@@ -5080,7 +5174,8 @@ generation entity не участвует — НЕ использовать дл
 | `load_scripts()` | Загрузить все `.lua`-файлы из директории |
 | `set_active(name)` | Установить активный скрипт |
 | `run(dt, &mut world)` | Выполнить активный скрипт |
-| `poll_hot_reload()` | Проверить изменения `.lua`-файлов на диске |
+| `poll_hot_reload()` | Проверить изменения `.lua`-файлов на диске (`true` — что-то перезагружено); звать каждый кадр — отложенная в окне 50 мс правка подхватывается следующим вызовом после окна |
+| `set_auto_commit(enabled)` | Коммитить строки `query`-итераторов без `commit(entity)` (см. §17.2) |
 
 ---
 
@@ -5183,19 +5278,25 @@ end
 | `read_resource("TypeName")` | `→ table` | Прочитать ресурс (Lua таблица). Скрипт-система объявляет чтение всех ресурсов, привязанных к моменту `register_systems`, — планировщик разводит её с Rust-системой, которая такой ресурс пишет; ресурс, привязанный позже, из неё читается как `nil` с предупреждением (CTX-READS) — перерегистрируйте системы |
 | `write_resource("TypeName", value)` | — | Записать ресурс (отложенно) |
 | `emit_event("TypeName", value)` | — | Отправить событие (отложенно) |
-| `log(msg)`/`print(msg)` | — | Логирование в `log::info!` |
-| `log_debug(msg)` | — | Логирование в `log::debug!` |
-| `log_warn(msg)` | — | Логирование в `log::warn!` |
-| `log_error(msg)` | — | Логирование в `log::error!` |
+| `print(...)`/`log(...)` | — | Логирование в `log::info!` в формате `print` из Lua: любое число значений любого типа, каждое через `tostring` (с `__tostring`), через табуляцию. `print({1, 2})` или `print(nil)` скрипт не прерывают |
+| `log_debug(...)` | — | То же в `log::debug!` |
+| `log_warn(...)` | — | То же в `log::warn!` |
+| `log_error(...)` | — | То же в `log::error!` |
 | `inspect(table)` | `→ string` | Рекурсивная сериализация таблицы в читаемую строку |
 
 > **spawn_entity не возвращает индекс:** создание entity отложено до конца `run()`.
 > Нельзя сделать `local e = spawn_entity({...})` и тут же `despawn(e)`.
 > Для удаления используйте `despawn(entity.entity)` из query-итерации.
 >
-> **Авто-commit:** `engine.set_auto_commit(true)` включает автоматический вызов
-> `commit(entity)` при переходе к следующей entity в `for-in` цикле —
-> не нужно писать `commit(entity)` явно.
+> **Авто-commit:** `engine.set_auto_commit(true)` (настройка движка — для всех его скриптов,
+> по умолчанию выключена) коммитит каждую строку `query`-итератора без `commit(entity)`, ровно
+> один раз: при переходе к следующей строке или при выходе из `for`-цикла, как бы он ни
+> закончился — последней строкой, `break`, `return`, `goto` наружу (итератор отдаёт `for`
+> четвёртым значением закрывающее значение Lua 5.4, его `__close` и коммитит). Строка, тело
+> цикла которой бросило ошибку, не закончена и **не** коммитится — предупреждение в лог называет
+> entity. Итератор, вызванный руками вне `for`, коммитит последнюю строку в конце прогона
+> (`run()` или прогона скрипт-системы), если прогон не кончился ошибкой. Явный `commit(entity)`
+> в таком цикле безвреден — авто-commit запишет те же значения ещё раз.
 >
 > **Read-компоненты защищены:** попытка изменить Read-компонент
 > (`entity.position.x = 5` при `Read:Position`) выводит предупреждение в лог
@@ -5346,6 +5447,12 @@ loop {
 
 При изменении `.lua`-файла движок автоматически перекомпилирует и применяет новый скрипт.
 Если компиляция не удалась — старое поведение сохраняется, ошибка пишется в лог.
+
+Редактор часто сохраняет файл в несколько записей. Изменение, пришедшее в течение 50 мс после
+перезагрузки этого скрипта, не теряется: оно запоминается как отложенное, и первый
+`poll_hot_reload()` после окна перечитывает файл таким, каким он стал, — поэтому загруженной
+оказывается последняя запись. Отсюда требование звать `poll_hot_reload()` каждый кадр, а не
+только когда «что-то пришло».
 
 ### 17.7 Поддерживаемые типы полей
 

@@ -36,8 +36,10 @@ next level:
 
 ## Hooks
 
-A hook is a function the world calls when a component appears on an entity (`on_add`) or leaves
-it (`on_remove`). Hooks are plain functions that get the world and the entity:
+A hook is a function the world calls when a component appears on an entity (`on_add`), when a
+value of it is written (`on_insert`), when a value of it is about to be overwritten or to leave
+(`on_replace`), and when it is about to leave the entity (`on_remove`). Hooks are plain
+functions that get the world and the entity:
 
 ```rust
 {{#include ../code/tests/the_world.rs:hooks}}
@@ -52,11 +54,31 @@ What the hooks see:
 - `on_add` runs once the component is in place, on a consistent world, so the hook can do
   anything, including spawning or inserting. It runs when the component is *added*: replacing the
   value of a component the entity already has is a change, not an addition, and does not call it.
-- `on_remove` runs after the component is gone, whether it was removed or the entity was
-  despawned. The value no longer exists, so the hook gets only the entity; after a despawn, the
-  entity is dead too.
+- `on_insert` runs after every insert of the component - a spawn, an insert of a component the
+  entity lacked (after `on_add`), an insert over the old value - and sees the new value.
+- `on_replace` and `on_remove` run *before* the value goes, so the hook can still read it with
+  `world.get`. `on_replace` runs when an insert is about to overwrite the value and when the
+  component is about to be removed; `on_remove` runs after it, only for a removal. Every road that
+  takes a component away calls them: `remove`, `despawn`, the cascade of a parent's despawn,
+  commands, `clear_entities`. During a despawn the entity is still alive in its hooks; it is gone
+  once they return.
+- A hook may do anything, structural changes included: the operation reads the world afresh after
+  the hooks it called first. A hook that removes or overwrites its own component does not call
+  itself again.
 - A component has at most one hook of each kind; registering a second one panics. When several
   parts of a program need to react, send an event instead.
+
+`on_insert` and `on_replace` together keep an index over a component's *value* in step with the
+world. Renaming by inserting a new value calls `on_replace` with the old name still in place, then
+`on_insert` with the new one:
+
+```rust
+{{#include ../code/tests/the_world.rs:index}}
+```
+
+```rust
+{{#include ../code/tests/the_world.rs:index_use}}
+```
 
 ## When something is used wrongly
 

@@ -656,8 +656,8 @@
                 // SAFETY: declared by this system; nothing else borrows it here.
                 unsafe { ctx.query_unchecked::<(&Vel, &mut Pos)>() }
                     .for_each_mut(|_, (vel, mut pos)| {
-                        pos.x += vel.x * (*dt).0;
-                        pos.y += vel.y * (*dt).0;
+                        pos.x += vel.x * dt.0;
+                        pos.y += vel.y * dt.0;
                     });
             },
         );
@@ -3312,6 +3312,9 @@
             max_chunk_size: 65536,
             auto_serial_fallback: false,
             task_multiplier: 2.0,
+            // A one-system stage of 256 entities is below the cold-start heuristic, which would
+            // run it on one thread and never split it.
+            auto_disable_stage_parallel: false,
             ..Default::default()
         });
         world.spawn_many(N, |_| (Hits(0),));

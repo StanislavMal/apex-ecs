@@ -4,8 +4,11 @@
 // ANCHOR: imports
 use apex_core::prelude::*;
 use apex_core::{NoContext, WorldRegistrar};
-use apex_isolated::{exchange, BridgeConfig, BridgeOverflow, IsolatedWorld, WorldBridge};
-use apex_scheduler::StageLabel;
+use apex_isolated::{
+    exchange, sync_bridge_cloneable, BridgeConfig, BridgeOverflow, CloneableBridge, IsolatedWorld,
+    WorldBridge,
+};
+use apex_scheduler::{Scheduler, StageLabel};
 use serde::{Deserialize, Serialize};
 // ANCHOR_END: imports
 
@@ -31,7 +34,7 @@ fn a_world_with_its_own_scheduler() {
     physics.world_mut().insert_resource(Steps::default());
     physics.scheduler_mut().add_systems(StageLabel::Update, step);
 
-    physics.tick(); // advances its world's tick, then runs its scheduler once
+    physics.tick(); // runs its scheduler once over its world
     physics.tick();
     assert_eq!(physics.read_resource::<Steps>().map(|s| s.0), Some(2));
     // ANCHOR_END: own_world_run
@@ -77,6 +80,48 @@ fn a_world_on_another_thread() {
     to_sim.apply_incoming(&mut world);
     assert_eq!(world.resource::<RockCount>().0, 5);
     // ANCHOR_END: thread
+}
+
+// ANCHOR: resource_types
+struct Hit(u32); // simulation -> main, sent by a system
+
+#[derive(Default)]
+struct Hp(u32);
+
+fn strike(bridge: Res<CloneableBridge>) {
+    bridge.send_action_event(Hit(3)); // a system sends through its world's end
+}
+
+fn take_hits(mut hits: EventReader<Hit>, mut hp: ResMut<Hp>) {
+    for hit in hits.read() {
+        hp.0 -= hit.0;
+    }
+}
+// ANCHOR_END: resource_types
+
+#[test]
+fn systems_send_through_a_bridge() {
+    // ANCHOR: resource
+    let (main_end, sim_end) = CloneableBridge::pair(); // each end sends to the other
+
+    let mut world = World::new();
+    world.add_event::<Hit>();
+    world.insert_resource(Hp(20));
+    world.insert_resource(main_end);
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::First, sync_bridge_cloneable); // applies what arrived
+    scheduler.add_systems(StageLabel::Update, take_hits);
+
+    let mut sim = IsolatedWorld::new();
+    sim.world_mut().insert_resource(sim_end);
+    sim.scheduler_mut().add_systems(StageLabel::Update, strike);
+
+    for _ in 0..2 {
+        sim.tick(); // sends a hit
+        scheduler.run(&mut world); // applies it in First, takes it in Update
+    }
+    assert_eq!(world.resource::<Hp>().0, 14);
+    // ANCHOR_END: resource
 }
 
 #[test]

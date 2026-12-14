@@ -12,6 +12,27 @@ impl Scheduler {
     }
 
     /// Compact execution plan.
+    /// The name a system was registered under (a plain fn's own name).
+    pub fn system_name(&self, id: SystemId) -> Option<&str> {
+        self.system_indices
+            .get(&id)
+            .and_then(|&idx| self.systems.get(idx))
+            .map(|s| s.name.as_str())
+    }
+
+    /// The compiled plan in run order, one entry per group: the names of the systems of the
+    /// group, which may run at the same time. A group holds systems of one stage (`Update`, ...);
+    /// a stage is one group or several. `None` before the plan is compiled.
+    pub fn plan_groups(&self) -> Option<Vec<Vec<&str>>> {
+        let plan = self.execution_plan.as_ref()?;
+        Some(
+            plan.stages
+                .iter()
+                .map(|group| group.system_ids.iter().filter_map(|&id| self.system_name(id)).collect())
+                .collect(),
+        )
+    }
+
     pub fn debug_plan(&self) -> String {
         let Some(plan) = &self.execution_plan else {
             return "(not compiled — call compile() first)".to_string();
@@ -25,7 +46,7 @@ impl Scheduler {
             } else {
                 "sequential"
             };
-            out.push_str(&format!("Stage {} [{}] ({}) :\n", i, mode, stage.label));
+            out.push_str(&format!("Group {} [{}] ({}) :\n", i, mode, stage.label));
             for sys_id in &stage.system_ids {
                 if let Some(s) = self
                     .system_indices
@@ -56,11 +77,11 @@ impl Scheduler {
     ///
     /// # Example output
     /// ```text
-    /// Stage 0 [PARALLEL]:
+    /// Group 0 [PARALLEL] (Update):
     ///   - physics    [par | R:1 W:2]  (reads: Mass; writes: Velocity, Position)
     ///   - health     [par | R:0 W:1]  (writes: Health)
     ///
-    /// Stage 1 [sequential]:
+    /// Group 1 [sequential] (Update):
     ///   - commands   [seq | full &mut World]
     ///
     /// ── Conflict edges ─────────────────────────────────────
@@ -84,7 +105,7 @@ impl Scheduler {
             } else {
                 "sequential"
             };
-            out.push_str(&format!("Stage {} [{}] ({}):\n", i, mode, stage.label));
+            out.push_str(&format!("Group {} [{}] ({}):\n", i, mode, stage.label));
             for sys_id in &stage.system_ids {
                 if let Some(s) = self
                     .system_indices

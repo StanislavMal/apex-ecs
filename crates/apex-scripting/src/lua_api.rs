@@ -75,7 +75,9 @@ fn register_query(lua: &mlua::Lua) -> mlua::Result<()> {
             iterators::collect_matching_entities(world, &ctx_ref, &parsed)
         };
 
-        iterators::create_query_iter_fn(lua, entities, parsed)
+        let mut ctx_mut = ctx.borrow_mut();
+        let auto_commit = ctx_mut.auto_commit;
+        iterators::create_query_iter(lua, entities, parsed, auto_commit, &mut ctx_mut.open_rows)
     })?)
 }
 
@@ -161,18 +163,37 @@ fn register_despawn(lua: &mlua::Lua) -> mlua::Result<()> {
     })?)
 }
 
-// ── log(msg) ───────────────────────────────────────────────────
+// ── print(...) / log(...) / log_debug / log_warn / log_error ───
 
-fn register_log(lua: &mlua::Lua) -> mlua::Result<()> {
-    lua.globals().set("log", lua.create_function(|_, msg: String| {
-        log::info!("[script] {}", msg);
-        Ok(())
-    })?)?;
+/// The line `print(...)` writes for its arguments, as Lua's own `print` does: each value through
+/// `tostring` (so `__tostring` and `__name` apply), separated by tabs. Any number of values of
+/// any type, `nil` included.
+pub(crate) fn print_line(tostring: &mlua::Function, values: mlua::Variadic<mlua::Value>) -> mlua::Result<String> {
+    let mut line = String::new();
+    for (i, value) in values.into_iter().enumerate() {
+        if i > 0 {
+            line.push('\t');
+        }
+        let text: mlua::String = tostring.call(value)?;
+        line.push_str(&text.to_string_lossy());
+    }
+    Ok(line)
+}
 
-    lua.globals().set("print", lua.create_function(|_, msg: String| {
-        log::info!("[script] {}", msg);
+/// Bind `name` to a function that writes its arguments, formatted by [`print_line`], at `level`.
+fn register_printer(lua: &mlua::Lua, name: &str, level: log::Level) -> mlua::Result<()> {
+    // The base library's `tostring`, taken before any script runs: a script that redefines
+    // `tostring` in its sandbox does not change what `print` writes.
+    let tostring: mlua::Function = lua.globals().get("tostring")?;
+    lua.globals().set(name, lua.create_function(move |_, values: mlua::Variadic<mlua::Value>| {
+        log::log!(level, "[script] {}", print_line(&tostring, values)?);
         Ok(())
     })?)
+}
+
+fn register_log(lua: &mlua::Lua) -> mlua::Result<()> {
+    register_printer(lua, "log", log::Level::Info)?;
+    register_printer(lua, "print", log::Level::Info)
 }
 
 // ── read_resource(name) / write_resource(name, value) ──────────
@@ -285,21 +306,10 @@ fn register_event_api(lua: &mlua::Lua) -> mlua::Result<()> {
     })?)
 }
 
-// ── log_debug / log_warn / log_error ──────────────────────────
-
 fn register_log_levels(lua: &mlua::Lua) -> mlua::Result<()> {
-    lua.globals().set("log_debug", lua.create_function(|_, msg: String| {
-        log::debug!("[script] {}", msg);
-        Ok(())
-    })?)?;
-    lua.globals().set("log_warn", lua.create_function(|_, msg: String| {
-        log::warn!("[script] {}", msg);
-        Ok(())
-    })?)?;
-    lua.globals().set("log_error", lua.create_function(|_, msg: String| {
-        log::error!("[script] {}", msg);
-        Ok(())
-    })?)
+    register_printer(lua, "log_debug", log::Level::Debug)?;
+    register_printer(lua, "log_warn", log::Level::Warn)?;
+    register_printer(lua, "log_error", log::Level::Error)
 }
 
 // ── inspect(table) ────────────────────────────────────────────
@@ -356,5 +366,28 @@ fn inspect_value(val: &mlua::Value, depth: usize) -> String {
             }
         }
         _ => "<userdata>".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `print` formats as Lua's own: any number of values of any type, each through `tostring`
+    /// (a `__tostring` metamethod included), separated by tabs.
+    #[test]
+    fn print_line_formats_any_values_as_lua_print_does() {
+        let lua = mlua::Lua::new();
+        let tostring: mlua::Function = lua.globals().get("tostring").unwrap();
+        let values: mlua::Variadic<mlua::Value> = lua
+            .load(r#"return "a", 1, 1.5, 2.0, nil, true, setmetatable({}, { __tostring = function() return "custom" end })"#)
+            .eval()
+            .unwrap();
+        assert_eq!(print_line(&tostring, values).unwrap(), "a\t1\t1.5\t2.0\tnil\ttrue\tcustom");
+
+        let table: mlua::Variadic<mlua::Value> = lua.load("return {1, 2}").eval().unwrap();
+        assert!(print_line(&tostring, table).unwrap().starts_with("table: "));
+
+        assert_eq!(print_line(&tostring, mlua::Variadic::new()).unwrap(), "");
     }
 }

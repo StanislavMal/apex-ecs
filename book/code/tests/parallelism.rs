@@ -48,7 +48,7 @@ system! {
 fn groups(scheduler: &Scheduler) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<String>> = Vec::new();
     for line in scheduler.debug_plan().lines() {
-        if line.starts_with("Stage ") {
+        if line.starts_with("Group ") {
             groups.push(Vec::new());
         } else if let Some(rest) = line.trim_start().strip_prefix("- ") {
             let name = rest.split(" [").next().unwrap().rsplit("::").next().unwrap();

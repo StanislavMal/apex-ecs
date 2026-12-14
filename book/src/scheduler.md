@@ -32,9 +32,17 @@ The order in which you add systems to stages does not matter:
 {{#include ../code/tests/scheduler.rs:stages}}
 ```
 
-`StageLabel::Custom(name)` (or `StageLabel::tag(name)`) adds stages of your own, and
-`configure_stages` sets an order for them. Between two stages the scheduler applies the commands
-and moves the events of the stage that ended, so the next stage sees both.
+`StageLabel::Custom(name)` (or `StageLabel::tag(name)`) adds stages of your own. A custom stage
+runs after `Last` until you give it a place: `insert_stage_before` / `insert_stage_after` put it next
+to a stage, every other stage keeping its place, and `configure_stages` sets the whole order at once
+(a stage it does not list runs after the ones it does).
+
+```rust
+{{#include ../code/tests/scheduler.rs:custom_stage}}
+```
+
+Between two stages the scheduler applies the commands and moves the events of the stage that ended,
+so the next stage sees both.
 
 `compile_with_world` builds the plan once, after the systems are added; `run` runs one frame.
 
@@ -115,6 +123,20 @@ A condition is a function of the world; the system runs on the frames it returns
 ```rust
 {{#include ../code/tests/scheduler.rs:run_if_use}}
 ```
+
+Ready-made conditions - `resource_exists`, `resource_equals`, `any_with_component`,
+`every_n_frames`, `run_until` - are values of the `Condition` trait. `run_if_cond` takes one, and a
+condition reads only what it declares, so the scheduler orders it like a system that reads the same.
+`.not()` inverts one, chained conditions must all hold, and `or_else` adds an alternative (as the
+first condition it is the whole condition):
+
+```rust
+{{#include ../code/tests/scheduler.rs:run_if_cond}}
+```
+
+Conditions are checked in order and stop at the first that decides. A condition that counts
+(`every_n_frames`, `run_until`) counts the frames it was checked on, so put it first when it must
+count every frame.
 
 A system skipped by a condition keeps its unread events for when it runs again - see *Events*.
 

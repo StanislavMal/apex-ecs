@@ -2,7 +2,7 @@
 //! Every claim the chapter makes about behaviour is an `assert` here.
 
 use apex_core::prelude::*;
-use apex_scheduler::{Scheduler, StageLabel};
+use apex_scheduler::{FnSystemExt, Scheduler, StageLabel};
 
 // ANCHOR: types
 #[derive(Debug, PartialEq)]
@@ -110,4 +110,101 @@ fn systems_declare_what_they_read_and_write() {
     scheduler.compile_with_world(&world).unwrap();
     scheduler.run(&mut world);
     assert_eq!(world.resource::<Score>().0, 10);
+}
+
+// ANCHOR: is_changed
+#[derive(Default)]
+struct Mixer {
+    applied: Vec<f32>,
+}
+
+/// Pushes the volume to the mixer only when the settings changed since this system last ran.
+fn apply_volume(settings: Res<Settings>, mut mixer: ResMut<Mixer>) {
+    if settings.is_changed() {
+        mixer.applied.push(settings.volume);
+    }
+}
+// ANCHOR_END: is_changed
+
+#[test]
+fn a_system_sees_each_write_of_a_resource_once() {
+    let mut world = World::new();
+    world.insert_resource(Settings { volume: 0.8 });
+    world.insert_resource(Mixer::default());
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, apply_volume);
+    scheduler.compile_with_world(&world).unwrap();
+
+    // ANCHOR: is_changed_run
+    scheduler.run(&mut world); // the first run sees the resource as new
+    scheduler.run(&mut world); // nothing written since
+    world.resource_mut::<Settings>().volume = 0.5;
+    scheduler.run(&mut world); // the write
+    let _ = world.resource_mut::<Settings>().volume; // taking ResMut and reading is not a write
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<Mixer>().applied, vec![0.8, 0.5]);
+    // ANCHOR_END: is_changed_run
+}
+
+// ANCHOR: is_added
+#[derive(Default)]
+struct Welcomed(u32);
+
+fn welcome(score: Option<Res<Score>>, mut welcomed: ResMut<Welcomed>) {
+    if score.is_some_and(|score| score.is_added()) {
+        welcomed.0 += 1;
+    }
+}
+// ANCHOR_END: is_added
+
+struct Awake(bool);
+
+#[derive(Default)]
+struct Noticed(u32);
+
+fn notice(score: Res<Score>, mut noticed: ResMut<Noticed>) {
+    if score.is_changed() {
+        noticed.0 += 1;
+    }
+}
+
+#[test]
+fn a_sleeping_system_catches_up_on_a_resource() {
+    let mut world = World::new();
+    world.insert_resource(Score(0));
+    world.insert_resource(Noticed::default());
+    world.insert_resource(Awake(true));
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(
+        StageLabel::Update,
+        notice.run_if(|world: &World| world.resource::<Awake>().0),
+    );
+    scheduler.compile_with_world(&world).unwrap();
+    scheduler.run(&mut world); // new
+    world.resource_mut::<Awake>().0 = false;
+    world.resource_mut::<Score>().0 = 1;
+    scheduler.run(&mut world); // asleep while the score changes
+    scheduler.run(&mut world);
+    world.resource_mut::<Awake>().0 = true;
+    scheduler.run(&mut world); // its window began when it last ran: it sees the write
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<Noticed>().0, 2);
+}
+
+#[test]
+fn a_system_sees_a_resource_arrive() {
+    let mut world = World::new();
+    world.insert_resource(Welcomed::default());
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, welcome);
+    scheduler.compile_with_world(&world).unwrap();
+
+    // ANCHOR: is_added_run
+    scheduler.run(&mut world); // no Score yet
+    world.insert_resource(Score(0));
+    scheduler.run(&mut world); // it arrived
+    world.insert_resource(Score(7)); // inserting over it replaces the value: a change, not an addition
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<Welcomed>().0, 1);
+    // ANCHOR_END: is_added_run
 }

@@ -12,15 +12,26 @@ use crate::component::{Tick, SERDE_FORMAT_JSON, SERDE_FORMAT_MSGPACK, SERDE_FORM
 /// (A3). The scheduler serializes mutable access per resource via
 /// `AccessDescriptor`, so the interior mutation never actually aliases.
 ///
-/// `changed` is the resource's change tick (RT-1, same discipline as component
-/// columns): stamped on insert, on `&mut` acquisition through the world, and on
-/// `ResMut::deref_mut` (lazy, A13-style). Read via
-/// [`Resources::changed_tick`] / `World::resource_changed_tick`.
+/// `ticks` are the resource's add and change ticks (RT-1, same discipline as component
+/// columns): see [`ResourceTicks`].
 struct ResourceCell {
     value: UnsafeCell<Box<dyn Any + Send + Sync>>,
     /// The resource's type name, for diagnostics that only hold its `TypeId`.
     type_name: &'static str,
-    changed: TickCell,
+    ticks: ResourceTicks,
+}
+
+/// The change-detection ticks of one resource.
+///
+/// `added` is stamped when the resource is inserted into a world that does not hold one of its
+/// type; inserting over a present value replaces it and keeps `added` (a replacement is a change,
+/// not an addition - the rule of components). `changed` is stamped on every insert, on `&mut`
+/// acquisition through [`Resources::get_mut`], and lazily on `ResMut::deref_mut`. Read via
+/// [`Resources::changed_tick`] / `World::resource_changed_tick`, or as `Res::is_changed` /
+/// `Res::is_added` against a system's own window.
+pub(crate) struct ResourceTicks {
+    pub(crate) added: TickCell,
+    pub(crate) changed: TickCell,
 }
 
 // SAFETY: the inner value is `Send + Sync`; concurrent access is serialized by
@@ -326,16 +337,24 @@ impl Resources {
         }
     }
 
-    /// Insert a resource, stamping `tick` as its change tick (RT-1).
+    /// Insert a resource, stamping `tick` as its change tick (RT-1). Into a world that holds no
+    /// `T` the resource is also added at `tick`; over a present `T` the old value is dropped and
+    /// the add tick stays - a replacement is a change, not an addition.
     pub fn insert<T: Send + Sync + 'static>(&mut self, value: T, tick: Tick) {
-        self.data.insert(
-            TypeId::of::<T>(),
-            ResourceCell {
-                value: UnsafeCell::new(Box::new(value)),
-                type_name: std::any::type_name::<T>(),
-                changed: TickCell::new(tick),
-            },
-        );
+        match self.data.entry(TypeId::of::<T>()) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let cell = slot.get_mut();
+                *cell.value.get_mut() = Box::new(value);
+                *cell.ticks.changed.get_mut() = tick;
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(ResourceCell {
+                    value: UnsafeCell::new(Box::new(value)),
+                    type_name: std::any::type_name::<T>(),
+                    ticks: ResourceTicks { added: TickCell::new(tick), changed: TickCell::new(tick) },
+                });
+            }
+        }
     }
 
     #[track_caller]
@@ -373,7 +392,7 @@ impl Resources {
         let cell = self.data.get_mut(&TypeId::of::<T>())?;
         let r = cell.value.get_mut().downcast_mut::<T>();
         if r.is_some() {
-            *cell.changed.get_mut() = tick;
+            *cell.ticks.changed.get_mut() = tick;
         }
         r
     }
@@ -385,12 +404,28 @@ impl Resources {
 
     /// [`changed_tick`](Self::changed_tick) by `TypeId` (dynamic consumers).
     pub fn changed_tick_by_type(&self, type_id: &TypeId) -> Option<Tick> {
-        self.data.get(type_id).map(|cell| cell.changed.get())
+        self.data.get(type_id).map(|cell| cell.ticks.changed.get())
     }
 
-    /// Get raw parts of a resource: value pointer + change-tick cell.
+    /// The tick at which the resource was added to the world - inserted while none of its type
+    /// was present; `None` when absent.
+    pub fn added_tick<T: Send + Sync + 'static>(&self) -> Option<Tick> {
+        self.data.get(&TypeId::of::<T>()).map(|cell| cell.ticks.added.get())
+    }
+
+    /// The resource with its add and change ticks, for a `Res` that answers `is_changed` /
+    /// `is_added`.
+    pub(crate) fn get_with_ticks<T: Send + Sync + 'static>(&self) -> Option<(&T, Tick, Tick)> {
+        let cell = self.data.get(&TypeId::of::<T>())?;
+        // SAFETY: shared read of the cell interior; the scheduler guarantees no
+        // concurrent mutable access to this resource.
+        let value = unsafe { (*cell.value.get()).downcast_ref::<T>() }?;
+        Some((value, cell.ticks.added.get(), cell.ticks.changed.get()))
+    }
+
+    /// Get raw parts of a resource: value pointer + its tick cells.
     ///
-    /// Used by `SystemContext::resource_mut` for parallel access; the tick cell
+    /// Used by `SystemContext::resource_mut` for parallel access; the change cell
     /// lets `ResMut` stamp lazily on `deref_mut` (A13 discipline).
     ///
     /// # Safety
@@ -398,7 +433,7 @@ impl Resources {
     /// to T at any given time. The scheduler ensures this via `AccessDescriptor`.
     pub(crate) fn get_raw_parts<T: Send + Sync + 'static>(
         &self,
-    ) -> Option<(*mut T, *const TickCell)> {
+    ) -> Option<(*mut T, *const ResourceTicks)> {
         let cell = self.data.get(&TypeId::of::<T>())?;
         // SAFETY: the `*mut` provenance is the UnsafeCell interior (via `get()`),
         // so writing through it is legal (A3). The scheduler guarantees exclusive
@@ -406,7 +441,7 @@ impl Resources {
         let boxed: &mut Box<dyn Any + Send + Sync> = unsafe { &mut *cell.value.get() };
         boxed
             .downcast_mut::<T>()
-            .map(|r| (r as *mut T, &cell.changed as *const TickCell))
+            .map(|r| (r as *mut T, &cell.ticks as *const ResourceTicks))
     }
 
     pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
@@ -436,7 +471,8 @@ impl Resources {
     /// (mirrors the column-tick clamp in `World::check_change_ticks`).
     pub(crate) fn check_change_ticks(&mut self, current: Tick) {
         for cell in self.data.values_mut() {
-            cell.changed.get_mut().check_against(current);
+            cell.ticks.added.get_mut().check_against(current);
+            cell.ticks.changed.get_mut().check_against(current);
         }
     }
 }
@@ -492,7 +528,7 @@ mod tests {
         // SAFETY: the test is the sole owner
         unsafe {
             (*ptr).0 = 99;
-            (*tick).set(Tick(7));
+            (*tick).changed.set(Tick(7));
         }
         assert_eq!(map.get::<Score>().0, 99);
         assert_eq!(map.changed_tick::<Score>(), Some(Tick(7)));
@@ -524,6 +560,20 @@ mod tests {
         // A missing resource must not materialize a phantom tick.
         assert!(map.try_get_mut::<Gravity>(Tick(9)).is_none());
         assert_eq!(map.changed_tick::<Gravity>(), None);
+    }
+
+    #[test]
+    fn insert_over_a_present_value_keeps_the_add_tick() {
+        let mut map = Resources::new();
+        map.insert(Score(1), Tick(2));
+        assert_eq!(map.added_tick::<Score>(), Some(Tick(2)));
+        map.insert(Score(5), Tick(6));
+        assert_eq!(map.get::<Score>().0, 5);
+        assert_eq!(map.changed_tick::<Score>(), Some(Tick(6)), "a replacement is a change");
+        assert_eq!(map.added_tick::<Score>(), Some(Tick(2)), "and not an addition");
+        map.remove::<Score>();
+        map.insert(Score(7), Tick(9));
+        assert_eq!(map.added_tick::<Score>(), Some(Tick(9)), "after a removal it is added again");
     }
 
     #[test]

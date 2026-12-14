@@ -194,7 +194,10 @@ impl<'w> SubWorld<'w> {
 
     #[inline]
     pub fn resource<T: Send + Sync + 'static>(&self) -> Res<'_, T> {
-        Res(self.world_ref().resource::<T>())
+        let world = self.world_ref();
+        world.resource_in_window::<T>(world.last_run_tick()).unwrap_or_else(|| {
+            panic!("Resource `{}` not found. Did you forget insert_resource()?", std::any::type_name::<T>())
+        })
     }
 
     #[inline]
@@ -205,7 +208,7 @@ impl<'w> SubWorld<'w> {
                 .resources
                 .get_raw_parts::<T>()
                 .expect("resource_mut: resource not found");
-            ResMut::from_raw_parts(ptr, tick, world.current_tick())
+            ResMut::from_raw_parts(ptr, tick, world.last_run_tick(), world.current_tick())
         }
     }
 
@@ -225,7 +228,7 @@ impl<'w> SubWorld<'w> {
             let ptr = self
                 .world_ref()
                 .event_queue_ptr::<T>()
-                .expect("event_reader: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventReader::new(&mut *ptr)
         }
     }
@@ -236,7 +239,7 @@ impl<'w> SubWorld<'w> {
             let ptr = self
                 .world_ref()
                 .event_queue_ptr::<T>()
-                .expect("event_writer: event queue not found");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventWriter::from_ptr(ptr)
         }
     }

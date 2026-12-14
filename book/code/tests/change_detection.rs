@@ -2,6 +2,7 @@
 //! Every claim the chapter makes about behaviour is an `assert` here.
 
 use apex_core::prelude::*;
+use apex_scheduler::conditions::resource_changed;
 use apex_scheduler::prelude::*;
 
 #[derive(Component, Debug, PartialEq)]
@@ -226,6 +227,51 @@ fn a_condition_sees_what_changed_since_it_last_looked() {
     world.get_mut::<Health>(a).unwrap().0 = 15;
     scheduler.run(&mut world); // the write
     assert_eq!(world.resource::<Seen>().0.len(), 2);
+}
+
+#[derive(PartialEq)]
+struct Difficulty(u32);
+
+#[derive(Default)]
+struct Rebuilt(u32);
+
+fn rebuild_spawn_table(mut rebuilt: ResMut<Rebuilt>) {
+    rebuilt.0 += 1;
+}
+
+#[test]
+fn a_resource_condition_sees_each_write_once() {
+    let mut world = World::new();
+    world.insert_resource(Difficulty(1));
+    world.insert_resource(Rebuilt::default());
+    world.insert_resource(Seen::default());
+    let mut scheduler = Scheduler::new();
+    // ANCHOR: resource_condition
+    scheduler.add_systems(
+        StageLabel::Update,
+        rebuild_spawn_table.run_if_cond(resource_changed::<Difficulty>()),
+    );
+    // ANCHOR_END: resource_condition
+    // ANCHOR: resource_exclusive
+    scheduler.add_systems(
+        StageLabel::Update,
+        seq("log_difficulty", |world: &mut World| {
+            if world.is_resource_changed::<Difficulty>() {
+                let level = world.resource::<Difficulty>().0 as usize;
+                world.resource_mut::<Seen>().0.push(level);
+            }
+        }),
+    );
+    // ANCHOR_END: resource_exclusive
+    scheduler.compile_with_world(&world).unwrap();
+    scheduler.run(&mut world); // the first check sees the resource as new
+    scheduler.run(&mut world); // nothing written
+    world.resource_mut::<Difficulty>().0 = 2;
+    scheduler.run(&mut world);
+    world.resource_mut::<Difficulty>().set_if_neq(Difficulty(2)); // equal: not written
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<Rebuilt>().0, 2);
+    assert_eq!(world.resource::<Seen>().0, vec![1, 2]);
 }
 
 #[test]

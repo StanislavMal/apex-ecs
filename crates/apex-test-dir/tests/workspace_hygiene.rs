@@ -7,16 +7,11 @@ use std::path::Path;
 #[test]
 fn no_test_spells_its_scratch_directory_by_hand() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("workspace root");
-    const ALLOWED: [Allowance; 2] = [
+    const ALLOWED: [Allowance; 1] = [
         Allowance {
-            path: "crates/apex-examples/examples/prefab_isolated.rs",
+            path: "crates/apex-examples/examples/hot_reload.rs",
             uses: 1,
-            why: "the example's prefab file, one fixed name overwritten per run",
-        },
-        Allowance {
-            path: "crates/apex-examples/examples/serialization_hot_reload.rs",
-            uses: 2,
-            why: "the example's save and config files, fixed names overwritten per run",
+            why: "the example's config file, one fixed name overwritten per run",
         },
     ];
     let found = offenders(&root, &ALLOWED);

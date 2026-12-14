@@ -540,7 +540,9 @@ impl Scheduler {
             access.stateful = true;
         }
         let name = name.into();
-        let system = FnParSystem::new(Box::new(func), access.clone()).checked(&name);
+        let system = FnParSystem::new(Box::new(func), access.clone())
+            .checked(&name)
+            .with_split(split_of_closure::<F>());
         let index = self.systems.len();
         self.systems.push(SystemDescriptor {
             id,
@@ -1082,11 +1084,39 @@ impl Scheduler {
     /// ```
     ///
     /// Stages not listed in `order` are appended at the end in ascending priority order (`Custom`
-    /// ones by name).
+    /// ones by name) - so `order` names every stage whose place matters. To place one stage of
+    /// your own next to a standard one, use [`insert_stage_before`](Self::insert_stage_before) /
+    /// [`insert_stage_after`](Self::insert_stage_after).
     ///
     /// The stage order is an ordering in its own right (ADR-021): two systems in stages it ranks
     /// run in stage order and need no `before`/`after`/`chain` between them, whatever data they
     /// share; an explicit ordering against it is `SchedulerError::OrderingAgainstStages`.
+    /// Put `stage` right before `anchor` in the stage order, every other stage keeping its place:
+    /// `insert_stage_before(StageLabel::Update, StageLabel::tag("ai"))`. Starts from the order set
+    /// so far, or from [`StageLabel::standard_order`]. Panics if `anchor` is not in that order.
+    pub fn insert_stage_before(&mut self, anchor: StageLabel, stage: StageLabel) {
+        self.insert_stage(anchor, stage, 0);
+    }
+
+    /// Put `stage` right after `anchor` in the stage order (see
+    /// [`insert_stage_before`](Self::insert_stage_before)).
+    pub fn insert_stage_after(&mut self, anchor: StageLabel, stage: StageLabel) {
+        self.insert_stage(anchor, stage, 1);
+    }
+
+    fn insert_stage(&mut self, anchor: StageLabel, stage: StageLabel, offset: usize) {
+        let mut order =
+            self.stage_order.clone().unwrap_or_else(|| StageLabel::standard_order().to_vec());
+        order.retain(|label| *label != stage);
+        let Some(at) = order.iter().position(|label| *label == anchor) else {
+            panic!(
+                "insert stage `{stage}` next to `{anchor}`: `{anchor}` is not in the stage order {order:?} - insert it first"
+            );
+        };
+        order.insert(at + offset, stage);
+        self.configure_stages(order);
+    }
+
     pub fn configure_stages(&mut self, order: Vec<StageLabel>) {
         if self.stage_order.as_ref() != Some(&order) {
             // The graph's cross-stage edges depend on which stages the order ranks (ADR-021).
@@ -1294,9 +1324,9 @@ impl Scheduler {
                 });
                 self.seq_system_indices.push(index);
             }
-            SystemConfigKind::ParClosure { access, func, reads, checked } => {
+            SystemConfigKind::ParClosure { access, func, reads, checked, split } => {
                 let access = access.merge(&cfg.condition_access);
-                let mut system = FnParSystem::with_reads(func, access.clone(), reads);
+                let mut system = FnParSystem::with_reads(func, access.clone(), reads).with_split(split);
                 if checked {
                     system = system.checked(&cfg.name);
                 }
@@ -1354,6 +1384,13 @@ impl Scheduler {
             world.remove_event_reader_by_type_id(tid, cursor);
         }
         if !self.event_readers_declared {
+            // Before anything runs: a system whose event types the world has not registered is
+            // refused with its name, the type and the call that registers it.
+            for sys in &self.systems {
+                if let Some(access) = sys.kind.access() {
+                    world.assert_event_access(&sys.name, access);
+                }
+            }
             for sys in &mut self.systems {
                 if let SystemKind::Parallel { system, .. } = &mut sys.kind {
                     system.declare_event_readers(world);

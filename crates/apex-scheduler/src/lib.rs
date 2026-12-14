@@ -85,8 +85,13 @@ pub mod prelude {
         par, par_access, seq, sys, FnSystemExt, IntoScheduleConfigs, OrderTarget,
         ScheduleConfigs, SystemConfig,
     };
+    pub use crate::conditions::{
+        any_with_component, every_n_frames, not, resource_added, resource_changed, resource_equals,
+        resource_exists, resource_exists_and_changed, run_until,
+    };
     pub use crate::fixed::FixedTime;
     pub use crate::stage::{Stage, StageLabel};
+    pub use crate::Condition;
     pub use crate::states::{
         in_state, init_state, on_enter, on_exit, NextState, State, StateTransitions, States,
     };
@@ -308,7 +313,9 @@ pub struct SystemId(pub u32);
 ///
 /// AND short-circuits: as soon as one condition is false, the rest are not checked.
 /// OR short-circuits: as soon as one is true, the rest are not checked.
-/// This is safe because Apex conditions are stateless (unlike Bevy).
+/// A condition that keeps a counter (`run_until`, `every_n_frames`) therefore counts the frames
+/// it was CHECKED on: placed after a condition that was false, it is not checked and does not
+/// advance. Put such a condition first when it must count every frame.
 pub enum ConditionTree {
     Leaf(Box<dyn Fn(&World) -> bool + Send + Sync>),
     And(Vec<ConditionTree>),
@@ -440,13 +447,12 @@ impl<T: ?Sized> Copy for SendPtr<T> {}
 /// (the whole SubWorld, unrestricted).
 #[allow(dead_code)]
 struct AsdTask {
-    /// Pointer to the `dyn ParSystem` itself — NOT the enclosing
-    /// `SystemDescriptor`. Row-split tasks for one system run concurrently and
-    /// each forms `&mut *ptr`; targeting the trait object (a ZST for the only
-    /// systems that are ever split — stateless plain-fn adapters) keeps those
-    /// `&mut` non-aliasing over any real bytes, whereas `&mut SystemDescriptor`
-    /// (which owns a `String` name, etc.) aliased UB-ly (D3).
+    /// Pointer to the `dyn ParSystem` itself — NOT the enclosing `SystemDescriptor`.
+    /// A single task forms `&mut *ptr`; the row-split tasks of one system run concurrently
+    /// and form only `&*ptr` ([`ParSystem::run_split`]), so none holds a `&mut` another shares.
     ptr: SendPtr<dyn ParSystem>,
+    /// One of several row-split tasks of its system: run through `run_split`.
+    split: bool,
     /// Archetype indices for this task.
     /// If `chunk_ranges` is empty — all of the system's archetypes.
     /// Otherwise only those present in `chunk_ranges` (narrowed for 4-arch cases).
@@ -485,6 +491,8 @@ struct SysInfo {
     uses_par_for_each: bool,
     needs_whole_world: bool,
     stateful: bool,
+    /// The system can run as several tasks through a shared borrow ([`ParSystem::splittable`]).
+    splittable: bool,
     /// Mutates a resource (`ResMut`) or uses `Commands` — cannot be row-split
     /// (the body would run once per chunk ⇒ side-effect multiplied). See TD-37.
     non_query_side_effects: bool,
@@ -540,6 +548,17 @@ pub(crate) trait ParSystem: Send + Sync {
     where
         Self: Sized;
     fn run(&mut self, ctx: SystemContext<'_>);
+    /// Whether the scheduler may run this system as several row-split tasks at once
+    /// (ROWSPLIT-SELF-ALIAS): only when its body can run through a shared borrow of `self`,
+    /// [`run_split`](Self::run_split). `false` keeps the system to one task per run.
+    fn splittable(&self) -> bool {
+        false
+    }
+    /// One row-split task of a [`splittable`](Self::splittable) system. Several tasks of one
+    /// system run at once, so this takes `&self`: no task holds a `&mut` another one shares.
+    fn run_split(&self, _ctx: SystemContext<'_>) {
+        unreachable!("run_split of a system that is not splittable")
+    }
     #[allow(dead_code)]
     fn name() -> &'static str
     where
@@ -561,6 +580,35 @@ pub(crate) trait ParSystem: Send + Sync {
 /// reads its run conditions add to the descriptor.
 fn auto_system_reads<S: AutoSystem>() -> Vec<(TypeId, &'static str)> {
     S::Events::event_accesses().reads_event
+}
+
+// ── Row-split of a zero-sized body (ROWSPLIT-SELF-ALIAS) ─────────
+
+/// A row-split task's runner: the body of a system whose own value is zero-sized, so every
+/// task can make its own borrow of it.
+pub(crate) type SplitFn = for<'a> fn(SystemContext<'a>);
+
+/// A borrow of a zero-sized value that no other borrow shares.
+///
+/// # Safety
+/// `T` is zero-sized and a value of it exists (the system it belongs to was handed to the
+/// scheduler). A dangling, aligned pointer is a valid `&mut T` of a zero-sized `T`, and it
+/// covers no bytes, so the `&mut` of one row-split task aliases nothing another task holds.
+pub(crate) unsafe fn zero_sized_mut<'a, T>() -> &'a mut T {
+    debug_assert_eq!(std::mem::size_of::<T>(), 0);
+    unsafe { std::ptr::NonNull::<T>::dangling().as_mut() }
+}
+
+/// The row-split runner of a closure that captures nothing.
+pub(crate) fn split_closure<F: FnMut(SystemContext<'_>) + 'static>(ctx: SystemContext<'_>) {
+    // SAFETY: chosen only for a zero-sized `F` (`split_of_closure`), whose value the scheduler holds.
+    let f = unsafe { zero_sized_mut::<F>() };
+    f(ctx)
+}
+
+/// The row-split runner of a closure, if it captures nothing.
+pub(crate) fn split_of_closure<F: FnMut(SystemContext<'_>) + 'static>() -> Option<SplitFn> {
+    (std::mem::size_of::<F>() == 0).then_some(split_closure::<F> as SplitFn)
 }
 
 // ── AutoSystem → ParSystem adapter ────────────────────────────
@@ -611,6 +659,22 @@ impl<S: AutoSystem + 'static> ParSystem for AutoSystemAdapter<S> {
         unsafe { self.cursors.finish_run(world) };
     }
 
+    fn splittable(&self) -> bool {
+        // A zero-sized system that reads no events (an event reader owns cursors, so it is
+        // `stateful` and never offered for a split anyway).
+        std::mem::size_of::<S>() == 0 && auto_system_reads::<S>().is_empty()
+    }
+
+    fn run_split(&self, ctx: SystemContext<'_>) {
+        // SAFETY: as in `run`; the box is only read.
+        let ctx = match &self.declared {
+            Some(d) => unsafe { ctx.with_declared_reads(&**d) },
+            None => ctx,
+        };
+        // SAFETY: `splittable` holds only for a zero-sized `S`, and `self.inner` is one.
+        unsafe { zero_sized_mut::<S>() }.run(ctx);
+    }
+
     fn name() -> &'static str
     where
         Self: Sized,
@@ -648,6 +712,9 @@ struct FnParSystem {
     /// its safe reads are checked against `access` (see [`checked`](Self::checked)). `None` for a
     /// plain-fn system, whose body sees only its parameters.
     declared: Option<Box<apex_core::world::DeclaredReads>>,
+    /// The body as a row-split runner, when the closure and the state it keeps are zero-sized:
+    /// then several tasks run it at once, each through a borrow of its own.
+    split: Option<SplitFn>,
 }
 
 impl FnParSystem {
@@ -671,7 +738,14 @@ impl FnParSystem {
             cursors: apex_core::EventCursors::default(),
             reads_events,
             declared: None,
+            split: None,
         }
+    }
+
+    /// Let the scheduler row-split this system with `split` (see [`SplitFn`]).
+    fn with_split(mut self, split: Option<SplitFn>) -> Self {
+        self.split = split;
+        self
     }
 
     /// Check every safe read the body makes through its context against the declared access of
@@ -697,8 +771,6 @@ impl ParSystem for FnParSystem {
             None => ctx,
         };
         if !self.reads_events {
-            // A row-split stateless system lands here from several tasks at once:
-            // touch nothing of `self` but the closure.
             (self.func)(ctx);
             return;
         }
@@ -706,6 +778,20 @@ impl ParSystem for FnParSystem {
         // task is the only one holding `self`. SAFETY: as in `AutoSystemAdapter::run`.
         let ctx = unsafe { ctx.with_event_cursors(std::ptr::addr_of_mut!(self.cursors)) };
         (self.func)(ctx);
+    }
+
+    fn splittable(&self) -> bool {
+        self.split.is_some() && !self.reads_events
+    }
+
+    fn run_split(&self, ctx: SystemContext<'_>) {
+        // SAFETY: as in `run`; the box is only read.
+        let ctx = match &self.declared {
+            Some(d) => unsafe { ctx.with_declared_reads(&**d) },
+            None => ctx,
+        };
+        let split = self.split.expect("run_split of a system that is not splittable");
+        split(ctx);
     }
 
     fn declare_event_readers(&mut self, world: &mut World) {

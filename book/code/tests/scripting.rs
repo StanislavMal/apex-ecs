@@ -356,7 +356,7 @@ fn shapes_in_lua() -> Result<(), ScriptError> {
 fn groups(scheduler: &Scheduler) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<String>> = Vec::new();
     for line in scheduler.debug_plan().lines() {
-        if line.starts_with("Stage ") {
+        if line.starts_with("Group ") {
             groups.push(Vec::new());
         } else if let Some(rest) = line.trim_start().strip_prefix("- ") {
             let name = rest.split(" [").next().unwrap().rsplit("::").next().unwrap();
@@ -425,6 +425,68 @@ fn changed_in_lua() -> Result<(), ScriptError> {
     scheduler.run(&mut world);
     assert_eq!(world.resource::<Score>().value, 0);
     // ANCHOR_END: changed
+    Ok(())
+}
+
+#[test]
+fn auto_commit() -> Result<(), ScriptError> {
+    let (mut world, mut engine) = setup();
+    // ANCHOR: auto_commit
+    engine.set_auto_commit(true); // for every script of this engine
+    engine.load_script_str(
+        "land",
+        r#"
+        system{ name = "land", query = {"Write:Position"}, fn = function()
+            for e in query({"Write:Position"}) do
+                e.position.y = 0 -- no commit(e): committed when the loop moves on
+            end
+            for e in query({"Write:Position"}) do
+                e.position.x = 100
+                break -- committed when the loop ends, however it ends
+            end
+            pcall(function()
+                for e in query({"Write:Position"}) do
+                    e.position.x = -1
+                    error("not finished") -- this row is not committed
+                end
+            end)
+        end }
+        "#,
+    )?;
+    let ship = world.spawn(Position { x: 1.0, y: 5.0 });
+    let mut scheduler = Scheduler::new();
+    engine.register_systems(&mut scheduler);
+    scheduler.run(&mut world);
+    assert_eq!(world.get::<Position>(ship), Some(&Position { x: 100.0, y: 0.0 }));
+    // ANCHOR_END: auto_commit
+
+    // An iterator called by hand, outside a `for`: its last row is committed at the end of the run.
+    engine.load_script_str(
+        "by_hand",
+        r#"function run() local e = query({"Write:Position"})(); e.position.x = 7 end"#,
+    )?;
+    engine.set_active("by_hand")?;
+    engine.run(0.0, &mut world);
+    assert_eq!(world.get::<Position>(ship).unwrap().x, 7.0);
+    Ok(())
+}
+
+#[test]
+fn printing() -> Result<(), ScriptError> {
+    let (mut world, mut engine) = setup();
+    let ship = world.spawn(Position { x: 0.0, y: 0.0 });
+    engine.load_script_str(
+        "chatty",
+        r#"
+        function run()
+            print("ships:", entity_count(), {}, nil) -- any values, like Lua's print
+            log_warn(Position.new(1, 2))
+            for e in query({"Write:Position"}) do e.position.x = 1; commit(e) end
+        end
+        "#,
+    )?;
+    engine.run(0.0, &mut world);
+    assert_eq!(world.get::<Position>(ship).unwrap().x, 1.0); // the script went on
     Ok(())
 }
 

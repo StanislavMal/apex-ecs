@@ -9,7 +9,6 @@
 //! adapter-owned cursor store is touched by exactly one task (a shared cursor
 //! across ASD row-split chunks would be wrong).
 
-use apex_core::prelude::*;
 use apex_core::{system, World};
 use apex_scheduler::{Scheduler, StageLabel};
 

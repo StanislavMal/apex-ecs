@@ -134,20 +134,35 @@ fn custom_ai(mut trace: ResMut<Trace>) {
 #[test]
 fn a_stage_of_your_own() {
     let mut world = trace_world();
+    // ANCHOR: custom_stage
     let mut scheduler = Scheduler::new();
     scheduler.add_systems(StageLabel::Update, update);
+    scheduler.add_systems(StageLabel::First, first);
     scheduler.add_systems(StageLabel::tag("ai"), custom_ai);
-    scheduler.configure_stages(vec![StageLabel::tag("ai"), StageLabel::Update]);
+    scheduler.insert_stage_before(StageLabel::Update, StageLabel::tag("ai"));
+    // ANCHOR_END: custom_stage
     scheduler.compile_with_world(&world).unwrap();
     scheduler.run(&mut world);
-    assert_eq!(trace(&world), ["ai", "update"]);
+    assert_eq!(trace(&world), ["first", "ai", "update"]);
+}
+
+#[test]
+fn a_stage_of_your_own_without_a_place_runs_last() {
+    let mut world = trace_world();
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::tag("ai"), custom_ai);
+    scheduler.add_systems(StageLabel::Last, last);
+    scheduler.add_systems(StageLabel::Update, update);
+    scheduler.compile_with_world(&world).unwrap();
+    scheduler.run(&mut world);
+    assert_eq!(trace(&world), ["update", "last", "ai"]);
 }
 
 /// The groups of the compiled plan, as `debug_plan` lists them.
 fn groups(scheduler: &Scheduler) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<String>> = Vec::new();
     for line in scheduler.debug_plan().lines() {
-        if line.starts_with("Stage ") {
+        if line.starts_with("Group ") {
             groups.push(Vec::new());
         } else if let Some(rest) = line.trim_start().strip_prefix("- ") {
             let name = rest.split(" [").next().unwrap().rsplit("::").next().unwrap();
@@ -293,6 +308,38 @@ fn conditions() {
     scheduler.run(&mut world);
     assert_eq!(trace(&world), ["update"]); // the paused frame skipped it
     // ANCHOR_END: run_if_use
+}
+
+#[test]
+fn ready_made_conditions() {
+    let mut world = trace_world();
+    world.insert_resource(Paused(false));
+    // ANCHOR: run_if_cond
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(
+        StageLabel::Update,
+        (
+            // every third frame, starting with the first
+            first.run_if_cond(every_n_frames(3)),
+            // while there is no `Score` resource
+            update.run_if_cond(resource_exists::<Score>().not()),
+            // when either condition holds
+            last.run_if(not_paused).or_else(|world: &World| world.has_resource::<Score>()),
+        )
+            .chain(),
+    );
+    // ANCHOR_END: run_if_cond
+    scheduler.compile_with_world(&world).unwrap();
+    for _ in 0..4 {
+        scheduler.run(&mut world);
+    }
+    assert_eq!(trace(&world), ["first", "update", "last", "update", "last", "update", "last", "first", "update", "last"]);
+
+    world.insert_resource(Score(0));
+    world.resource_mut::<Paused>().0 = true;
+    world.resource_mut::<Trace>().0.clear();
+    scheduler.run(&mut world);
+    assert_eq!(trace(&world), ["last"], "no `update` once there is a Score; `last` by its `or_else`");
 }
 
 // ANCHOR: states

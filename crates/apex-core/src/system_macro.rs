@@ -65,6 +65,10 @@
 ///
 /// # Event readers hold a persistent per-system cursor (F4b)
 ///
+/// Under either spelling, `name: &[E]` or `name: EventReader<E>`, the body gets an
+/// [`EventReader<E>`](crate::system_param::EventReader): `name.read()` hands out the
+/// unread events, `name.iter()` is an iterator over them, `name.as_slice()` the slice.
+///
 /// An event-reader parameter (`name: &[E]` / `name: EventReader<E>`) reads through
 /// a PERSISTENT per-system cursor that resumes across runs — so if the system runs
 /// several times within one frame without an intervening flush (a `FixedUpdate`
@@ -486,7 +490,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Listen<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Listen<$ev> ) ],
         @before: [ $( $before )* let $pname = unsafe { $ctx.event_reader_persistent_auto::<$ev>() }; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -500,7 +504,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Emit<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Emit<$ev> ) ],
         @before: [ $( $before )* let mut $pname = unsafe { $ctx.event_writer_unchecked::<$ev>() }; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -517,7 +521,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( ResWrite<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( $crate::system_param::ResWrite<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let mut $pname: $crate::system_param::ResMut<'_, $ty> = unsafe { $ctx.resource_mut_unchecked::<$ty>() }; let _ = &mut $pname; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -545,7 +549,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( ResRead<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( $crate::system_param::ResRead<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let $pname: $crate::system_param::Res<'_, $ty> = $ctx.resource::<$ty>(); ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -559,7 +563,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Listen<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Listen<$ev> ) ],
         @before: [ $( $before )* let mut $pname = unsafe { $ctx.event_reader_persistent_auto::<$ev>() }; let _ = &mut $pname; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -573,7 +577,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Emit<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Emit<$ev> ) ],
         @before: [ $( $before )* let mut $pname = unsafe { $ctx.event_writer_unchecked::<$ev>() }; ],
         @after: [ $( $after )* ], @params: [ $( $rest )* ], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -704,7 +708,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Listen<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Listen<$ev> ) ],
         @before: [ $( $before )* let $pname = unsafe { $ctx.event_reader_persistent_auto::<$ev>() }; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -718,7 +722,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Emit<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Emit<$ev> ) ],
         @before: [ $( $before )* let mut $pname = unsafe { $ctx.event_writer_unchecked::<$ev>() }; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -732,7 +736,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( ResWrite<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( $crate::system_param::ResWrite<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let mut $pname: $crate::system_param::ResMut<'_, $ty> = unsafe { $ctx.resource_mut_unchecked::<$ty>() }; let _ = &mut $pname; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -760,7 +764,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( ResRead<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ( $crate::system_param::ResRead<$ty> ) ], @e: [ $( ( $($e)+ ) )* ],
         @before: [ $( $before )* let $pname: $crate::system_param::Res<'_, $ty> = $ctx.resource::<$ty>(); ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -774,7 +778,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Listen<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Listen<$ev> ) ],
         @before: [ $( $before )* let mut $pname = unsafe { $ctx.event_reader_persistent_auto::<$ev>() }; let _ = &mut $pname; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],
@@ -788,7 +792,7 @@ macro_rules! __system_impl {
         @body: { $( $body:tt )* }, 
         @slf: [ $( $slf_name:ident )* ], @whole: [ $( $whole:tt )* ], @cmd: [ $( $cmd:tt )* ],
     } => { $crate::__system_impl! { @head: $head, @ctx: $ctx,
-        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( Emit<$ev> ) ],
+        @q: [ $( ( $($q)+ ) )* ], @r: [ $( ( $($r)+ ) )* ], @e: [ $( ( $($e)+ ) )* ( $crate::system_param::Emit<$ev> ) ],
         @before: [ $( $before )* let mut $pname = unsafe { $ctx.event_writer_unchecked::<$ev>() }; ],
         @after: [ $( $after )* ], @params: [], @body: { $( $body )* },
         @slf: [ $( $slf_name )* ], @whole: [ $( $whole )* ], @cmd: [ $( $cmd )* ],

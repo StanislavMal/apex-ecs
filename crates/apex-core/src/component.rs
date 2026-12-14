@@ -208,15 +208,24 @@ pub trait MapEntities {
 
 // ── Component hooks (W3-1) ─────────────────────────────────────
 
-/// Composition hook: called AFTER a structural operation completes, when the world
-/// is consistent (`on_add` — the component is already on the entity; `on_remove` — the
-/// component is already gone; on `despawn` the entity is already dead — `is_alive` returns `false`).
+/// Composition hook: a function the world calls when a component comes, is replaced or goes.
 ///
-/// The hook receives `&mut World` and may perform any operation, including
-/// structural ones — nested hooks are enqueued into the same queue and processed
-/// by the same dispatcher (no recursion). Only non-capturing functions
-/// (fn-pointers): the subscriber's state lives in resources/components.
-/// One hook per component per event kind; for multiple subscribers
+/// - `on_add` - `T` appeared on the entity (spawn, insert of a component it lacked);
+/// - `on_insert` - a value of `T` was written by an insert, new or over an old one (after `on_add`);
+/// - `on_replace` - a value of `T` is about to be overwritten or removed (before `on_remove`);
+/// - `on_remove` - `T` is about to leave the entity (remove, despawn, a despawn of its parent).
+///
+/// `on_add` and `on_insert` run AFTER the structural operation completes, on a consistent world
+/// that holds the new value. `on_replace` and `on_remove` run BEFORE the operation touches
+/// anything: the old value is still in place, readable through `world.get::<T>(entity)`, and the
+/// entity is alive even when it is being despawned. The operation then reads the world afresh,
+/// so a hook may do anything, structural changes included; while the `on_replace`/`on_remove`
+/// hooks of one entity's component run, the same operation on the same component from inside
+/// them does not run them again. Hooks queued by a hook's own operations run after it, from the
+/// same queue (no recursion).
+///
+/// Only non-capturing functions (fn-pointers): the subscriber's state lives in
+/// resources/components. One hook per component per event kind; for multiple subscribers
 /// use events ([`World::track_removals`](crate::World::track_removals)).
 pub type ComponentHookFn = fn(&mut crate::World, crate::Entity);
 
@@ -232,10 +241,13 @@ pub(crate) const FLAG_TRACK_REMOVED: u8 = 4;
 /// The component has required components (D2-4, `#[require(...)]`). Read by the roads that fold them into the
 /// archetype (ADR-019); it is not a subscription - it does not raise [`any_flags`](ComponentRegistry::any_flags).
 pub(crate) const FLAG_REQUIRES: u8 = 8;
-/// Mask "the appearance of the component is of interest to someone": an `on_add` hook. Requirements used to be
-/// here - an insert run from the hook queue after the spawn; every road that adds a component now folds them into
-/// the same move (ADR-019), and nothing is left for a queue to do.
-pub(crate) const ADDED_NOTIFY_MASK: u8 = FLAG_ON_ADD;
+pub(crate) const FLAG_ON_INSERT: u8 = 16;
+pub(crate) const FLAG_ON_REPLACE: u8 = 32;
+/// Mask "the appearance of the component is of interest to someone": an `on_add` or `on_insert` hook. Requirements
+/// fold into the same move on every road that adds a component (ADR-019); they are not a queue's business.
+pub(crate) const ADDED_NOTIFY_MASK: u8 = FLAG_ON_ADD | FLAG_ON_INSERT;
+/// Mask "a hook must see the value before it goes": `on_replace` or `on_remove`.
+pub(crate) const REMOVE_HOOK_MASK: u8 = FLAG_ON_REPLACE | FLAG_ON_REMOVE;
 
 /// The spawn fold of a requirement (ADR-019): writes `R::default()` into `row` of `R`'s column, growing
 /// it if needed - DATA only; the ticks and `len` are the caller's, as for a bundle's own columns.
@@ -267,6 +279,8 @@ unsafe fn write_required_default<R: Component + Default>(column: &mut crate::arc
 #[derive(Default, Clone, Copy)]
 pub(crate) struct ComponentHooks {
     pub on_add: Option<ComponentHookFn>,
+    pub on_insert: Option<ComponentHookFn>,
+    pub on_replace: Option<ComponentHookFn>,
     pub on_remove: Option<ComponentHookFn>,
     pub emit_removed: Option<EmitRemovedFn>,
 }
@@ -521,8 +535,8 @@ pub struct ComponentRegistry {
     /// `FxHashMap<u32, _>`, a leftover from pre-CR-M1 arbitrary relation ids).
     by_id: Vec<ComponentInfo>,
     next_id: u32,
-    /// Subscription bits per-ComponentId ([`FLAG_ON_ADD`]/[`FLAG_ON_REMOVE`]/
-    /// [`FLAG_TRACK_REMOVED`]) — index = `ComponentId.0` (ids are dense).
+    /// Subscription bits per-ComponentId ([`FLAG_ON_ADD`]/[`FLAG_ON_INSERT`]/[`FLAG_ON_REPLACE`]/
+    /// [`FLAG_ON_REMOVE`]/[`FLAG_TRACK_REMOVED`]) — index = `ComponentId.0` (ids are dense).
     /// Hot structural paths first check [`any_flags`](Self::any_flags)
     /// (a single bool), then the bit — no hashmap lookups.
     flags: Vec<u8>,

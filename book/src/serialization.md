@@ -155,6 +155,25 @@ refers to another prefab loaded into the same `PrefabLoader`:
 {{#include ../code/tests/serialization.rs:prefab}}
 ```
 
+`instantiate` takes three more arguments: component values for this copy's root entity, a parent
+for the copy, and template parameters. A per-copy value (a `PrefabComponent`) replaces the prefab's
+component of the same type name, or adds it. A template parameter whose `component_type_name` names
+a component of the prefab's root replaces that component's value:
+
+```rust
+{{#include ../code/tests/serialization.rs:prefab_param}}
+```
+
+```rust
+{{#include ../code/tests/serialization.rs:prefab_param_run}}
+```
+
+Parameters set the root's components only; the children keep their own. A parameter adjusts the
+prefab and never extends it: one that names a component the root does not have is skipped, with a
+warning in the log. Where a parameter and a per-copy value name the same component, the per-copy
+value wins. A prefab registered as a template takes the same parameters through
+`spawn_template_with`; such a template has no loader, so its children must be written inline.
+
 A prefab can also be taken from a world - an entity with its whole `ChildOf` tree, children
 inline, ready to be saved as one file:
 

@@ -43,9 +43,7 @@ system! {
 
 system! {
     fn count_hits(hits: &[Hit], log: ResMut<HitLog>) {
-        for hit in hits.iter() {
-            log.0.push(hit.damage);
-        }
+        log.0.extend(hits.iter().map(|hit| hit.damage));
     }
 }
 // ANCHOR_END: macro_systems
@@ -247,6 +245,23 @@ fn a_reader_of_an_unknown_type_panics() {
     let mut world = World::new();
     let _ = world.event_reader::<Hit>();
 }
+
+// ANCHOR: unregistered
+struct Alarm;
+
+fn raise_alarm(mut alarms: EventWriter<Alarm>) {
+    alarms.send(Alarm);
+}
+
+#[test]
+#[should_panic(expected = "call `world.add_event::<events::Alarm>()`")]
+fn a_system_of_an_unregistered_type_names_the_type_and_the_fix() {
+    let mut world = World::new(); // no `world.add_event::<Alarm>()`
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, raise_alarm);
+    scheduler.run(&mut world); // panics: `Alarm` is not registered
+}
+// ANCHOR_END: unregistered
 
 #[test]
 fn a_despawn_is_a_removal() {

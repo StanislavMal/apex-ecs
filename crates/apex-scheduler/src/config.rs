@@ -34,6 +34,8 @@ pub(crate) enum SystemConfigKind {
         /// against the declared access (CTX-READS). `false` for a plain fn, which sees only its
         /// parameters.
         checked: bool,
+        /// The body as a row-split runner, when it keeps nothing (see [`crate::SplitFn`]).
+        split: Option<crate::SplitFn>,
     },
 }
 
@@ -96,6 +98,12 @@ impl SystemConfig {
 
     fn push_or_leaf(mut self, leaf: ConditionTree, acc: AccessDescriptor) -> Self {
         self.condition_access = std::mem::take(&mut self.condition_access).merge(&acc);
+        // A system with no condition yet runs always: `or_else` as its first condition is the
+        // whole condition, not an alternative to "always" (which would never let it be false).
+        if self.condition.is_always() {
+            self.condition = ConditionTree::Or(vec![leaf]);
+            return self;
+        }
         match &mut self.condition {
             ConditionTree::Or(ref mut conds) => conds.push(leaf),
             _ => {
@@ -170,6 +178,19 @@ impl SystemConfig {
         }
         impl<S: AutoSystem + 'static> ParSystem for Adapter<S> {
             fn access() -> AccessDescriptor { unreachable!() }
+            fn splittable(&self) -> bool {
+                // A zero-sized system that reads no events (see `AutoSystemAdapter`).
+                std::mem::size_of::<S>() == 0 && S::Events::event_accesses().reads_event.is_empty()
+            }
+            fn run_split(&self, ctx: SystemContext<'_>) {
+                // SAFETY: as in `run`; the box is only read.
+                let ctx = match &self.declared {
+                    Some(d) => unsafe { ctx.with_declared_reads(&**d) },
+                    None => ctx,
+                };
+                // SAFETY: `splittable` holds only for a zero-sized `S`, and `self.inner` is one.
+                unsafe { crate::zero_sized_mut::<S>() }.run(ctx);
+            }
             fn run(&mut self, ctx: SystemContext<'_>) {
                 // SAFETY: only the adapter touches the world through it - the cursors of the
                 // event types the system declared.
@@ -262,11 +283,15 @@ impl SystemConfig {
         );
         let mut access = <F::Param as apex_core::SystemParam>::access();
         let reads = access.reads_event.clone();
-        // W3-4: a closure with captures = state → no ASD row-split
-        // (an fn-item is a ZST, not affected).
-        if std::mem::size_of::<F>() > 0 {
+        // W3-4: a system that keeps something between runs - a closure's captures or the state
+        // of its parameters - is one task per run; only a body with neither is row-split, each
+        // task through a borrow of its own (ROWSPLIT-SELF-ALIAS).
+        let keeps_nothing = std::mem::size_of::<F>() == 0
+            && std::mem::size_of::<<F::Param as apex_core::SystemParam>::State>() == 0;
+        if !keeps_nothing {
             access.stateful = true;
         }
+        let split = keeps_nothing.then_some(split_fn_system::<F, M> as crate::SplitFn);
         let has_deferred = <F::Param as apex_core::SystemParam>::has_deferred();
         let mut f = f;
         // V3: the closure OWNS the per-system state (Query arch-index caches etc.),
@@ -290,7 +315,7 @@ impl SystemConfig {
             });
         Self {
             name: apex_core::short_system_name::<F>().to_string(),
-            kind: SystemConfigKind::ParClosure { access, func, reads, checked: false },
+            kind: SystemConfigKind::ParClosure { access, func, reads, checked: false, split },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
             has_deferred,
@@ -316,6 +341,7 @@ impl SystemConfig {
                 func: Box::new(f),
                 reads: Vec::new(),
                 checked: true,
+                split: crate::split_of_closure::<F>(),
             },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
@@ -342,6 +368,7 @@ impl SystemConfig {
                 func: Box::new(f),
                 reads: Vec::new(),
                 checked: true,
+                split: crate::split_of_closure::<F>(),
             },
             condition: ConditionTree::default(),
             condition_access: AccessDescriptor::new(),
@@ -562,6 +589,24 @@ impl<M, T: IntoExclusiveSystem<M>> IntoScheduleConfigs<ExclusiveMarker<M>> for T
     }
 }
 
+/// The row-split runner of a plain-fn system that keeps nothing: neither the function nor the
+/// state of its parameters has a byte, so each task makes its own of both.
+fn split_fn_system<F, M>(ctx: SystemContext<'_>)
+where
+    F: apex_core::SystemParamFunction<M>,
+{
+    // SAFETY: chosen only when `F` and its parameter state are zero-sized (`SystemConfig::fn_sys`).
+    let f = unsafe { crate::zero_sized_mut::<F>() };
+    let mut state = <<F::Param as apex_core::SystemParam>::State>::default();
+    // SAFETY: as in `SystemConfig::fn_sys`: the system's declared access is its parameters'.
+    if !unsafe { <F::Param as apex_core::SystemParam>::validate(&ctx) } {
+        return;
+    }
+    // SAFETY: as above; `item` is the only borrow taken from `ctx`.
+    let item = unsafe { <F::Param as apex_core::SystemParam>::get_param(&ctx, &mut state) };
+    f.run(item);
+}
+
 /// Plain-fn system (D2-1): `fn movement(time: Res<Time>, q: Query<…>)` →
 /// `add_systems(stage, (movement, …))`. The marker carries the signature
 /// `fn(P1, …)`, so coherence does not conflict with the Auto/Exclusive impls.
@@ -590,6 +635,33 @@ pub trait FnSystemExt<M>: apex_core::SystemParamFunction<M> + Sized {
         C: Fn(&apex_core::world::World) -> bool + Send + Sync + 'static,
     {
         self.into_config().run_if(cond)
+    }
+
+    /// Run condition of a ready-made [`Condition`](crate::Condition) (`resource_exists`,
+    /// `every_n_frames`, `.not()`, ...), which declares what it reads (see
+    /// [`SystemConfig::run_if_cond`]).
+    fn run_if_cond<C: crate::Condition>(self, cond: C) -> SystemConfig {
+        self.into_config().run_if_cond(cond)
+    }
+
+    /// Run when this condition holds OR the conditions before it do; as the first condition it
+    /// is the whole condition (see [`SystemConfig::or_else`]).
+    fn or_else<C>(self, cond: C) -> SystemConfig
+    where
+        C: Fn(&apex_core::world::World) -> bool + Send + Sync + 'static,
+    {
+        self.into_config().or_else(cond)
+    }
+
+    /// [`or_else`](Self::or_else) with a ready-made [`Condition`](crate::Condition).
+    fn or_else_cond<C: crate::Condition>(self, cond: C) -> SystemConfig {
+        self.into_config().or_else_cond(cond)
+    }
+
+    /// The body parallelizes itself with `par_for_each`: the scheduler does not also split it
+    /// across tasks (see [`SystemConfig::par_for_each_used`]).
+    fn par_for_each_used(self) -> SystemConfig {
+        self.into_config().par_for_each_used()
     }
 }
 

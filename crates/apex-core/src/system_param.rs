@@ -66,24 +66,65 @@ use std::marker::PhantomData;
 
 /// Immutable access to a resource.
 ///
-/// The field is hidden (D2-1): a public `.0` SHADOWED Deref — `res.0` on a
+/// The fields are hidden (D2-1): a public `.0` SHADOWED Deref — `res.0` on a
 /// tuple resource yielded `&T` instead of a resource field (a footgun for the
 /// Bevy migrant). Access is via Deref (`*res`, `res.field`) or
 /// [`into_inner`](Self::into_inner).
+///
+/// It also answers whether the resource changed or was added since the reader's own window:
+/// a system's `Res<T>` measures from the tick at which that system last ran, as its
+/// `Changed<T>` queries do (see [`is_changed`](Self::is_changed)).
 #[derive(Clone, Copy)]
-pub struct Res<'w, T: Send + Sync + 'static>(pub(crate) &'w T);
+pub struct Res<'w, T: Send + Sync + 'static> {
+    value: &'w T,
+    added: Tick,
+    changed: Tick,
+    /// The start of the reader's change window.
+    last_run: Tick,
+}
 
 impl<'w, T: Send + Sync + 'static> Res<'w, T> {
-    /// Construct from a reference (low-level scheduler/bridge API).
+    /// Construct from a reference (low-level scheduler/bridge API). Such a `Res` has no ticks:
+    /// [`is_changed`](Self::is_changed) and [`is_added`](Self::is_added) answer `false`.
     #[inline]
     pub fn new(value: &'w T) -> Self {
-        Self(value)
+        Self { value, added: Tick::ZERO, changed: Tick::ZERO, last_run: Tick::ZERO }
+    }
+
+    /// A resource read in the window that starts at `last_run`, with its own ticks.
+    #[inline]
+    pub(crate) fn with_ticks(value: &'w T, added: Tick, changed: Tick, last_run: Tick) -> Self {
+        Self { value, added, changed, last_run }
     }
 
     /// Extract `&T` with the full world lifetime.
     #[inline]
     pub fn into_inner(self) -> &'w T {
-        self.0
+        self.value
+    }
+
+    /// Whether the resource was written after the reader's window began: inserted, replaced, or
+    /// written through a `ResMut` (`deref_mut`, `set_if_neq` with a different value). In a system
+    /// the window begins when that system last ran, so each run sees a write once and the first
+    /// run sees everything as new; in a run condition, when the condition was last checked.
+    /// Outside the scheduler it begins at the world's window (`World::last_run_tick`).
+    #[inline]
+    pub fn is_changed(&self) -> bool {
+        self.changed.is_newer_than(self.last_run)
+    }
+
+    /// Whether the resource was added to the world after the reader's window began - inserted
+    /// while the world held none of its type. Inserting over a present value is a change, not an
+    /// addition.
+    #[inline]
+    pub fn is_added(&self) -> bool {
+        self.added.is_newer_than(self.last_run)
+    }
+
+    /// The tick at which the resource was last written.
+    #[inline]
+    pub fn last_changed(&self) -> Tick {
+        self.changed
     }
 }
 
@@ -91,27 +132,30 @@ impl<T: Send + Sync + 'static> std::ops::Deref for Res<'_, T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
-        self.0
+        self.value
     }
 }
 
 impl<T: Send + Sync + 'static + std::fmt::Debug> std::fmt::Debug for Res<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Res({:?})", self.0)
+        write!(f, "Res({:?})", self.value)
     }
 }
 
 /// Mutable access to a resource.
 ///
-/// Carries the resource's change-tick cell and stamps it LAZILY on `deref_mut`
+/// Carries the resource's tick cells and stamps the change tick LAZILY on `deref_mut`
 /// (RT-1, the A13 discipline of `Mut<T>`): merely holding a `ResMut<T>` is not
 /// a change; writing through it is. `World::resource_changed_tick` /
-/// `Resources::changed_tick` read the stamp.
+/// `Resources::changed_tick` read the stamp; [`is_changed`](Self::is_changed) and
+/// [`is_added`](Self::is_added) answer against the holder's window, as [`Res`] does.
 pub struct ResMut<'w, T: Send + Sync + 'static> {
     ptr: *mut T,
-    /// The resource's change-tick cell (`None` for bridge constructions that
+    /// The resource's tick cells (`None` for bridge constructions that
     /// have no tick to stamp — see [`from_ptr`](Self::from_ptr)).
-    tick: Option<*const crate::archetype::TickCell>,
+    tick: Option<*const crate::resources::ResourceTicks>,
+    /// The start of the holder's change window.
+    last_run: Tick,
     /// The tick stamped on mutation (the world's current tick at fetch).
     this_run: Tick,
     _marker: PhantomData<&'w mut T>,
@@ -120,14 +164,53 @@ pub struct ResMut<'w, T: Send + Sync + 'static> {
 impl<'w, T: Send + Sync + 'static> ResMut<'w, T> {
     /// # Safety
     /// `ptr` is valid for `'w`; the scheduler guarantees exclusive access.
-    /// Change detection is BLIND through this constructor (no tick cell) —
-    /// world/context fetch paths use [`from_raw_parts`](Self::from_raw_parts).
+    /// Change detection is BLIND through this constructor (no tick cell): nothing is
+    /// stamped, and [`is_changed`](Self::is_changed) / [`is_added`](Self::is_added) answer
+    /// `false`. World/context fetch paths use [`from_raw_parts`](Self::from_raw_parts).
     pub unsafe fn from_ptr(ptr: *mut T) -> Self {
         Self {
             ptr,
             tick: None,
+            last_run: Tick::ZERO,
             this_run: Tick::ZERO,
             _marker: PhantomData,
+        }
+    }
+
+    /// Whether the resource was written after the holder's window began, this holder's own
+    /// writes included - see [`Res::is_changed`].
+    #[inline]
+    pub fn is_changed(&self) -> bool {
+        match self.tick {
+            // SAFETY: the cells live in the resource slot and outlive `'w`.
+            Some(ticks) => unsafe { (*ticks).changed.get() }.is_newer_than(self.last_run),
+            None => false,
+        }
+    }
+
+    /// Whether the resource was added after the holder's window began - see [`Res::is_added`].
+    #[inline]
+    pub fn is_added(&self) -> bool {
+        match self.tick {
+            // SAFETY: as in `is_changed`.
+            Some(ticks) => unsafe { (*ticks).added.get() }.is_newer_than(self.last_run),
+            None => false,
+        }
+    }
+
+    /// Mark the resource changed without writing it (the counterpart of `Mut::set_changed`).
+    #[inline]
+    pub fn set_changed(&mut self) {
+        self.stamp();
+    }
+
+    /// Stamp the change tick with this holder's tick.
+    #[inline]
+    fn stamp(&self) {
+        if let Some(ticks) = self.tick {
+            // SAFETY: the cell lives in the resource slot and outlives `'w`; exclusive access
+            // to the resource is the constructor's contract.
+            unsafe { (*ticks).changed.set(self.this_run) };
         }
     }
 
@@ -146,10 +229,7 @@ impl<'w, T: Send + Sync + 'static> ResMut<'w, T> {
         }
         // SAFETY: exclusive access for `'w` is the constructor's contract.
         unsafe { *self.ptr = value };
-        if let Some(tick) = self.tick {
-            // SAFETY: the cell lives in the resource slot and outlives `'w`.
-            unsafe { (*tick).set(self.this_run) };
-        }
+        self.stamp();
         true
     }
 
@@ -158,25 +238,24 @@ impl<'w, T: Send + Sync + 'static> ResMut<'w, T> {
     /// so the acquisition is presumed a write.
     #[inline]
     pub fn into_inner(self) -> &'w mut T {
-        if let Some(tick) = self.tick {
-            // SAFETY: the cell lives in the resource slot and outlives `'w`.
-            unsafe { (*tick).set(self.this_run) };
-        }
+        self.stamp();
         // SAFETY: exclusive access for `'w` is the constructor's contract.
         unsafe { &mut *self.ptr }
     }
 
     /// # Safety
-    /// `ptr` and `tick` come from `Resources::get_raw_parts` and are valid for
+    /// `ptr` and `ticks` come from `Resources::get_raw_parts` and are valid for
     /// `'w`; the scheduler guarantees exclusive access to the resource.
     pub(crate) unsafe fn from_raw_parts(
         ptr: *mut T,
-        tick: *const crate::archetype::TickCell,
+        ticks: *const crate::resources::ResourceTicks,
+        last_run: Tick,
         this_run: Tick,
     ) -> Self {
         Self {
             ptr,
-            tick: Some(tick),
+            tick: Some(ticks),
+            last_run,
             this_run,
             _marker: PhantomData,
         }
@@ -194,11 +273,7 @@ impl<T: Send + Sync + 'static> std::ops::Deref for ResMut<'_, T> {
 impl<T: Send + Sync + 'static> std::ops::DerefMut for ResMut<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
-        if let Some(tick) = self.tick {
-            // SAFETY: the cell outlives `'w` (it lives in the resource slot);
-            // exclusive access is the scheduler's guarantee for this ResMut.
-            unsafe { (*tick).set(self.this_run) };
-        }
+        self.stamp();
         unsafe { &mut *self.ptr }
     }
 }
@@ -273,8 +348,19 @@ impl<'w, T: Send + Sync + 'static> EventReader<'w, T> {
     /// that a persistent reader still advances on drop at the end of the run —
     /// a peek defers within the run, not across frames (use a run-condition
     /// gate or [`Events::read_partial`] for cross-frame accumulation).
+    ///
+    /// An ordinary iterator, so `reader.iter().map(..)`, `.filter(..)`, `.sum()`
+    /// work as on a slice's `iter()`; [`as_slice`](Self::as_slice) gives the
+    /// slice itself.
     #[inline]
-    pub fn iter(&self) -> &[T] {
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.as_slice().iter()
+    }
+
+    /// The unread events as a slice, WITHOUT advancing the cursor (a peek, as
+    /// [`iter`](Self::iter)).
+    #[inline]
+    pub fn as_slice(&self) -> &[T] {
         unsafe { (*self.ptr).iter(&self.cursor) }
     }
 
@@ -287,12 +373,22 @@ impl<'w, T: Send + Sync + 'static> EventReader<'w, T> {
     /// Number of unread events.
     #[inline]
     pub fn len(&self) -> usize {
-        self.iter().len()
+        self.as_slice().len()
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.iter().is_empty()
+        self.as_slice().is_empty()
+    }
+}
+
+/// `for event in &reader` peeks the unread events, as [`EventReader::iter`].
+impl<'a, T: Send + Sync + 'static> IntoIterator for &'a EventReader<'_, T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
     }
 }
 
@@ -812,6 +908,38 @@ unsafe impl<'a, T: Send + Sync + 'static> SystemParam for ResMut<'a, T> {
     }
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> ResMut<'w, T> {
         ctx.resource_mut_unchecked::<T>()
+    }
+}
+
+/// `Option<Res<T>>` - the resource when the world holds one, `None` otherwise (a plain `Res<T>`
+/// panics on an absent resource). The access is that of `Res<T>`.
+unsafe impl<'a, T: Send + Sync + 'static> SystemParam for Option<Res<'a, T>> {
+    type Item<'w> = Option<Res<'w, T>>;
+    type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        <Res<'a, T> as SystemParam>::param_accesses(out);
+    }
+    fn access() -> AccessDescriptor {
+        <Res<'a, T> as SystemParam>::access()
+    }
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Option<Res<'w, T>> {
+        ctx.try_resource::<T>()
+    }
+}
+
+/// `Option<ResMut<T>>` - as `Option<Res<T>>`, with the access of `ResMut<T>`.
+unsafe impl<'a, T: Send + Sync + 'static> SystemParam for Option<ResMut<'a, T>> {
+    type Item<'w> = Option<ResMut<'w, T>>;
+    type State = ();
+    fn param_accesses(out: &mut Vec<ParamAccess>) {
+        <ResMut<'a, T> as SystemParam>::param_accesses(out);
+    }
+    fn access() -> AccessDescriptor {
+        <ResMut<'a, T> as SystemParam>::access()
+    }
+    unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Option<ResMut<'w, T>> {
+        // SAFETY: the caller's contract - the access of `ResMut<T>` is declared.
+        unsafe { ctx.try_resource_mut_unchecked::<T>() }
     }
 }
 
@@ -1390,7 +1518,7 @@ unsafe impl<Q: WorldQuery + WorldQuerySystemAccess + crate::query::ReadOnlyWorld
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> crate::query::Query<'w, 'w, Q> {
         let mw: Res<'w, crate::world::MainWorld> = ctx.resource();
         // Res.0 is &'w MainWorld; MainWorld.world() borrows and returns &'w World
-        crate::query::Query::from_world_cached(mw.0.world(), crate::component::Tick(0))
+        crate::query::Query::from_world_cached(mw.into_inner().world(), crate::component::Tick(0))
     }
 }
 
@@ -1411,8 +1539,11 @@ unsafe impl<T: Send + Sync + 'static> SystemParam for Extract<ResRead<T>> {
 
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Res<'w, T> {
         let mw: Res<'w, crate::world::MainWorld> = ctx.resource();
-        let world: &crate::world::World = mw.0.world();
-        Res(world.resource::<T>())
+        let world: &crate::world::World = mw.into_inner().world();
+        // The main world's own window: the extract stage reads it between two of its frames.
+        world.resource_in_window::<T>(world.last_run_tick()).unwrap_or_else(|| {
+            panic!("Resource `{}` not found in the main world", std::any::type_name::<T>())
+        })
     }
 }
 
@@ -1433,7 +1564,7 @@ unsafe impl<E: Send + Sync + 'static> SystemParam for Extract<Listen<E>> {
 
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> EventReader<'w, E> {
         let mw: Res<'w, crate::world::MainWorld> = ctx.resource();
-        let world: &crate::world::World = mw.0.world();
+        let world: &crate::world::World = mw.into_inner().world();
         // S3 / ADR-002: only a shared `&World` is available here (MainWorld is read
         // through a `Res`). Sound because Extract runs in the sequential extract
         // stage under a declared `Extract<Listen<E>>` access — no concurrent access
@@ -1458,7 +1589,7 @@ mod tests {
         let (ptr, tick) = res.get_raw_parts::<Score>().expect("present");
 
         // SAFETY: the test is the sole owner of the resource.
-        let mut rm: ResMut<'_, Score> = unsafe { ResMut::from_raw_parts(ptr, tick, Tick(5)) };
+        let mut rm: ResMut<'_, Score> = unsafe { ResMut::from_raw_parts(ptr, tick, Tick(1), Tick(5)) };
         assert_eq!(rm.0, 1, "read through Deref");
         assert_eq!(res.changed_tick::<Score>(), Some(Tick(1)), "read is not a change");
 

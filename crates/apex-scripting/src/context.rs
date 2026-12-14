@@ -162,8 +162,13 @@ pub struct ScriptContext {
     /// Entity count — cached to avoid calling world through the ptr every time
     entity_count_cache: usize,
 
-    /// Automatically call commit(entity) when moving to the next entity in the query iterator
+    /// Commit each row a query iterator yields without `commit(entity)`: when the iterator moves
+    /// on, when its `for` loop ends, or at the end of the run (`iterators::create_query_iter`).
     pub auto_commit: bool,
+
+    /// The uncommitted-row slots of the auto-committing iterators created in this run, flushed
+    /// at its end (`iterators::flush_open_rows`).
+    pub(crate) open_rows: Vec<crate::iterators::PendingRow>,
 
     /// Phase-B script systems declared this compile via `system{}` (drained by
     /// the engine when registering them with the scheduler).
@@ -197,7 +202,8 @@ impl ScriptContext {
             deferred_component_serde_writes: Vec::new(),
             entity_count_cache:      0,
             auto_commit:             false,
-            script_systems:          Vec::new(),
+            open_rows:               Vec::new(),
+            script_systems:         Vec::new(),
             declared:                None,
             change_window:           None,
         }
@@ -228,6 +234,7 @@ impl ScriptContext {
         self.deferred_resource_writes.clear();
         self.deferred_events.clear();
         self.deferred_component_serde_writes.clear();
+        self.open_rows.clear();
     }
 
     /// Reset the world pointer after the script finishes.

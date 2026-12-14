@@ -22,3 +22,5 @@ notify = "6.1"
 trybuild = { workspace = true }
 # Serde derives for the serde-path (get_component/set_component) e2e tests
 serde = { workspace = true }
+# A scratch directory for the hot-reload tests, removed on drop
+apex-test-dir = { path = "../apex-test-dir" }

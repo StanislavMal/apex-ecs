@@ -216,13 +216,19 @@ impl PrefabLoader {
 
     /// Create an entity from a prefab (recursively, including children).
     ///
-    /// * `overrides` — component overrides for the root entity.
+    /// * `overrides` — component values for the root entity of this copy. Each replaces the
+    ///   prefab's component of the same type name, or adds the component if the prefab has none.
     /// * `parent` — if provided, the entity becomes a child via `ChildOf`.
-    /// * `params` — template parameters to thread through (may be used by
-    ///   custom components implementing `EntityTemplate`).
-    // `params` is currently only threaded down the recursion — this is a public
-    // contract for custom EntityTemplate components, not dead code.
-    #[allow(clippy::only_used_in_recursion)]
+    /// * `params` — template parameters. Each parameter whose
+    ///   [`TemplateParam::component_type_name`](apex_core::template::TemplateParam::component_type_name)
+    ///   names a component of the prefab's root entity replaces that component's value. A
+    ///   parameter adjusts the prefab, it does not extend it: one that names a component the root
+    ///   does not have is skipped with a warning (add components with `overrides`). Parameters
+    ///   apply to the root only; children keep their own values and the overrides their parent
+    ///   prefab wrote for them.
+    ///
+    /// Precedence on the root entity, lowest first: the prefab's components, then `params`,
+    /// then `overrides`.
     pub fn instantiate(
         &self,
         world: &mut World,
@@ -272,7 +278,8 @@ impl PrefabLoader {
     /// `Ref` prefabs currently being instantiated — a `Ref` back to any of them
     /// is a cycle (A -> B -> A) and would otherwise recurse until the stack
     /// overflowed and aborted the process (E5). `depth` bounds inline nesting.
-    #[allow(clippy::only_used_in_recursion, clippy::too_many_arguments)]
+    /// `params` is `Some` for the root entity only; children are spawned with `None`.
+    #[allow(clippy::too_many_arguments)]
     fn instantiate_rec(
         &self,
         world: &mut World,
@@ -290,7 +297,7 @@ impl PrefabLoader {
                 limit: MAX_PREFAB_DEPTH,
             });
         }
-        let entity = self.spawn_entity(world, manifest, overrides, ctx, spawned)?;
+        let entity = self.spawn_entity(world, manifest, overrides, params, ctx, spawned)?;
 
         // Parent relation
         if let Some(parent_entity) = parent {
@@ -319,7 +326,7 @@ impl PrefabLoader {
                         child_manifest,
                         overrides,
                         Some(entity),
-                        params,
+                        None,
                         ctx,
                         chain,
                         depth + 1,
@@ -333,7 +340,7 @@ impl PrefabLoader {
                         child_manifest,
                         &[],
                         Some(entity),
-                        params,
+                        None,
                         ctx,
                         chain,
                         depth + 1,
@@ -346,7 +353,8 @@ impl PrefabLoader {
         Ok(entity)
     }
 
-    /// Internal method: creates a single entity with components from manifest + overrides (via `ctx`).
+    /// Internal method: creates a single entity with components from manifest + params +
+    /// overrides (via `ctx`), in that order of precedence (see [`instantiate`](Self::instantiate)).
     /// The entity is recorded into `spawned` immediately, so [`instantiate_with`]'s atomic cleanup
     /// covers it even when a later component of this same entity fails to deserialize.
     fn spawn_entity(
@@ -354,6 +362,7 @@ impl PrefabLoader {
         world: &mut World,
         manifest: &PrefabManifest,
         overrides: &[PrefabComponent],
+        params: Option<&TemplateParams>,
         ctx: &mut dyn apex_core::SerdeContext,
         spawned: &mut Vec<Entity>,
     ) -> Result<Entity, PrefabError> {
@@ -361,21 +370,29 @@ impl PrefabLoader {
         spawned.push(entity);
         let tick = world.current_tick();
 
-        // Build a HashMap of overrides for fast lookup
-        let override_map: HashMap<&str, &serde_json::Value> = overrides
-            .iter()
-            .map(|c| (c.type_name.as_str(), &c.value))
-            .collect();
-
-        // Merge: overrides replace components from the manifest.
-        // If the manifest has duplicate type_names — the last one wins.
+        // Merge, lowest precedence first. If the manifest has duplicate type_names — the
+        // last one wins.
         let mut seen: HashMap<&str, &serde_json::Value> = HashMap::new();
         for comp in &manifest.components {
             seen.insert(&comp.type_name, &comp.value);
         }
-        // Overrides take precedence
-        for (type_name, value) in &override_map {
-            seen.insert(type_name, value);
+        // Template parameters replace components the prefab has; they never add one.
+        if let Some(params) = params {
+            for (type_name, value) in params.json_overrides_iter() {
+                match seen.get_mut(type_name) {
+                    Some(slot) => *slot = value,
+                    None => log::warn!(
+                        "prefab '{}': template parameter for component '{type_name}' skipped: {} {}",
+                        manifest.name,
+                        "the prefab's root entity has no such component.",
+                        "Parameters set the root's components; a per-copy override adds one.",
+                    ),
+                }
+            }
+        }
+        // Per-copy overrides take precedence and may add components.
+        for comp in overrides {
+            seen.insert(&comp.type_name, &comp.value);
         }
 
         // Apply the components
@@ -430,26 +447,18 @@ impl apex_core::template::EntityTemplate for PrefabManifest {
     fn spawn(&self, world: &mut World, params: &apex_core::template::TemplateParams) -> Entity {
         let loader = PrefabLoader::new();
 
-        // Convert TemplateParams into overrides.
-        // TemplateParams with a component_type_name() become PrefabComponents
-        // and replace components with a matching type_name.
-        let overrides: Vec<PrefabComponent> = params.json_overrides_iter()
-            .map(|(name, json)| PrefabComponent {
-                type_name: name.to_string(),
-                value: json.clone(),
-            })
-            .collect();
-
-        // NOTE: child prefabs from self.children will not be found
-        // if they were not loaded into this loader. This is a known limitation —
-        // EntityTemplate::spawn() has no access to the original PrefabLoader.
+        // The parameters that name a component of the root replace its value, exactly as in
+        // `PrefabLoader::instantiate`.
+        // NOTE: `PrefabChild::Ref` children (named sub-prefabs) will not be found, because
+        // this loader is empty; inline children work. EntityTemplate::spawn() has no access
+        // to the original PrefabLoader.
         // §0.2a: the `EntityTemplate` trait returns `Entity`, so a failed
         // instantiation cannot propagate a `Result` here (a `try_spawn` on the
         // trait is a wave-6 API change). Until then, panic LOUDLY with the
         // prefab name and the underlying cause instead of an opaque "spawn
         // failed" — the caller sees exactly which prefab and why.
         loader
-            .instantiate(world, self, &overrides, None, Some(params))
+            .instantiate(world, self, &[], None, Some(params))
             .unwrap_or_else(|e| {
                 panic!("PrefabManifest::spawn: instantiating prefab '{}' failed: {e}", self.name)
             })
@@ -839,6 +848,102 @@ mod tests {
 
         let child_name = world.get::<Name>(child).unwrap();
         assert_eq!(child_name.0, "OverriddenChild", "Name must come from overrides");
+    }
+
+    /// A template parameter that names a component: the prefab's root takes its value.
+    struct HealthParam;
+    impl apex_core::template::TemplateParam for HealthParam {
+        type Value = Health;
+        fn component_type_name() -> &'static str {
+            std::any::type_name::<Health>()
+        }
+    }
+
+    /// A template parameter naming a component the test prefab's root does not have.
+    struct PositionParam;
+    impl apex_core::template::TemplateParam for PositionParam {
+        type Value = Position;
+        fn component_type_name() -> &'static str {
+            std::any::type_name::<Position>()
+        }
+    }
+
+    /// An orc (Health 30) holding a shield that has a Health of its own (5).
+    fn orc_with_shield() -> PrefabManifest {
+        PrefabManifest::from_json_str(
+            r#"{
+                "name": "Orc",
+                "components": [
+                    { "type_name": "apex_serialization::prefab::tests::Name", "value": "Orc" },
+                    { "type_name": "apex_serialization::prefab::tests::Health", "value": { "current": 30.0, "max": 30.0 } }
+                ],
+                "children": [
+                    { "name": "Shield", "components": [
+                        { "type_name": "apex_serialization::prefab::tests::Health", "value": { "current": 5.0, "max": 5.0 } }
+                    ] }
+                ]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    fn health(world: &World, entity: Entity) -> f32 {
+        world.get::<Health>(entity).unwrap().current
+    }
+
+    /// `params` passed to `instantiate` set the root's component - and only the root's: the
+    /// shield keeps its own Health.
+    #[test]
+    fn template_params_set_the_root_component() {
+        let mut world = setup_world();
+        let orc = orc_with_shield();
+        let params = TemplateParams::new().set::<HealthParam>(Health { current: 99.0, max: 99.0 });
+        assert!(params.has_json_overrides());
+
+        let e = PrefabLoader::new().instantiate(&mut world, &orc, &[], None, Some(&params)).unwrap();
+        assert_eq!(health(&world, e), 99.0, "the parameter must replace the root's Health");
+        let shield = world.targets_of(ChildOf, e).next().unwrap();
+        assert_eq!(health(&world, shield), 5.0, "parameters apply to the root only");
+    }
+
+    /// Precedence on the root: prefab < params < per-copy overrides.
+    #[test]
+    fn per_copy_overrides_take_precedence_over_template_params() {
+        let mut world = setup_world();
+        let orc = orc_with_shield();
+        let params = TemplateParams::new().set::<HealthParam>(Health { current: 99.0, max: 99.0 });
+        let overrides = [PrefabComponent {
+            type_name: std::any::type_name::<Health>().to_string(),
+            value: serde_json::json!({ "current": 7.0, "max": 7.0 }),
+        }];
+        let e = PrefabLoader::new()
+            .instantiate(&mut world, &orc, &overrides, None, Some(&params))
+            .unwrap();
+        assert_eq!(health(&world, e), 7.0);
+    }
+
+    /// A parameter adjusts the prefab, it does not extend it: one naming a component the root
+    /// lacks is skipped (with a warning), not added.
+    #[test]
+    fn template_param_for_a_component_the_root_lacks_is_skipped() {
+        let mut world = setup_world();
+        let orc = orc_with_shield();
+        let params = TemplateParams::new().set::<PositionParam>(Position { x: 1.0, y: 2.0, z: 3.0 });
+        let e = PrefabLoader::new().instantiate(&mut world, &orc, &[], None, Some(&params)).unwrap();
+        assert!(world.get::<Position>(e).is_none());
+        assert_eq!(health(&world, e), 30.0);
+    }
+
+    /// A prefab registered as a template applies the parameters the same way.
+    #[test]
+    fn registered_prefab_template_applies_params() {
+        let mut world = setup_world();
+        world.register_template("orc", orc_with_shield());
+        let params = TemplateParams::new().set::<HealthParam>(Health { current: 60.0, max: 60.0 });
+        let chief = world.spawn_template_with("orc", &params).unwrap();
+        let grunt = world.spawn_template("orc").unwrap();
+        assert_eq!(health(&world, chief), 60.0);
+        assert_eq!(health(&world, grunt), 30.0);
     }
 
     /// TD-44 gap-close: `SerdeContext` threads through BOTH the **diff** path (`diff_with`) and the

@@ -57,14 +57,16 @@ Prelude = минимальный набор для золотого пути. Ad
 `World`/`SystemContext`; `add_systems`+конфиг-ordering; relations-сахар (`ChildOf`/`Owns`/
 `RelationKind`/`Related`); `default()`. **Плюс маркеры AutoSystem/`system!`** — это первоклассный путь
 авторинга систем, не внутренняя кухня: `AutoSystem`/`SystemParam`/`ExclusiveSystem`,
-`ResRead`/`ResWrite` (`type Resources`), `Listen`/`Emit` (`type Events`), `QueryParam`,
-`CommandsParam`, `RemovedComponents`.
+`ResRead`/`ResWrite` (`type Resources`), `Listen`/`Emit` (`type Events`), `RemovedComponents`.
+Мерило: всё в prelude применимо без `unsafe`.
 
 **НЕ входит (advanced / внутреннее):** `UnsafeWorldCell`; низкоуровневый event-API
 (`EventCursor`/`PeekGuard`/`PartialReadGuard`/`EventIterator`/`add_reader`/`advance_reader_mut`) и
 `DelayedQueue` (advanced-утилита, §1.5); `RelationHookFn`; `WorldQuerySystemAccess`/`AccessDescriptor`
 (выводятся из параметров); `Resources` (pub(crate) после A5); `Dyn*`-семейство (скриптинг/IPC);
-`DenseQuery` (chunk-путь — advanced); `SystemBuilder`; `QueryBuilder(Mut)`; `make_serde_fns*`.
+`DenseQuery` (chunk-путь — advanced); `SystemBuilder`; `QueryBuilder(Mut)`; `make_serde_fns*`;
+маркеры `QueryParam`/`CommandsParam` (2026-12-14: их единственное применение — небезопасный
+`SystemParam::fetch`; доступны как `apex_core::{QueryParam, CommandsParam}`).
 Депрекейтнутые алиасы (`Ref`) — тоже вне prelude.
 
 **Scheduler prelude.** У `apex-scheduler` prelude ЗАВОДИТСЯ (сегодня нет): `Scheduler`, `Stage`,

@@ -52,11 +52,27 @@ touches, and the function to run.
   type for its value.
 
 `e.entity` names the entity, for `despawn(e.entity)`. `delta_time()` returns what `set_delta_time`
-set for the frame.
+set for the frame. `print(...)` and `log(...)` write to the `log` crate at the info level, formatted
+as Lua's own `print` does - any number of values of any type, each through `tostring`, separated by
+tabs; `log_debug`, `log_warn` and `log_error` do the same at their levels.
 
 ```rust
 {{#include ../code/tests/scripting.rs:changed}}
 ```
+
+## Auto-commit
+
+`set_auto_commit(true)` makes every loop over `query` commit its rows without `commit(e)`. Each row is
+committed once: when the loop moves on to the next row, or when the loop ends - after its last row,
+by `break`, by `return`. A row whose loop body raised an error did not finish, and is not committed;
+a warning names it:
+
+```rust
+{{#include ../code/tests/scripting.rs:auto_commit}}
+```
+
+An iterator called by hand, outside a `for` loop, commits its last row at the end of the run - unless
+the run ended by an error.
 
 ## Next to Rust systems
 
@@ -150,7 +166,9 @@ logs its error, and the frame goes on - the other systems run:
 ```
 
 When a file changes, `poll_hot_reload` recompiles it and says so, and `register_systems` replaces
-the script's systems with the new ones:
+the script's systems with the new ones. An editor often saves a file in several writes: a change
+that comes within 50 ms of the script's reload waits, and the first call after those 50 ms reloads
+the file as it is then - call `poll_hot_reload` on every frame, and the last write is the one loaded:
 
 ```rust
 {{#include ../code/tests/scripting.rs:hot_reload_frame}}

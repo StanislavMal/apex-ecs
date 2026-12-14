@@ -47,10 +47,14 @@
 //!
 //! # Thread-safety
 //!
-//! `Events<T>` is not `Sync`. To send events from parallel
-//! systems use [`Events::send_sync`], which is guarded by an internal
-//! `Mutex<Vec<T>>`. The contents of `sync_pending` are merged into `pending`
-//! on a call to [`Events::update`] or [`Events::flush_sync`].
+//! `Events<T>` is `Send` and `Sync` when `T` is (both auto-derived: the
+//! buffers are plain `Vec`s, the shared buffer a `Mutex`). Every method that
+//! changes the queue takes `&mut self`, except [`Events::send_sync`] and
+//! [`Events::send_batch_sync`], which take `&self` and push under an internal
+//! `Mutex<Vec<T>>` - so several threads holding one `&Events<T>` (an
+//! `Arc<Events<T>>`, say) may send at once beside the read-only `&self`
+//! methods ([`Events::iter`], [`Events::len`]). The mutex buffer is merged into
+//! `pending` on a call to [`Events::update`] or [`Events::flush_sync`].
 
 use rustc_hash::FxHashMap;
 use std::any::{Any, TypeId};
@@ -77,10 +81,12 @@ use crate::entity::Entity;
 ///
 /// # Thread-safety and `send_sync`
 ///
-/// The base methods `send()` / `send_batch()` require `&mut self` and are not `Sync`.
-/// For parallel systems — `send_sync(&self, event)` writes into `sync_pending`
-/// (an internal `Mutex<Vec<T>>`). The contents are merged into `pending` on
-/// [`update()`] or an explicit [`flush_sync()`].
+/// `Events<T>` is `Sync` when `T: Send + Sync`. The base methods `send()` /
+/// `send_batch()` take `&mut self`, so they need exclusive access. Through a
+/// shared `&Events<T>` (from several threads) only `send_sync(&self, event)` /
+/// `send_batch_sync` send: they write into `sync_pending` (an internal
+/// `Mutex<Vec<T>>`), whose contents are merged into `pending` on [`update()`]
+/// or an explicit [`flush_sync()`].
 pub struct Events<T> {
     /// Buffer available for reading (previous tick).
     events: Vec<T>,
@@ -872,23 +878,24 @@ impl<T> EntityEvent<T> {
 ///
 /// # Complexity
 ///
-/// | Operation | Old implementation | New implementation |
-/// |----------|-------------------|------------------|
-/// | `send_delayed` | O(1) (push) | O(log N) (heap push) |
-/// | `flush_delayed` | O(N) (full scan) | O(K log N), K = number ready |
-/// | Memory | Vec | BinaryHeap (Vec inside) |
-///
-/// For typical usage (rare deferred events, N < 1000)
-/// the difference is negligible. With thousands of deferred events, flush_delayed
-/// speeds up by roughly N/K times.
+/// | Operation | Cost |
+/// |----------|------|
+/// | `send_delayed` | O(log N) (heap push) |
+/// | `flush_delayed` | O(K log N), K = number of events due |
 ///
 /// # How it works
 ///
-/// 1. `send_delayed(event, delay_ticks)` — the event is stored with the label
-///    `deliver_at = current_tick + delay_ticks`.
-/// 2. Each call to `flush_delayed(current_tick)` moves all events
-///    with `deliver_at <= current_tick` into the `pending` buffer of the main queue.
-/// 3. Called automatically from `World::tick()` before `update()`.
+/// 1. `send_delayed(event, delay, current_tick)` stores the event with the label
+///    `deliver_at = current_tick + delay`.
+/// 2. Each call to `flush_delayed(current_tick, &mut queue)` moves every event
+///    with `deliver_at <= current_tick` into the `pending` buffer of `queue`.
+///
+/// The queue is a standalone utility: the world and the scheduler neither own
+/// nor flush it. Its owner keeps it (in a resource, a system's state, a local)
+/// and calls `flush_delayed` once per frame with the clock it sent by - the
+/// world's tick or a frame counter of its own - and the target queue, e.g.
+/// `world.events_mut::<T>()`. Events it moves become readable at the next
+/// event flush, like any other sent event.
 pub struct DelayedQueue<T> {
     /// Min-heap by (deliver_at, sequence) — ready events at the top.
     heap: BinaryHeap<DelayedEvent<T>>,
@@ -1116,6 +1123,53 @@ impl<T: crate::component::Component> std::fmt::Debug for Removed<T> {
     }
 }
 
+// ── Registration errors ─────────────────────────────────────────
+
+/// The panic of every path that needs the queue of event type `T` and finds none:
+/// it names the type and the call that registers it.
+#[cold]
+#[track_caller]
+pub(crate) fn event_type_not_registered<T>() -> ! {
+    let name = std::any::type_name::<T>();
+    panic!(
+        "event type `{name}` is not registered on this world: call `world.add_event::<{name}>()` \
+         before anything reads or writes it (only `world.send_event` registers a type on its own)"
+    )
+}
+
+/// A system declares an event type the world has no queue for
+/// ([`World::check_event_access`](crate::world::World::check_event_access)).
+///
+/// Event types are registered explicitly, with `world.add_event::<E>()`, before
+/// the systems whose `EventReader<E>` / `EventWriter<E>` (or `Listen<E>` /
+/// `Emit<E>`, or `system!` `&[E]` / `&mut Vec<E>`) parameters use them run;
+/// only `world.send_event` registers a type on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnregisteredEvent {
+    /// The system that declared the event access.
+    pub system: String,
+    /// The event type's name (`std::any::type_name`).
+    pub event: &'static str,
+    /// `true` - the system sends the events; `false` - it reads them.
+    pub writes: bool,
+}
+
+impl std::fmt::Display for UnregisteredEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verb = if self.writes { "sends" } else { "reads" };
+        write!(
+            f,
+            "system `{system}` {verb} events of type `{event}`, and this world has not \
+             registered that type: call `world.add_event::<{event}>()` before the scheduler \
+             runs (only `world.send_event` registers a type on its own)",
+            system = self.system,
+            event = self.event,
+        )
+    }
+}
+
+impl std::error::Error for UnregisteredEvent {}
+
 // ── EventRegistry ───────────────────────────────────────────────
 
 /// A queue slot behind `UnsafeCell` so `get_raw_ptr` can hand out a
@@ -1153,35 +1207,38 @@ impl EventRegistry {
             .or_insert_with(|| EventQueueCell(UnsafeCell::new(Box::new(Events::<T>::new()))));
     }
 
+    /// Whether the event type `type_id` has a queue.
+    pub fn contains_type_id(&self, type_id: TypeId) -> bool {
+        self.queues.contains_key(&type_id)
+    }
+
     /// Get the event queue by type (panics if not registered).
     #[track_caller]
     pub fn get<T: Send + Sync + 'static>(&self) -> &Events<T> {
-        self.queues
+        match self
+            .queues
             .get(&TypeId::of::<T>())
             // SAFETY: shared read of the cell interior; the scheduler guarantees
             // no concurrent mutable access to this queue.
             .and_then(|c| unsafe { (*c.0.get()).as_any().downcast_ref::<Events<T>>() })
-            .unwrap_or_else(|| {
-                panic!(
-                    "Event `{}` not registered. Call world.add_event::<{0}>()",
-                    std::any::type_name::<T>()
-                )
-            })
+        {
+            Some(events) => events,
+            None => event_type_not_registered::<T>(),
+        }
     }
 
     /// Mutable access to the queue (panics if not registered).
     #[track_caller]
     pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> &mut Events<T> {
-        self.queues
+        match self
+            .queues
             .get_mut(&TypeId::of::<T>())
             // `&mut self` — exclusive; take the cell interior without unsafe.
             .and_then(|c| c.0.get_mut().as_any_mut().downcast_mut::<Events<T>>())
-            .unwrap_or_else(|| {
-                panic!(
-                    "Event `{}` not registered. Call world.add_event::<{0}>()",
-                    std::any::type_name::<T>()
-                )
-            })
+        {
+            Some(events) => events,
+            None => event_type_not_registered::<T>(),
+        }
     }
 
     /// Get mutable access to the queue, automatically registering the type.

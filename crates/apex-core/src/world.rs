@@ -241,6 +241,9 @@ pub struct World {
     /// The hook dispatcher is already running higher up the stack (re-entrancy
     /// guard).
     pub(crate) hook_dispatch_active: bool,
+    /// `(entity, component)` pairs whose `on_replace`/`on_remove` hooks are running higher up the
+    /// stack: an operation on the same pair from inside them does not run them again.
+    pub(crate) hooks_in_flight: Vec<(Entity, ComponentId)>,
     /// Bundle TYPE -> its resolved composition in this world (see [`BundleCache`]).
     pub(crate) bundles: BundleCache,
     /// Scratch for the column indices a single `spawn` hands to `write_into_batch`.
@@ -252,8 +255,10 @@ pub struct World {
 /// A deferred composition event for the hook dispatcher (W3-1).
 #[derive(Clone, Copy)]
 pub(crate) enum HookEvent {
+    /// The component appeared on the entity: its `on_add` hook.
     Added(Entity, ComponentId),
-    Removed(Entity, ComponentId),
+    /// An insert wrote the component's value, new or over an old one: its `on_insert` hook.
+    Inserted(Entity, ComponentId),
     RelationAdded {
         kind_idx: u32,
         subject: Entity,
@@ -328,6 +333,7 @@ impl World {
             error_handler: ErrorHandler::default(),
             hook_queue: Vec::new(),
             hook_dispatch_active: false,
+            hooks_in_flight: Vec::new(),
             bundles: BundleCache::default(),
             bundle_cols_scratch: Vec::new(),
         };
@@ -692,42 +698,62 @@ impl World {
 
     /// Register an `on_add` hook for component `T`: called after `T` APPEARED on
     /// an entity (spawn / insert of a new one; replacing the value of an existing
-    /// component does NOT fire the hook — that is `Changed`, not `Added`).
+    /// component does NOT fire the hook — that is `on_insert`, and `Changed`, not `Added`).
     ///
     /// The hook is invoked on a consistent world (after the structural operation
     /// completes) and may perform any operations, including structural ones.
     /// One hook per component; re-registration panics (for multiple subscribers
-    /// use events).
+    /// use events). The four hooks are described at [`ComponentHookFn`](crate::component::ComponentHookFn).
     pub fn on_add<T: Component>(&mut self, hook: crate::component::ComponentHookFn) {
-        let cid = self.registry.get_or_register::<T>();
-        let hooks = self.registry.hooks_mut(cid);
-        assert!(
-            hooks.on_add.is_none(),
-            "on_add hook for `{}` is already registered (one hook per component; \
-             use events for multiple subscribers)",
-            std::any::type_name::<T>()
-        );
-        hooks.on_add = Some(hook);
-        self.registry.set_flag(cid, crate::component::FLAG_ON_ADD);
+        self.set_component_hook::<T>("on_add", hook, crate::component::FLAG_ON_ADD, |h| &mut h.on_add);
     }
 
-    /// Register an `on_remove` hook for component `T`: called after an entity
-    /// LOST `T` (`remove` or `despawn` — in the latter case the entity is already
-    /// dead, `is_alive == false`). The component value is already destroyed by the
-    /// time of the call — the hook receives only the entity.
+    /// Register an `on_insert` hook for component `T`: called after an insert wrote a value of
+    /// `T` - a spawn, an insert of a component the entity lacked (after its `on_add`), or an
+    /// insert over the value it had. With [`on_replace`](Self::on_replace) it keeps an index over
+    /// the VALUE of `T` in step with the world: `on_replace` takes the old value out, `on_insert`
+    /// puts the new one in. Runs on a consistent world, as `on_add`.
+    ///
+    /// One hook per component; re-registration panics.
+    pub fn on_insert<T: Component>(&mut self, hook: crate::component::ComponentHookFn) {
+        self.set_component_hook::<T>("on_insert", hook, crate::component::FLAG_ON_INSERT, |h| &mut h.on_insert);
+    }
+
+    /// Register an `on_replace` hook for component `T`: called BEFORE a value of `T` leaves the
+    /// entity - overwritten by an insert, or removed by `remove`/`despawn` (then before
+    /// `on_remove`). The old value is still in place: `world.get::<T>(entity)` reads it.
+    ///
+    /// One hook per component; re-registration panics.
+    pub fn on_replace<T: Component>(&mut self, hook: crate::component::ComponentHookFn) {
+        self.set_component_hook::<T>("on_replace", hook, crate::component::FLAG_ON_REPLACE, |h| &mut h.on_replace);
+    }
+
+    /// Register an `on_remove` hook for component `T`: called BEFORE the entity loses `T` -
+    /// `remove`, `despawn`, the despawn of an entity whose despawn cascades to it, commands
+    /// alike. The value is still in place (`world.get::<T>(entity)` reads it) and the entity is
+    /// alive even when it is being despawned; the removal happens after the hook returns.
     ///
     /// One hook per component; re-registration panics.
     pub fn on_remove<T: Component>(&mut self, hook: crate::component::ComponentHookFn) {
+        self.set_component_hook::<T>("on_remove", hook, crate::component::FLAG_ON_REMOVE, |h| &mut h.on_remove);
+    }
+
+    fn set_component_hook<T: Component>(
+        &mut self,
+        kind: &str,
+        hook: crate::component::ComponentHookFn,
+        flag: u8,
+        slot: fn(&mut crate::component::ComponentHooks) -> &mut Option<crate::component::ComponentHookFn>,
+    ) {
         let cid = self.registry.get_or_register::<T>();
-        let hooks = self.registry.hooks_mut(cid);
+        let current = slot(self.registry.hooks_mut(cid));
         assert!(
-            hooks.on_remove.is_none(),
-            "on_remove hook for `{}` is already registered (one hook per component; \
-             use events for multiple subscribers)",
+            current.is_none(),
+            "{kind} hook for `{}` is already registered (one hook per component; use events for multiple subscribers)",
             std::any::type_name::<T>()
         );
-        hooks.on_remove = Some(hook);
-        self.registry.set_flag(cid, crate::component::FLAG_ON_REMOVE);
+        *current = Some(hook);
+        self.registry.set_flag(cid, flag);
     }
 
     /// Declare: component `C` requires `R` (D2-4, analogous to Bevy's
@@ -848,8 +874,8 @@ impl World {
                         f(world, entity);
                     }
                 }
-                HookEvent::Removed(entity, cid) => {
-                    let hook = world.registry.hooks(cid).and_then(|h| h.on_remove);
+                HookEvent::Inserted(entity, cid) => {
+                    let hook = world.registry.hooks(cid).and_then(|h| h.on_insert);
                     if let Some(f) = hook {
                         f(world, entity);
                     }
@@ -888,24 +914,120 @@ impl World {
         // `guard` drops here → clears the queue and resets the flag (also on panic).
     }
 
-    /// Queue `Added` hooks for a freshly created entity by the list of its
+    /// Queue the hooks of a freshly created entity by the list of its
     /// components (the caller has already checked `registry.any_flags()`).
     fn queue_added_hooks(&mut self, entity: Entity, ids: &[ComponentId]) {
-        for &cid in ids {
-            if self.registry.flags(cid) & crate::component::ADDED_NOTIFY_MASK != 0 {
+        self.queue_insert_hooks(entity, ids, &[]);
+    }
+
+    /// Queue the `on_add` hooks of `fresh` - components that appeared on `entity` - then the
+    /// `on_insert` hooks of `fresh` and of `replaced` - components whose value the insert wrote
+    /// over the old one: every `on_add` of the operation before any `on_insert`. Returns whether
+    /// anything was queued (the caller has already checked `registry.any_flags()`).
+    fn queue_insert_hooks(&mut self, entity: Entity, fresh: &[ComponentId], replaced: &[ComponentId]) -> bool {
+        let before = self.hook_queue.len();
+        for &cid in fresh {
+            if self.registry.flags(cid) & crate::component::FLAG_ON_ADD != 0 {
                 self.hook_queue.push(HookEvent::Added(entity, cid));
+            }
+        }
+        for &cid in fresh.iter().chain(replaced) {
+            if self.registry.flags(cid) & crate::component::FLAG_ON_INSERT != 0 {
+                self.hook_queue.push(HookEvent::Inserted(entity, cid));
+            }
+        }
+        self.hook_queue.len() != before
+    }
+
+    /// Whether the live `entity` holds component `cid`.
+    #[inline]
+    fn holds(&self, entity: Entity, cid: ComponentId) -> bool {
+        self.entities
+            .get_location(entity)
+            .is_some_and(|loc| self.archetypes[loc.archetype_id.0 as usize].has_component(cid))
+    }
+
+    /// Run the `on_replace` hooks of `cids` on `entity`, then - when `removing` - their
+    /// `on_remove` hooks, while the values are still in place (see
+    /// [`ComponentHookFn`](crate::component::ComponentHookFn)). A hook whose component an
+    /// earlier hook took away does not run. A pair whose hooks are already running higher up the
+    /// stack is skipped: the operation a hook performs on its own component does not call the
+    /// hook again. The hooks may change anything, so the caller reads the world afresh after.
+    #[cold]
+    fn run_before_hooks(&mut self, entity: Entity, cids: &[ComponentId], removing: bool) {
+        let mark = self.hooks_in_flight.len();
+        for &cid in cids {
+            if !self.hooks_in_flight.contains(&(entity, cid)) {
+                self.hooks_in_flight.push((entity, cid));
+            }
+        }
+        if self.hooks_in_flight.len() == mark {
+            return;
+        }
+        // RAII: the pairs leave the in-flight list also when a hook panics - otherwise their
+        // hooks would be skipped for good.
+        struct InFlight<'a> {
+            world: &'a mut World,
+            mark: usize,
+        }
+        impl Drop for InFlight<'_> {
+            fn drop(&mut self) {
+                self.world.hooks_in_flight.truncate(self.mark);
+            }
+        }
+        let guard = InFlight { world: self, mark };
+        let world = &mut *guard.world;
+        let mine: SmallVec<[ComponentId; 8]> = world.hooks_in_flight[mark..].iter().map(|&(_, cid)| cid).collect();
+        for &cid in &mine {
+            let hook = world.registry.hooks(cid).and_then(|h| h.on_replace);
+            if let Some(f) = hook {
+                if world.holds(entity, cid) {
+                    f(world, entity);
+                }
+            }
+        }
+        if removing {
+            for &cid in &mine {
+                let hook = world.registry.hooks(cid).and_then(|h| h.on_remove);
+                if let Some(f) = hook {
+                    if world.holds(entity, cid) {
+                        f(world, entity);
+                    }
+                }
             }
         }
     }
 
-    /// Notifications about component LOSS: queue the `on_remove` hook + immediate
-    /// emission of the `Removed<T>` event (the caller has already checked
-    /// `registry.any_flags()`).
+    /// The `on_replace`/`on_remove` hooks of every component of `entity`, which is about to be
+    /// despawned. A component a hook gives the entity meanwhile gets its hooks too: what the
+    /// entity holds when they are done is what the despawn removes.
+    #[cold]
+    fn run_despawn_hooks(&mut self, entity: Entity) {
+        let mut done: SmallVec<[ComponentId; 8]> = SmallVec::new();
+        loop {
+            let Some(loc) = self.entities.get_location(entity) else {
+                return;
+            };
+            let pending: SmallVec<[ComponentId; 8]> = self.archetypes[loc.archetype_id.0 as usize]
+                .component_ids
+                .iter()
+                .copied()
+                .filter(|&cid| {
+                    self.registry.flags(cid) & crate::component::REMOVE_HOOK_MASK != 0 && !done.contains(&cid)
+                })
+                .collect();
+            if pending.is_empty() {
+                return;
+            }
+            done.extend_from_slice(&pending);
+            self.run_before_hooks(entity, &pending, true);
+        }
+    }
+
+    /// The immediate emission of the `Removed<T>` event of a component the entity LOST (the
+    /// caller has already checked `registry.any_flags()`; its `on_remove` hook ran before).
     fn notify_removed(&mut self, entity: Entity, cid: ComponentId) {
         let flags = self.registry.flags(cid);
-        if flags & crate::component::FLAG_ON_REMOVE != 0 {
-            self.hook_queue.push(HookEvent::Removed(entity, cid));
-        }
         if flags & crate::component::FLAG_TRACK_REMOVED != 0 {
             let emit = self.registry.hooks(cid).and_then(|h| h.emit_removed);
             if let Some(f) = emit {
@@ -1108,6 +1230,42 @@ impl World {
         self.resources.changed_tick::<T>()
     }
 
+    /// The tick at which resource `T` was added - inserted while the world held none of its
+    /// type (`None` when absent). Inserting over a present value keeps it.
+    pub fn resource_added_tick<T: Send + Sync + 'static>(&self) -> Option<Tick> {
+        self.resources.added_tick::<T>()
+    }
+
+    /// Whether resource `T` was written after the world's window began
+    /// ([`last_run_tick`](Self::last_run_tick)): in an exclusive system or a run condition, since
+    /// that system ran or that condition was checked last; outside the scheduler, since the end
+    /// of the last frame. `false` when absent. A system with parameters asks its `Res<T>`.
+    pub fn is_resource_changed<T: Send + Sync + 'static>(&self) -> bool {
+        self.resources
+            .changed_tick::<T>()
+            .is_some_and(|t| t.is_newer_than(self.last_run_tick))
+    }
+
+    /// Whether resource `T` was added after the world's window began (see
+    /// [`is_resource_changed`](Self::is_resource_changed)). `false` when absent.
+    pub fn is_resource_added<T: Send + Sync + 'static>(&self) -> bool {
+        self.resources
+            .added_tick::<T>()
+            .is_some_and(|t| t.is_newer_than(self.last_run_tick))
+    }
+
+    /// Resource `T` as a [`Res`](crate::system_param::Res) whose `is_changed` / `is_added` measure
+    /// from `last_run`; `None` when absent.
+    #[inline]
+    pub(crate) fn resource_in_window<T: Send + Sync + 'static>(
+        &self,
+        last_run: Tick,
+    ) -> Option<crate::system_param::Res<'_, T>> {
+        self.resources
+            .get_with_ticks::<T>()
+            .map(|(value, added, changed)| crate::system_param::Res::with_ticks(value, added, changed, last_run))
+    }
+
     /// RT-1 + RT-2: the change tick of a REFLECT-REGISTERED resource by name
     /// (same resolution as [`resource_json_by_name`](Self::resource_json_by_name)).
     pub fn resource_changed_tick_by_name(&self, name: &str) -> Option<Tick> {
@@ -1145,10 +1303,11 @@ impl World {
         &mut self,
     ) -> Option<crate::system_param::ResMut<'_, T>> {
         let this_run = self.current_tick;
+        let last_run = self.last_run_tick;
         let (ptr, tick) = self.resources.get_raw_parts::<T>()?;
         // SAFETY: `&mut self` guarantees exclusive access to the resource for
         // the borrow; ptr/tick come from `get_raw_parts` and live in the slot.
-        Some(unsafe { crate::system_param::ResMut::from_raw_parts(ptr, tick, this_run) })
+        Some(unsafe { crate::system_param::ResMut::from_raw_parts(ptr, tick, last_run, this_run) })
     }
 
     pub fn remove_resource<T: Send + Sync + 'static>(&mut self) -> Option<T> {
@@ -1163,6 +1322,44 @@ impl World {
 
     pub fn add_event<T: Send + Sync + 'static>(&mut self) {
         self.events.register::<T>();
+    }
+
+    /// Check that this world has a queue for every event type `access` reads or
+    /// writes - the declared access of system `system`.
+    ///
+    /// Event types are registered explicitly ([`add_event`](Self::add_event)); only
+    /// [`send_event`](Self::send_event) registers a type on its own. A runner calls
+    /// this before a system's first run, so a missing `add_event` is reported by
+    /// the system and the event type, before any system runs, instead of by the
+    /// parameter that finds no queue in the middle of a frame.
+    pub fn check_event_access(
+        &self,
+        system: &str,
+        access: &crate::access::AccessDescriptor,
+    ) -> Result<(), crate::events::UnregisteredEvent> {
+        let missing = |list: &[(TypeId, &'static str)], writes: bool| {
+            list.iter()
+                .find(|(tid, _)| !self.events.contains_type_id(*tid))
+                .map(|&(_, event)| crate::events::UnregisteredEvent {
+                    system: system.to_string(),
+                    event,
+                    writes,
+                })
+        };
+        match missing(&access.writes_event, true).or_else(|| missing(&access.reads_event, false)) {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// [`check_event_access`](Self::check_event_access) that panics with the
+    /// [`UnregisteredEvent`](crate::events::UnregisteredEvent) message: it names the
+    /// system, the event type and the `add_event` call that registers it.
+    #[track_caller]
+    pub fn assert_event_access(&self, system: &str, access: &crate::access::AccessDescriptor) {
+        if let Err(err) = self.check_event_access(system, access) {
+            panic!("{err}");
+        }
     }
 
     #[track_caller]
@@ -1220,7 +1417,7 @@ impl World {
         unsafe {
             let ptr = self
                 .event_queue_ptr::<T>()
-                .expect("event_reader: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventReader::new(&mut *ptr)
         }
     }
@@ -1236,7 +1433,7 @@ impl World {
         unsafe {
             let ptr = self
                 .event_queue_ptr::<T>()
-                .expect("event_writer: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventWriter::from_ptr(ptr)
         }
     }
@@ -1258,7 +1455,7 @@ impl World {
         unsafe {
             let ptr = self
                 .event_queue_ptr::<T>()
-                .expect("event_reader_unchecked: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventReader::new(&mut *ptr)
         }
     }
@@ -1279,7 +1476,7 @@ impl World {
         unsafe {
             let ptr = self
                 .event_queue_ptr::<T>()
-                .expect("event_writer_unchecked: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventWriter::from_ptr(ptr)
         }
     }
@@ -1519,9 +1716,7 @@ impl World {
                 .collect();
             if !flagged.is_empty() {
                 for &entity in &entities {
-                    for &cid in &flagged {
-                        self.hook_queue.push(HookEvent::Added(entity, cid));
-                    }
+                    self.queue_insert_hooks(entity, &flagged, &[]);
                 }
                 self.flush_hooks();
             }
@@ -1671,9 +1866,7 @@ impl World {
                 .collect();
             if !flagged.is_empty() {
                 for &entity in &entities {
-                    for &cid in &flagged {
-                        self.hook_queue.push(HookEvent::Added(entity, cid));
-                    }
+                    self.queue_insert_hooks(entity, &flagged, &[]);
                 }
                 self.flush_hooks();
             }
@@ -1715,6 +1908,14 @@ impl World {
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) {
         let component_id = self.registry.get_or_register::<T>();
+        if self.registry.any_flags()
+            && self.registry.flags(component_id) & crate::component::FLAG_ON_REPLACE != 0
+            && self.holds(entity, component_id)
+        {
+            // The old value is about to go: its `on_replace` sees it. What follows reads the
+            // world afresh - the hook may have removed the component or despawned the entity.
+            self.run_before_hooks(entity, &[component_id], false);
+        }
         let location = match self.entities.get_location(entity) {
             Some(loc) => loc,
             None => {
@@ -1746,6 +1947,9 @@ impl World {
                 }
             }
             std::mem::forget(component);
+            if self.registry.any_flags() && self.queue_insert_hooks(entity, &[], &[component_id]) {
+                self.flush_hooks();
+            }
             return;
         }
 
@@ -1771,14 +1975,9 @@ impl World {
         );
         // The folded requirements appeared too: their own `on_add` and requirements run as if inserted one by one.
         if self.registry.any_flags() {
-            let mut queued = false;
-            for cid in std::iter::once(component_id).chain(required.iter().map(|(id, _)| *id)) {
-                if self.registry.flags(cid) & crate::component::ADDED_NOTIFY_MASK != 0 {
-                    self.hook_queue.push(HookEvent::Added(entity, cid));
-                    queued = true;
-                }
-            }
-            if queued {
+            let fresh: SmallVec<[ComponentId; 4]> =
+                std::iter::once(component_id).chain(required.iter().map(|(id, _)| *id)).collect();
+            if self.queue_insert_hooks(entity, &fresh, &[]) {
                 self.flush_hooks();
             }
         }
@@ -1807,6 +2006,13 @@ impl World {
             "insert_raw: data length {} != component size {info_size} for {component_id:?}",
             data.len(),
         );
+        if self.registry.any_flags()
+            && self.registry.flags(component_id) & crate::component::FLAG_ON_REPLACE != 0
+            && self.holds(entity, component_id)
+        {
+            // As in `insert`: the old value's `on_replace` first, then a fresh read.
+            self.run_before_hooks(entity, &[component_id], false);
+        }
         let location = match self.entities.get_location(entity) {
             Some(loc) => loc,
             None => {
@@ -1856,6 +2062,9 @@ impl World {
                     }
                 }
             }
+            if self.registry.any_flags() && self.queue_insert_hooks(entity, &[], &[component_id]) {
+                self.flush_hooks();
+            }
             return;
         }
 
@@ -1879,14 +2088,9 @@ impl World {
         );
         // The folded requirements appeared too: their own `on_add` and requirements run as if inserted one by one.
         if self.registry.any_flags() {
-            let mut queued = false;
-            for cid in std::iter::once(component_id).chain(required.iter().map(|(id, _)| *id)) {
-                if self.registry.flags(cid) & crate::component::ADDED_NOTIFY_MASK != 0 {
-                    self.hook_queue.push(HookEvent::Added(entity, cid));
-                    queued = true;
-                }
-            }
-            if queued {
+            let fresh: SmallVec<[ComponentId; 4]> =
+                std::iter::once(component_id).chain(required.iter().map(|(id, _)| *id)).collect();
+            if self.queue_insert_hooks(entity, &fresh, &[]) {
                 self.flush_hooks();
             }
         }
@@ -1909,6 +2113,23 @@ impl World {
         entity: Entity,
         parts: &[(ComponentId, *const u8, Tick)],
     ) -> bool {
+        if self.registry.any_flags() {
+            // The `on_replace` hooks of the values the batch overwrites see the old values; the
+            // payloads are the caller's, out of the hooks' reach. What follows reads the world
+            // afresh.
+            let mut replaced: SmallVec<[ComponentId; 8]> = SmallVec::new();
+            for &(cid, _, _) in parts {
+                if self.registry.flags(cid) & crate::component::FLAG_ON_REPLACE != 0
+                    && self.holds(entity, cid)
+                    && !replaced.contains(&cid)
+                {
+                    replaced.push(cid);
+                }
+            }
+            if !replaced.is_empty() {
+                self.run_before_hooks(entity, &replaced, false);
+            }
+        }
         let location = match self.entities.get_location(entity) {
             Some(loc) => loc,
             None => {
@@ -1930,16 +2151,19 @@ impl World {
         // (a duplicate in the batch does not reach here a second time — the
         // component is already in the target composition).
         let any_flags = self.registry.any_flags();
-        let mut added_hooked: SmallVec<[ComponentId; 8]> = SmallVec::new();
         let mut fresh: SmallVec<[ComponentId; 8]> = SmallVec::new();
+        // Components the entity held before the batch: the insert writes over their values.
+        let mut replaced: SmallVec<[ComponentId; 8]> = SmallVec::new();
         let mut target = location.archetype_id;
         for &(cid, _, _) in parts {
             if !self.archetypes[target.0 as usize].has_component(cid) {
                 target = self.find_or_create_archetype_with(target, cid);
                 fresh.push(cid);
-                if any_flags && self.registry.flags(cid) & crate::component::ADDED_NOTIFY_MASK != 0 {
-                    added_hooked.push(cid);
-                }
+            } else if any_flags
+                && self.archetypes[location.archetype_id.0 as usize].has_component(cid)
+                && !replaced.contains(&cid)
+            {
+                replaced.push(cid);
             }
         }
         // ADR-019: the requirements of what arrived that the entity still lacks, transitively - in the same move.
@@ -1961,9 +2185,6 @@ impl World {
                     target = self.find_or_create_archetype_with(target, rid);
                     required.push((rid, write));
                     fresh.push(rid);
-                    if any_flags && self.registry.flags(rid) & crate::component::ADDED_NOTIFY_MASK != 0 {
-                        added_hooked.push(rid);
-                    }
                 }
             }
         }
@@ -1992,8 +2213,8 @@ impl World {
             let tick = parts.first().map_or(self.current_tick, |p| p.2);
             self.write_inserted_requirements(target, row, &required, tick);
         }
-        for &cid in &added_hooked {
-            self.hook_queue.push(HookEvent::Added(entity, cid));
+        if any_flags {
+            self.queue_insert_hooks(entity, &fresh, &replaced);
         }
         self.flush_hooks();
         true
@@ -2001,58 +2222,34 @@ impl World {
 
     /// Remove a component by raw ComponentId.
     pub(crate) fn remove_raw(&mut self, entity: Entity, component_id: ComponentId) {
-        let location = match self.entities.get_location(entity) {
-            Some(loc) => loc,
-            None => {
-                // §0.2a: remove targeting a dead entity is a no-op — surface it.
-                crate::anomaly!(
-                    self, crate::Severity::Warn, "World::remove_raw",
-                    Some(entity), None,
-                    "no-op: {component_id:?} not removed (entity already despawned)"
-                );
-                return;
-            }
-        };
-        if !self.archetypes[location.archetype_id.0 as usize].has_component(component_id) {
+        if self.entities.get_location(entity).is_none() {
+            // §0.2a: remove targeting a dead entity is a no-op — surface it.
+            crate::anomaly!(
+                self, crate::Severity::Warn, "World::remove_raw",
+                Some(entity), None,
+                "no-op: {component_id:?} not removed (entity already despawned)"
+            );
             return;
         }
-        let new_arch_id =
-            self.find_or_create_archetype_without(location.archetype_id, component_id);
-        let new_row = self.move_entity(entity, location, new_arch_id);
-        self.entities.set_location(
-            entity,
-            EntityLocation {
-                archetype_id: new_arch_id,
-                row: new_row,
-            },
-        );
-        if self.registry.any_flags() {
-            self.notify_removed(entity, component_id);
-            self.flush_hooks();
-        }
+        self.remove_by_id(entity, component_id);
     }
 
-    pub fn remove<T: Component>(&mut self, entity: Entity) -> bool {
-        let component_id = match self.registry.get_id::<T>() {
-            Some(id) => id,
-            None => return false,
-        };
-        let location = match self.entities.get_location(entity) {
-            Some(loc) => loc,
-            None => {
-                // §0.2a: remove targeting a dead entity is a no-op. `false` is
-                // returned (as for "component absent"), but most callers ignore
-                // it — surface the dead-entity case explicitly.
-                crate::anomaly!(
-                    self, crate::Severity::Warn, "World::remove",
-                    Some(entity), Some(std::any::type_name::<T>()),
-                    "no-op: component not removed (entity already despawned)"
-                );
-                return false;
-            }
+    /// Remove `component_id` from the live `entity`: its `on_replace`/`on_remove` hooks first,
+    /// while the value is still in place, then the move. `true` - the entity held the component
+    /// when called (the hooks may have taken it away themselves).
+    fn remove_by_id(&mut self, entity: Entity, component_id: ComponentId) -> bool {
+        if !self.holds(entity, component_id) {
+            return false;
+        }
+        if self.registry.any_flags() && self.registry.flags(component_id) & crate::component::REMOVE_HOOK_MASK != 0 {
+            self.run_before_hooks(entity, &[component_id], true);
+        }
+        // Read afresh: the hooks may have removed the component or despawned the entity.
+        let Some(location) = self.entities.get_location(entity) else {
+            return true;
         };
         if !self.archetypes[location.archetype_id.0 as usize].has_component(component_id) {
-            return false;
+            return true;
         }
         let new_arch_id =
             self.find_or_create_archetype_without(location.archetype_id, component_id);
@@ -2069,6 +2266,25 @@ impl World {
             self.flush_hooks();
         }
         true
+    }
+
+    pub fn remove<T: Component>(&mut self, entity: Entity) -> bool {
+        let component_id = match self.registry.get_id::<T>() {
+            Some(id) => id,
+            None => return false,
+        };
+        if self.entities.get_location(entity).is_none() {
+            // §0.2a: remove targeting a dead entity is a no-op. `false` is
+            // returned (as for "component absent"), but most callers ignore
+            // it — surface the dead-entity case explicitly.
+            crate::anomaly!(
+                self, crate::Severity::Warn, "World::remove",
+                Some(entity), Some(std::any::type_name::<T>()),
+                "no-op: component not removed (entity already despawned)"
+            );
+            return false;
+        }
+        self.remove_by_id(entity, component_id)
     }
 
     /// Remove an entity and ALL of its relations (as subject and as target).
@@ -2105,6 +2321,14 @@ impl World {
         while let Some(cur) = stack.pop() {
             if !self.entities.is_alive(cur) {
                 continue; // already removed by cascade via another path
+            }
+            if self.registry.any_flags() {
+                // `on_replace`/`on_remove` see the entity whole - alive, with its components and
+                // relations - before anything of it goes. Everything below reads afresh.
+                self.run_despawn_hooks(cur);
+                if !self.entities.is_alive(cur) {
+                    continue; // a hook despawned it
+                }
             }
 
             // ── Relations where cur is the target ──────────────
@@ -2159,9 +2383,8 @@ impl World {
             };
             let arch_idx = location.archetype_id.0 as usize;
 
-            // Notifications about the loss of ALL of the entity's components
-            // (on_remove / Removed<T>); hooks will see the entity already dead —
-            // after despawn.
+            // `Removed<T>` events for the loss of ALL of the entity's components (their
+            // `on_remove` hooks ran at the top of this iteration).
             if self.registry.any_flags() {
                 let ids: SmallVec<[ComponentId; 8]> = self.archetypes[arch_idx]
                     .component_ids
@@ -3450,9 +3673,16 @@ impl<'w> SystemContext<'w> {
     /// Resource `T`, read. CTX-READS: in a body that receives the context (a hand-written
     /// `AutoSystem`, `par_access`) `T` must be declared, or this panics naming it.
     #[inline]
+    #[track_caller]
     pub fn resource<T: Send + Sync + 'static>(&self) -> Res<'_, T> {
         self.check_read::<T>();
-        Res(self.world().resource::<T>())
+        // The change window is this system's own, as for its queries.
+        self.world().resource_in_window::<T>(self.last_run).unwrap_or_else(|| {
+            panic!(
+                "Resource `{}` not found. Did you forget insert_resource()?",
+                std::any::type_name::<T>()
+            )
+        })
     }
 
     /// Mutable resource access WITHOUT a declared-access check (F3.2). The scheduler
@@ -3476,7 +3706,7 @@ impl<'w> SystemContext<'w> {
                 .resources
                 .get_raw_parts::<T>()
                 .expect("resource_mut_unchecked: resource not found");
-            ResMut::from_raw_parts(ptr, tick, world.current_tick())
+            ResMut::from_raw_parts(ptr, tick, self.last_run, world.current_tick())
         }
     }
 
@@ -3484,7 +3714,7 @@ impl<'w> SystemContext<'w> {
     #[inline]
     pub fn try_resource<T: Send + Sync + 'static>(&self) -> Option<Res<'_, T>> {
         self.check_read::<T>();
-        self.world().try_resource::<T>().map(Res)
+        self.world().resource_in_window::<T>(self.last_run)
     }
 
     /// Fallible [`resource_mut_unchecked`](Self::resource_mut_unchecked) — same F3.2
@@ -3502,7 +3732,7 @@ impl<'w> SystemContext<'w> {
             world
                 .resources
                 .get_raw_parts::<T>()
-                .map(|(ptr, tick)| ResMut::from_raw_parts(ptr, tick, world.current_tick()))
+                .map(|(ptr, tick)| ResMut::from_raw_parts(ptr, tick, self.last_run, world.current_tick()))
         }
     }
 
@@ -3534,7 +3764,7 @@ impl<'w> SystemContext<'w> {
             let ptr = self
                 .world()
                 .event_queue_ptr::<T>()
-                .expect("event_reader_unchecked: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventReader::new(&mut *ptr)
         }
     }
@@ -3558,7 +3788,7 @@ impl<'w> SystemContext<'w> {
             let ptr = self
                 .world()
                 .event_queue_ptr::<T>()
-                .expect("event_reader: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             let events = &mut *ptr;
             let c = match *cursor {
                 Some(c) => c,
@@ -3625,7 +3855,7 @@ impl<'w> SystemContext<'w> {
             let ptr = self
                 .world()
                 .event_queue_ptr::<T>()
-                .expect("event_writer_unchecked: event type not registered");
+                .unwrap_or_else(|| crate::events::event_type_not_registered::<T>());
             EventWriter::from_ptr(ptr)
         }
     }
@@ -6116,23 +6346,27 @@ mod hooks_and_added_tests {
     }
 
     #[test]
-    fn on_remove_fires_for_remove_and_despawn_with_dead_entity() {
+    fn on_remove_fires_for_remove_and_despawn_before_the_value_goes() {
         let mut world = log_world();
         world.on_remove::<Hp>(|w, e| {
             let alive = w.is_alive(e);
+            let value = w.get::<Hp>(e).map(|hp| hp.0);
             let mut log = w.resource_mut::<HookLog>();
             log.removed.push(e);
             log.removed_alive.push(alive);
+            log.markers.extend(value);
         });
 
         let a = world.spawn((Hp(1),));
-        world.remove::<Hp>(a); // remove: entity is alive
+        world.remove::<Hp>(a);
         let b = world.spawn((Hp(2),));
-        world.despawn(b); // despawn: entity is dead
+        world.despawn(b);
 
         let log = world.resource::<HookLog>();
         assert_eq!(log.removed, vec![a, b]);
-        assert_eq!(log.removed_alive, vec![true, false]);
+        assert_eq!(log.removed_alive, vec![true, true], "a despawned entity is alive in its hooks");
+        assert_eq!(log.markers, vec![1, 2], "the hook reads the value it is losing");
+        assert!(!world.has_component::<Hp>(a) && !world.is_alive(b));
     }
 
     #[test]

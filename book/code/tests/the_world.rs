@@ -88,26 +88,66 @@ fn one_hook_per_component() {
     world.on_add::<Player>(give_health);
 }
 
-struct AliveInHook(Vec<bool>);
+struct LastHealth(Vec<(bool, u32)>);
 
-fn sees_it_gone(world: &mut World, player: Entity) {
-    assert!(!world.has_component::<Player>(player));
+fn sees_it_still_there(world: &mut World, player: Entity) {
+    assert!(world.has_component::<Player>(player));
     let alive = world.is_alive(player);
-    world.resource_mut::<AliveInHook>().0.push(alive);
+    let health = world.get::<Health>(player).unwrap().0;
+    world.resource_mut::<LastHealth>().0.push((alive, health));
 }
 
 #[test]
-fn on_remove_runs_after_the_component_is_gone() {
+fn on_remove_runs_while_the_component_is_still_there() {
     let mut world = World::new();
-    world.insert_resource(AliveInHook(Vec::new()));
-    world.on_remove::<Player>(sees_it_gone);
+    world.insert_resource(LastHealth(Vec::new()));
+    world.on_remove::<Player>(sees_it_still_there);
     let a = world.spawn((Player, Health(1)));
-    let b = world.spawn(Player);
+    let b = world.spawn((Player, Health(2)));
     world.remove::<Player>(a);
-    assert!(world.is_alive(a), "remove keeps the entity");
+    assert!(world.is_alive(a) && !world.has_component::<Player>(a));
     world.despawn(b);
-    // Removed: the entity lives on. Despawned: it is already dead in the hook.
-    assert_eq!(world.resource::<AliveInHook>().0, vec![true, false]);
+    assert!(!world.is_alive(b));
+    // Removed or despawned, the hook ran first: the entity alive, the components readable.
+    assert_eq!(world.resource::<LastHealth>().0, vec![(true, 1), (true, 2)]);
+}
+
+// ANCHOR: index
+#[derive(Component)]
+struct Name(&'static str);
+
+#[derive(Default)]
+struct ByName(std::collections::HashMap<&'static str, Entity>);
+
+/// A value of `Name` was written - by a spawn, an insert, or an insert over the old name.
+fn index_name(world: &mut World, entity: Entity) {
+    let name = world.get::<Name>(entity).unwrap().0;
+    world.resource_mut::<ByName>().0.insert(name, entity);
+}
+
+/// A value of `Name` is about to go - overwritten, removed or despawned. It is still readable.
+fn unindex_name(world: &mut World, entity: Entity) {
+    let name = world.get::<Name>(entity).unwrap().0;
+    world.resource_mut::<ByName>().0.remove(name);
+}
+// ANCHOR_END: index
+
+#[test]
+fn an_index_follows_the_value() {
+    // ANCHOR: index_use
+    let mut world = World::new();
+    world.insert_resource(ByName::default());
+    world.on_insert::<Name>(index_name);
+    world.on_replace::<Name>(unindex_name);
+
+    let ship = world.spawn(Name("Nautilus"));
+    world.insert(ship, Name("Argo")); // a rename: on_replace sees the old name, on_insert the new
+    assert_eq!(world.resource::<ByName>().0.get("Argo"), Some(&ship));
+    assert!(!world.resource::<ByName>().0.contains_key("Nautilus"));
+
+    world.despawn(ship);
+    assert!(world.resource::<ByName>().0.is_empty());
+    // ANCHOR_END: index_use
 }
 
 #[test]

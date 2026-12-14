@@ -225,6 +225,11 @@ pub(crate) fn collect_matching_entities(
 
 // ── QueryIteratorState ─────────────────────────────────────────
 
+/// The row an auto-committing query iterator yielded last and has not committed yet. Shared by
+/// the iterator, the `__close` of its `for` loop and the [`ScriptContext`]'s list of open rows,
+/// so whichever comes first commits it and the others find the slot empty.
+pub(crate) type PendingRow = Rc<RefCell<Option<mlua::Table>>>;
+
 struct IterState {
     /// Matching entities, snapshotted at `query()` time (in iteration order).
     entities: Vec<Entity>,
@@ -232,8 +237,10 @@ struct IterState {
     /// `_meta.writes` set on each `next()`.
     descs: Vec<QueryDesc>,
     cursor: usize,
-    /// The previously yielded table — auto-committed on the next `next()`.
-    pending: Option<mlua::Table>,
+    /// With auto-commit on, the row yielded last - committed on the next `next()`, when the
+    /// `for` loop ends, or at the end of the run (see [`create_query_iter`]). `None` with
+    /// auto-commit off.
+    pending: Option<PendingRow>,
 }
 
 // ── Building the entity table ──────────────────────────────────
@@ -455,29 +462,81 @@ pub(crate) fn commit_entity_table(
 
 // ── Creating the Lua iterator factory ──────────────────────────
 
-pub(crate) fn create_query_iter_fn(
+/// What `query()` returns to Lua: the iterator function and, with auto-commit on, the closing
+/// value of the generic `for` (Lua 5.4: `for e in f, s, c, closing do`).
+pub(crate) type QueryIter = (mlua::Function, mlua::Value, mlua::Value, mlua::Value);
+
+/// The entity id stored in a row table's `_meta`, for messages.
+fn row_entity_id(table: &mlua::Table) -> String {
+    table
+        .get::<mlua::Table>("_meta")
+        .and_then(|m| m.get::<String>("entity"))
+        .unwrap_or_else(|_| "?".to_owned())
+}
+
+/// Build the iterator `query()` returns.
+///
+/// With `auto_commit`, the row yielded last is committed exactly once, at the first of:
+/// - the next call of the iterator (the loop moves on, or ends normally);
+/// - the end of the `for` loop that iterates it, however the loop ends - `break`, `return`,
+///   `goto` out of it. The fourth value returned is the loop's closing value, whose `__close`
+///   commits the row. When the loop ends by an error, the row whose body raised is NOT
+///   committed - it did not finish - and a warning names it;
+/// - the end of the run (`ScriptEngine::run` or the script system's run), for an iterator called
+///   by hand outside a `for` loop - see [`flush_open_rows`]. `open_rows` is the context's list
+///   the row slot is registered in.
+pub(crate) fn create_query_iter(
     lua: &mlua::Lua,
     entities: Vec<Entity>,
     descs: Vec<QueryDesc>,
-) -> mlua::Result<mlua::Function> {
+    auto_commit: bool,
+    open_rows: &mut Vec<PendingRow>,
+) -> mlua::Result<QueryIter> {
+    let pending: Option<PendingRow> = auto_commit.then(|| Rc::new(RefCell::new(None)));
     let state = Rc::new(RefCell::new(IterState {
         entities,
         descs,
         cursor:  0,
-        pending: None,
+        pending: pending.clone(),
     }));
 
-    lua.create_function(move |lua, ()| {
+    let closing = match &pending {
+        None => mlua::Value::Nil,
+        Some(slot) => {
+            open_rows.push(slot.clone());
+            let slot = slot.clone();
+            let close = lua.create_function(move |lua, (_closing, err): (mlua::Value, mlua::Value)| {
+                let Some(table) = slot.borrow_mut().take() else { return Ok(()) };
+                if !err.is_nil() {
+                    log::warn!(
+                        "auto-commit: the loop body raised an error, so the writes of entity {} were not committed",
+                        row_entity_id(&table)
+                    );
+                    return Ok(());
+                }
+                let ctx = lua.app_data_ref::<Rc<RefCell<ScriptContext>>>()
+                    .ok_or_else(|| mlua::Error::runtime("no ScriptContext in Lua app data"))?;
+                let ctx_ref = ctx.borrow();
+                commit_entity_table(&ctx_ref, &table)
+            })?;
+            let meta = lua.create_table()?;
+            meta.set("__close", close)?;
+            let closing = lua.create_table()?;
+            closing.set_metatable(Some(meta));
+            mlua::Value::Table(closing)
+        }
+    };
+
+    let next = lua.create_function(move |lua, ()| {
         let mut st = state.borrow_mut();
 
-        // Auto-commit the previous entity (if enabled).
-        if let Some(table) = st.pending.take() {
+        // Auto-commit the row yielded last: the loop moved on.
+        let previous = st.pending.as_ref().and_then(|slot| slot.borrow_mut().take());
+        if let Some(table) = previous {
             let ctx = lua.app_data_ref::<Rc<RefCell<ScriptContext>>>()
                 .ok_or_else(|| mlua::Error::runtime("no ScriptContext in Lua app data"))?;
             let ctx_ref = ctx.borrow();
-            if ctx_ref.auto_commit {
-                commit_entity_table(&ctx_ref, &table)?;
-            }
+            commit_entity_table(&ctx_ref, &table)?;
         }
 
         loop {
@@ -494,14 +553,35 @@ pub(crate) fn create_query_iter_fn(
 
             match build_entity_table(lua, world, &ctx_ref, entity, &st.descs)? {
                 Some(table) => {
-                    // Store for auto-commit on the next call.
-                    st.pending = Some(table.clone());
+                    if let Some(slot) = &st.pending {
+                        *slot.borrow_mut() = Some(table.clone());
+                    }
                     return Ok(mlua::Value::Table(table));
                 }
                 None => continue, // entity no longer matches — skip it.
             }
         }
-    })
+    })?;
+    Ok((next, mlua::Value::Nil, mlua::Value::Nil, closing))
+}
+
+/// Commit the rows auto-committing iterators still hold at the end of a run: the iterators
+/// called by hand and left before their end (a `for` loop commits its own). `script_failed`:
+/// the run ended by an error - then the rows are not committed, and a warning names each.
+pub(crate) fn flush_open_rows(ctx: &RefCell<ScriptContext>, script_failed: bool) {
+    let rows = std::mem::take(&mut ctx.borrow_mut().open_rows);
+    let ctx = ctx.borrow();
+    for slot in rows {
+        let Some(table) = slot.borrow_mut().take() else { continue };
+        if script_failed {
+            log::warn!(
+                "auto-commit: the script raised an error, so the writes of entity {} were not committed",
+                row_entity_id(&table)
+            );
+        } else if let Err(e) = commit_entity_table(&ctx, &table) {
+            log::warn!("auto-commit: entity {}: {}", row_entity_id(&table), e);
+        }
+    }
 }
 
 #[cfg(test)]

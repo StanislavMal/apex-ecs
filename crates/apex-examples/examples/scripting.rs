@@ -1,186 +1,170 @@
-//! apex-examples: Lua scripting integration
+//! Gameplay written in Lua: a script declares systems with `system{}`, and the scheduler runs
+//! them every frame like Rust systems. Components of any shape reach Lua as tables: a `Vec` as an
+//! array, a `HashMap` as a table by key, an enum without data as a set of constants.
 //!
-//! Demonstrates:
-//! - `#[derive(Scriptable)]` — registering components for scripts
-//! - `ScriptEngine::register_component::<T>()` — hooking into the engine
-//! - `ScriptEngine::load_script_str()` — inline scripts
-//! - `ScriptEngine::with_dir()` — loading from files + hot reload
-//! - Game loop with `poll_hot_reload()` + `run()`
-//! - Vec, HashMap, C-like enum in components
-//!
-//! Run:
-//!   cargo run -p apex-examples --example scripting
+//! Run: cargo run -p apex-examples --example scripting
 
 use std::collections::HashMap;
+
 use apex_core::prelude::*;
+use apex_scheduler::Scheduler;
 use apex_scripting::{ScriptEngine, Scriptable, WorldScriptingExt};
 
-// ── Components ──────────────────────────────────────────────────────────────
-//
-// #[derive(Scriptable)] generates a ScriptableRegistrar:
-//   - Position.new(x, y) constructor in Lua
-//   - query({"Read:Position"}) recognizes the component
-//   - entity.position.x is read/written through a Lua table
-//   - Vec<T> → Lua table, HashMap<String, V> → Lua table
-//   - C-like enum → namespace table (TileKind.Floor = 0)
+#[derive(Component, Scriptable, Clone, Debug, PartialEq)]
+struct Name(String); // one unnamed field: `name._value` in Lua
 
-#[derive(Component, Clone, Copy, Debug, Scriptable)]
-struct Position { x: f32, y: f32 }
-
-#[derive(Component, Clone, Copy, Debug, Scriptable)]
-struct Velocity { x: f32, y: f32 }
-
-#[derive(Component, Clone, Copy, Debug, Scriptable)]
-struct Health { current: f32, max: f32 }
-
-// Component with Vec<String> — converted to a Lua table
-#[derive(Component, Clone, Debug, Scriptable)]
-struct Tags {
-    list: Vec<String>,
+#[derive(Component, Scriptable, Clone, Debug, PartialEq)]
+struct Position {
+    x: f32,
+    y: f32,
 }
 
-// Component with HashMap<String, f32> — converted to a Lua table
-#[derive(Component, Clone, Debug, Scriptable)]
-struct Stats {
-    values: HashMap<String, f32>,
+#[derive(Component, Scriptable, Clone, Debug, PartialEq)]
+struct Velocity {
+    x: f32,
+    y: f32,
 }
 
-// C-like enum — converted to a Lua namespace table
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Scriptable)]
-enum TileKind { Floor, Wall, Water }
+#[derive(Component, Scriptable, Clone, Debug, PartialEq)]
+struct Health {
+    current: f32,
+    max: f32,
+}
 
-// ── Script ──────────────────────────────────────────────────────────────────
+/// What a unit carries: a list of items and the ammunition of each kind.
+#[derive(Component, Scriptable, Clone, Debug, PartialEq)]
+struct Pack {
+    items: Vec<String>,
+    ammo: HashMap<String, i32>,
+}
 
-const GAME_SCRIPT: &str = r#"
-function run()
-    local dt = delta_time()
+#[derive(Component, Scriptable, Clone, Copy, Debug, PartialEq)]
+enum Mood {
+    Calm,
+    Fleeing,
+}
 
-    -- Movement: Position += Velocity * dt
-    for entity in query({"Read:Velocity", "Write:Position"}) do
-        entity.position.x = entity.position.x + entity.velocity.x * dt
-        entity.position.y = entity.position.y + entity.velocity.y * dt
-        commit(entity)
-    end
-
-    -- Damage over HP
-    for entity in query({"Write:Health"}) do
-        entity.health.current = entity.health.current - 0.5 * dt
-        commit(entity)
-    end
-
-    -- Reading Vec<String> from the Tags component
-    for entity in query({"Read:Tags"}) do
-        print("Entity " .. entity.entity .. " tags: " .. tostring(entity.tags.list))
-    end
-
-    -- Reading HashMap<String, f32> from the Stats component
-    for entity in query({"Read:Stats"}) do
-        if entity.stats.values["hp"] > 50.0 then
-            print("Entity " .. entity.entity .. " has high HP")
+const GAMEPLAY: &str = r#"
+system{
+    name  = "movement",
+    query = {"Read:Velocity", "Write:Position"},
+    fn = function()
+        for e in query({"Read:Velocity", "Write:Position"}) do
+            e.position.x = e.position.x + e.velocity.x * delta_time()
+            e.position.y = e.position.y + e.velocity.y * delta_time()
+            commit(e) -- a written value goes back to the world only when committed
         end
-    end
+    end,
+}
 
-    -- Comparing a C-like enum (TileKind = namespace table)
-    for entity in query({"Read:TileKind"}) do
-        if entity.tilekind == TileKind.Wall then
-            print("Entity " .. entity.entity .. " is a wall")
+-- Poison drains every unit. A unit at zero is removed and a recruit takes its place.
+system{
+    name  = "poison",
+    query = {"Read:Name", "Write:Health"},
+    fn = function()
+        for e in query({"Read:Name", "Write:Health"}) do
+            e.health.current = e.health.current - 40 * delta_time()
+            if e.health.current > 0 then
+                commit(e)
+            else
+                despawn(e.entity)
+                spawn_entity({
+                    name     = Name.new("Recruit of " .. e.name._value),
+                    position = Position.new(0, 0),
+                    health   = Health.new(100, 100),
+                    pack     = Pack.new({"spear"}, {}),
+                    mood     = Mood.Calm,
+                })
+            end
         end
-    end
+    end,
+}
 
-    -- Spawn if there are few entities
-    if entity_count() < 5 then
-        spawn_entity({
-            position = Position.new(0.0, 0.0),
-            velocity = Velocity.new(1.0, 0.5),
-            health   = Health.new(100.0, 100.0),
-            tags     = Tags.new({"enemy", "boss"}),
-            stats    = Stats.new({ hp = 100.0, mp = 50.0 }),
-            tilekind = TileKind.Floor,
-        })
-        print("Spawned entity, total: " .. entity_count())
-    end
-
-    -- Despawn the dead
-    for entity in query({"Read:Health"}) do
-        if entity.health.current <= 0.0 then
-            despawn(entity.entity)
+-- A unit below half health flees: it drops the last item of its pack and all its arrows.
+system{
+    name  = "morale",
+    query = {"Read:Health", "Write:Mood", "Write:Pack"},
+    fn = function()
+        for e in query({"Read:Health", "Write:Mood", "Write:Pack"}) do
+            if e.mood == Mood.Calm and e.health.current < e.health.max / 2 then
+                e.mood = Mood.Fleeing
+                table.remove(e.pack.items)
+                e.pack.ammo["arrows"] = 0
+                commit(e)
+            end
         end
-    end
-end
+    end,
+}
 "#;
 
 fn main() {
-    // Simple stderr logger for clarity
-    env_logger::Builder::from_default_env()
-        .filter_level(log::LevelFilter::Info)
-        .init();
-
-    println!("=== Apex ECS — Lua Scripting ===\n");
-
-    // ── World + ScriptEngine ────────────────────────────────────
+    // A Lua system that fails logs its error and the frame goes on: keep a logger to see it.
+    env_logger::Builder::new().filter_level(log::LevelFilter::Info).init();
 
     let mut world = World::new();
     let mut engine = ScriptEngine::new();
-
-    // Single registration: both in the ECS and in the ScriptEngine
+    world.register_scriptable::<Name>(&mut engine);
     world.register_scriptable::<Position>(&mut engine);
     world.register_scriptable::<Velocity>(&mut engine);
     world.register_scriptable::<Health>(&mut engine);
-    world.register_scriptable::<Tags>(&mut engine);
-    world.register_scriptable::<Stats>(&mut engine);
-    world.register_scriptable::<TileKind>(&mut engine);
+    world.register_scriptable::<Pack>(&mut engine);
+    world.register_scriptable::<Mood>(&mut engine);
 
-    // Create a few entities manually
-    world.spawn((
-        Position { x: 0.0,  y: 0.0 },
-        Velocity { x: 1.0,  y: 0.5 },
-        Health   { current: 100.0, max: 100.0 },
+    let archer = world.spawn((
+        Name("Archer".into()),
+        Position { x: 0.0, y: 0.0 },
+        Velocity { x: 2.0, y: 0.0 },
+        Health { current: 100.0, max: 100.0 },
+        Pack {
+            items: vec!["bread".into(), "bow".into()],
+            ammo: HashMap::from([("arrows".into(), 12), ("bolts".into(), 4)]),
+        },
+        Mood::Calm,
     ));
-    world.spawn((
-        Position { x: 5.0,  y: 2.0 },
-        Velocity { x: -0.5, y: 1.0 },
-        Health   { current: 50.0,  max: 50.0  },
+    let scout = world.spawn((
+        Name("Scout".into()),
+        Position { x: 5.0, y: 5.0 },
+        Velocity { x: 0.0, y: -1.0 },
+        Health { current: 30.0, max: 30.0 },
+        Pack { items: vec!["map".into()], ammo: HashMap::new() },
+        Mood::Calm,
     ));
 
-    println!("Initial entity count: {}", world.entity_count());
+    engine.load_script_str("gameplay", GAMEPLAY).expect("the script compiles");
+    let mut scheduler = Scheduler::new();
+    engine.register_systems(&mut scheduler); // each system{} becomes a system of Update
 
-    // Load the inline script
-    engine.set_auto_commit(true);
-    engine.load_script_str("game", GAME_SCRIPT)
-        .expect("script compilation error");
+    for frame in 1..=3 {
+        engine.set_delta_time(0.5); // what delta_time() returns this frame
+        scheduler.run(&mut world);
 
-    println!("Scripts loaded: {:?}", engine.script_names().collect::<Vec<_>>());
-    println!("Active script: '{}'", engine.active_script());
-
-    // ── Game loop (5 ticks) ───────────────────────────────────────
-
-    for tick in 1..=5 {
-        println!("\n--- Tick {} ---", tick);
-
-        // In a real game: engine.poll_hot_reload();
-        engine.run(0.016, &mut world);
-        world.tick();
-
-        println!("Entities after tick: {}", world.entity_count());
+        // Spawns and despawns from Lua are deferred like commands: applied when the stage ends.
+        world.query::<(&Name, &Health, &Mood, &Position, &Pack)>().for_each(
+            |_, (name, health, mood, position, pack)| {
+                println!(
+                    "frame {frame}: {:<17} {:>3} hp  {:<7}  at ({}, {})  carries {:?}, {} arrows",
+                    name.0,
+                    health.current,
+                    format!("{mood:?}"),
+                    position.x,
+                    position.y,
+                    pack.items,
+                    pack.ammo.get("arrows").copied().unwrap_or(0),
+                );
+            },
+        );
     }
 
-    // ── Variant B: hot reload from a directory ───────────────────
-    //
-    // In a real game:
-    //
-    //   let mut engine = ScriptEngine::with_dir(Path::new("scripts/"));
-    //   engine.register_component::<Position>(&world);
-    //   engine.load_scripts().expect("script loading error");
-    //
-    //   loop {
-    //       engine.poll_hot_reload();          // checks for file changes
-    //       engine.run(dt, &mut world);        // runs function run()
-    //       world.tick();
-    //   }
-    //
-    // When a .lua file is saved in the editor, the script is reloaded
-    // automatically without restarting the game.
+    assert!(!world.is_alive(scout)); // poisoned to death on frame 2
+    let names = world.query::<(Entity, &Name)>();
+    let (recruit, _) = names.iter().find(|(_, n)| n.0 == "Recruit of Scout").expect("a recruit");
+    assert_eq!(world.get::<Health>(recruit).unwrap().current, 80.0); // one frame of poison
 
-    println!("\n=== Done ===");
-    println!("Final entity count: {}", world.entity_count());
+    assert_eq!(world.get::<Position>(archer), Some(&Position { x: 3.0, y: 0.0 }));
+    assert_eq!(world.get::<Health>(archer).unwrap().current, 40.0);
+    assert_eq!(world.get::<Mood>(archer), Some(&Mood::Fleeing));
+    let pack = world.get::<Pack>(archer).unwrap();
+    assert_eq!(pack.items, ["bread"]);
+    assert_eq!(pack.ammo["arrows"], 0);
+    assert_eq!(pack.ammo["bolts"], 4); // the rest of the table comes back untouched
 }

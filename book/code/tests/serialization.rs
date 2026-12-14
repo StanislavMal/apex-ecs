@@ -408,6 +408,51 @@ fn prefabs() {
     // ANCHOR_END: prefab
 }
 
+// ANCHOR: prefab_param
+struct OrcHealth; // a template parameter that sets a prefab's component
+
+impl TemplateParam for OrcHealth {
+    type Value = Health;
+    fn component_type_name() -> &'static str {
+        std::any::type_name::<Health>() // "serialization::Health", as the prefab writes it
+    }
+}
+// ANCHOR_END: prefab_param
+
+#[test]
+fn prefab_parameters() {
+    let mut world = schema().new_world();
+    let mut prefabs = PrefabLoader::new();
+    let orc = prefabs
+        .load_json(
+            r#"{
+                "name": "Orc",
+                "components": [
+                    { "type_name": "serialization::Name",   "value": "Orc" },
+                    { "type_name": "serialization::Health", "value": { "hp": 30 } }
+                ],
+                "children": [
+                    { "name": "Shield", "components": [
+                        { "type_name": "serialization::Health", "value": { "hp": 5 } }
+                    ] }
+                ]
+            }"#,
+        )
+        .unwrap()
+        .clone();
+    // ANCHOR: prefab_param_run
+    let params = TemplateParams::new().set::<OrcHealth>(Health { hp: 60 });
+    let chief = prefabs.instantiate(&mut world, &orc, &[], None, Some(&params)).unwrap();
+    assert_eq!(world.get::<Health>(chief), Some(&Health { hp: 60 }));
+    let shield = world.targets_of(ChildOf, chief).next().unwrap();
+    assert_eq!(world.get::<Health>(shield), Some(&Health { hp: 5 })); // the root only
+
+    world.register_template("orc", orc); // a prefab is a template too
+    let boss = world.spawn_template_with("orc", &params).unwrap();
+    assert_eq!(world.get::<Health>(boss), Some(&Health { hp: 60 }));
+    // ANCHOR_END: prefab_param_run
+}
+
 #[test]
 fn prefab_from_the_world() {
     let world = ship_world();

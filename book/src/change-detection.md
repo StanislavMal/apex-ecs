@@ -72,7 +72,8 @@ some other component, is neither:
 
 Removal leaves nothing to query. To react to it, ask the world to record it -
 `world.track_removals::<T>()` - and read the `Removed<T>` events; the *Events* chapter covers them.
-The `on_remove` hook from *The world* is the other way.
+The `on_remove` hook from *The world* is the other way: it runs before the value goes, and can
+read it.
 
 ## Any of several
 
@@ -127,6 +128,31 @@ change once, including one made late in the previous frame, after it had already
 ```rust
 {{#include ../code/tests/change_detection.rs:condition}}
 ```
+
+## Resources
+
+A resource has the same two ticks as a component: when it was added, and when it was last written.
+Its `Res<T>` answers `is_changed()` and `is_added()` in the system's own window, as the system's
+queries do - the *Resources* chapter shows them. Inserting over a present resource replaces the
+value: a change, not an addition.
+
+A run condition asks the same with `resource_changed::<T>()`, `resource_exists_and_changed::<T>()`
+(`false` while there is no `T`, where `resource_changed` panics) and `resource_added::<T>()`, from
+`apex_scheduler::conditions`. They declare that they read `T`, and each sees a write once, in the
+condition's own window:
+
+```rust
+{{#include ../code/tests/change_detection.rs:resource_condition}}
+```
+
+An exclusive system, or a condition written as a closure, asks the world, which measures from the
+same window as `world.query`:
+
+```rust
+{{#include ../code/tests/change_detection.rs:resource_exclusive}}
+```
+
+## Outside the scheduler
 
 Outside the scheduler, `world.query` and `Query::new` start at the end of the last frame:
 

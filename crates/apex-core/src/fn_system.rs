@@ -11,15 +11,18 @@
 //! ```
 //!
 //! Parameters are user types with Bevy semantics (see the `SystemParam` impls
-//! in [`system_param`](crate::system_param)): `Res<T>` / `ResMut<T>` /
-//! `Query<Q>` / `CachedQuery<Q>` / `EventReader<E>` / `EventWriter<E>` /
-//! `&mut Commands`. ⚠ Unlike `system!`, here `Res<T>` is a resource, and
-//! `&T` components live INSIDE `Query<…>` — the macro's "`&T` = resource" trap
-//! is absent on the plain-fn path.
+//! in [`system_param`](crate::system_param)): `Res<T>` / `ResMut<T>` (and
+//! `Option<Res<T>>` / `Option<ResMut<T>>` for a resource that may be absent) /
+//! `Query<Q, F>` / `Single<Q, F>` (and `Option<Single<Q, F>>`) /
+//! `EventReader<E>` (`RemovedComponents<T>`) / `EventWriter<E>` /
+//! `&mut Commands` / `Related<R>`. Components are read through `Query<…>`; a
+//! bare `&T` is not a parameter.
 //!
 //! Access is inferred statically (merging the parameters' accesses), and the
-//! system name comes from the function name. `system!` remains a dialect
-//! (stateful systems are more convenient there with Bevy's `Local<T>`).
+//! system name comes from the function name. There is no `Local<T>` parameter:
+//! a system that keeps state between runs is a closure that owns it (a `move`
+//! closure - the scheduler runs a closure with captures as one task, never
+//! split by rows), or a `system!` struct whose fields are the state.
 //!
 //! The implementation is the classic Bevy "double Fn-bound" pattern: the
 //! function must be callable both with the declared parameter types and with

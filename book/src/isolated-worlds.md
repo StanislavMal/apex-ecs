@@ -21,7 +21,8 @@ An `IsolatedWorld` is a `World` and a `Scheduler` together:
 {{#include ../code/tests/isolated_worlds.rs:own_world_run}}
 ```
 
-`tick` advances the world's tick and runs the scheduler once. Nothing is shared with any other
+`tick` runs the scheduler once over the world - one frame, with the world's tick advancing as under
+`Scheduler::run`, so `Changed` and `Added` work as anywhere else. Nothing is shared with any other
 world: its own entities, resources, events and systems. The two worlds' schedulers know nothing of
 each other, so nothing orders a system of one before a system of the other.
 
@@ -44,6 +45,28 @@ Messages wait in the bridge until the other side applies them, so the sender nev
 other world while it runs. Apply them at a moment of your choice - typically at the start of each
 frame, before `tick`: an event that arrives this way is read by the systems of the next frame, like
 any event sent from outside the systems (chapter *Events*).
+
+## Sending from systems
+
+A `WorldBridge` end is driven from outside the worlds: `apply_incoming` needs the world mutably, so
+the end cannot also be a resource of that world for its systems to send through. A
+`CloneableBridge` end can: its clones share the same queues. `CloneableBridge::pair()` makes two
+ends, each sending to the other. Each world keeps its end as a resource; systems send through
+`Res<CloneableBridge>`, and the exclusive system `sync_bridge_cloneable`, in the scheduler of the
+world that receives, applies what has arrived:
+
+```rust
+{{#include ../code/tests/isolated_worlds.rs:resource_types}}
+```
+
+```rust
+{{#include ../code/tests/isolated_worlds.rs:resource}}
+```
+
+Run `sync_bridge_cloneable` in `First`, so the systems of the same frame read what arrived. A
+world holds one `CloneableBridge` resource, so one such bridge per world; `pair_with_config` takes
+the same `BridgeConfig` as `WorldBridge::with_config`, and the ends have the same `send_event`,
+`register_event` and `stats`.
 
 ## Typed events
 

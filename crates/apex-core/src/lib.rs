@@ -150,8 +150,12 @@ pub fn default<T: Default>() -> T {
 }
 
 pub mod prelude {
-    // Golden-path contract only. Advanced / internal / macro-level markers are
-    // reached by explicit path (see docs/CONVENTIONS.md §2).
+    // The golden path plus the first-class way of writing a system by hand: the
+    // `AutoSystem`/`ExclusiveSystem` traits with their `SystemContext` and the
+    // `type Resources`/`type Events` markers (`ResRead`/`ResWrite`, `Listen`/`Emit`).
+    // Nothing here needs `unsafe` to use. Advanced / internal names - among them the
+    // `QueryParam`/`CommandsParam` markers, reachable only through the unsafe
+    // `SystemParam::fetch` - are reached by explicit path (docs/CONVENTIONS.md §2).
     pub use crate::default;
     pub use crate::commands::Commands;
     pub use crate::component::{Component as ComponentTrait, Serializable, Tick};
@@ -166,8 +170,8 @@ pub mod prelude {
     pub use crate::relations::{ChildOf, Owns, RelationKind, Related};
     pub use crate::system;
     pub use crate::system_param::{
-        AutoSystem, CommandsParam, Emit, EventReader, EventWriter, ExclusiveSystem, Listen,
-        QueryParam, RemovedComponents, Res, ResMut, ResRead, ResWrite, SystemParam,
+        AutoSystem, Emit, EventReader, EventWriter, ExclusiveSystem, Listen, RemovedComponents,
+        Res, ResMut, ResRead, ResWrite, SystemParam,
     };
     pub use crate::template::{EntityTemplate, TemplateParam, TemplateParams};
     pub use crate::world::{Bundle, QueryState, SystemContext, World};

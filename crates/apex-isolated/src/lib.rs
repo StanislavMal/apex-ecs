@@ -160,19 +160,30 @@ fn send_with_policy(
 // WorldBridge
 // ---------------------------------------------------------------------------
 
-/// A bidirectional communication channel between an [`IsolatedWorld`] and the main [`World`].
+type EventHandler = Box<dyn Fn(&[u8], &mut World) + Send + Sync>;
+
+/// One end of a bidirectional channel between an [`IsolatedWorld`] and the main [`World`].
 ///
-/// Uses a lock-free queue (`crossbeam::channel`) to pass events.
+/// Uses a lock-free queue (`crossbeam::channel`) to pass events. [`WorldBridge::new`] makes
+/// two ends; each sends to the other, and `apply_incoming` on an end runs what the other end
+/// sent. An end is used from outside the worlds; for an end that systems send through, see
+/// [`CloneableBridge`].
 ///
 /// # Creation
 ///
-/// ```ignore
-/// let (to_sub, from_sub) = WorldBridge::new();
-/// // to_sub   — sends into the IsolatedWorld
-/// // from_sub — receives from the IsolatedWorld
 /// ```
-type EventHandler = Box<dyn Fn(&[u8], &mut World) + Send + Sync>;
-
+/// use apex_core::World;
+/// use apex_isolated::WorldBridge;
+///
+/// let (main_end, sim_end) = WorldBridge::new();
+/// main_end.send_action(Box::new(|sim: &mut World| {
+///     sim.spawn(());
+/// }));
+///
+/// let mut sim = World::new();
+/// sim_end.apply_incoming(&mut sim); // runs what `main_end` sent
+/// assert_eq!(sim.entity_count(), 1);
+/// ```
 pub struct WorldBridge {
     /// Events from the main world into the IsolatedWorld.
     inbound: crossbeam_channel::Sender<BridgeEvent>,
@@ -344,10 +355,23 @@ impl WorldBridge {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
+/// use apex_core::prelude::*;
+/// use apex_isolated::IsolatedWorld;
+/// use apex_scheduler::StageLabel;
+///
+/// #[derive(Default)]
+/// struct Steps(u32);
+///
+/// fn step(mut steps: ResMut<Steps>) {
+///     steps.0 += 1;
+/// }
+///
 /// let mut iso = IsolatedWorld::new();
-/// iso.scheduler_mut().add_system("my_sys", my_system);
+/// iso.world_mut().insert_resource(Steps::default());
+/// iso.scheduler_mut().add_systems(StageLabel::Update, step);
 /// iso.tick();
+/// assert_eq!(iso.read_resource::<Steps>().unwrap().0, 1);
 /// ```
 pub struct IsolatedWorld {
     world: World,
@@ -423,12 +447,17 @@ impl IsolatedWorld {
         &mut self.scheduler
     }
 
-    /// Perform a single tick: tick() → scheduler.run().
+    /// Run one frame: the scheduler runs once over this world.
     ///
-    /// `compile` is called explicitly to log the error gracefully (otherwise `run`
-    /// panics); the systems→archetypes mapping is recomputed by `run` itself on each call.
+    /// The world's tick advances exactly as under a plain `Scheduler::run` (it opens a
+    /// change-detection window per stage and advances the tick at the frame boundary), so
+    /// `Changed<T>` and `Added<T>` behave in an isolated world as in any other.
+    ///
+    /// `compile` is called first so that a schedule error (a cycle, an unknown name in
+    /// `.before`/`.after`) is logged and the frame skipped instead of panicking inside `run`.
+    /// It rebuilds the plan only when systems were added or removed since the last compile;
+    /// otherwise it returns at once.
     pub fn tick(&mut self) {
-        self.world.tick();
         if let Err(e) = self.scheduler.compile() {
             log::error!("IsolatedWorld::tick — scheduler compile error: {e}");
             return;
@@ -457,48 +486,109 @@ impl Default for IsolatedWorld {
 // CloneableBridge
 // ---------------------------------------------------------------------------
 
-/// A cloneable wrapper over WorldBridge channels for storing in resources.
+/// One end of a bridge that can live in a world as a resource.
 ///
-/// `WorldBridge` does not implement `Clone`, but its internal channels
-/// (`crossbeam_channel::Sender`/`Receiver`) are cloneable.
-/// This wrapper is suitable for storing in `Resources`.
+/// A [`WorldBridge`] end is used from outside the worlds: the code that runs the frames calls
+/// `apply_incoming(&mut world)`, which it cannot do while the same end is a resource of that
+/// world. A `CloneableBridge` end is `Clone` (its channels, registry and counters are shared by
+/// the clones), so it can be both: systems send through `Res<CloneableBridge>`, and the
+/// exclusive system [`sync_bridge_cloneable`] applies what arrived, from a clone.
+///
+/// Make the two ends with [`pair`](Self::pair): each sends to the other. Put one into each
+/// world and add `sync_bridge_cloneable` to each world's scheduler.
+///
+/// ```
+/// use apex_core::prelude::*;
+/// use apex_isolated::{sync_bridge_cloneable, CloneableBridge, IsolatedWorld};
+/// use apex_scheduler::{Scheduler, StageLabel};
+///
+/// struct Ping(u32);
+///
+/// fn ping(bridge: Res<CloneableBridge>) {
+///     bridge.send_action_event(Ping(7));
+/// }
+///
+/// #[derive(Default)]
+/// struct Received(u32);
+///
+/// fn receive(mut pings: EventReader<Ping>, mut received: ResMut<Received>) {
+///     for p in pings.read() {
+///         received.0 += p.0;
+///     }
+/// }
+///
+/// let (main_end, sim_end) = CloneableBridge::pair();
+///
+/// let mut world = World::new();
+/// world.insert_resource(main_end);
+/// let mut scheduler = Scheduler::new();
+/// scheduler.add_systems(StageLabel::Update, ping);
+///
+/// let mut sim = IsolatedWorld::new();
+/// sim.world_mut().add_event::<Ping>();
+/// sim.world_mut().insert_resource(sim_end);
+/// sim.world_mut().insert_resource(Received::default());
+/// sim.scheduler_mut().add_systems(StageLabel::First, sync_bridge_cloneable);
+/// sim.scheduler_mut().add_systems(StageLabel::Update, receive);
+///
+/// scheduler.run(&mut world); // the main world's system sends
+/// sim.tick(); // the simulation applies it in `First` and reads it in `Update`
+/// assert_eq!(sim.read_resource::<Received>().unwrap().0, 7);
+/// ```
 #[derive(Clone)]
 pub struct CloneableBridge {
-    /// Sender for sending events into the IsolatedWorld.
-    to_sub: crossbeam_channel::Sender<BridgeEvent>,
-    /// Receiver for receiving events from the IsolatedWorld.
-    from_sub: crossbeam_channel::Receiver<BridgeEvent>,
-    /// Registry of deserializers.
+    /// Sends to the other end.
+    outgoing: crossbeam_channel::Sender<BridgeEvent>,
+    /// Receives from the other end.
+    incoming: crossbeam_channel::Receiver<BridgeEvent>,
+    /// Registry of deserializers for the typed events this end receives.
     event_handlers: Arc<RwLock<HashMap<String, EventHandler>>>,
-    /// Overflow policy applied on send (the channels are caller-provided, so
-    /// their capacity is whatever the caller chose; only the policy lives here).
+    /// Overflow policy applied on send (the channel capacity is fixed when the
+    /// channels are made; only the policy lives here).
     config: BridgeConfig,
-    /// Telemetry for this bridge's sends (shared across clones — same channels).
+    /// Telemetry for this end's sends (shared across clones — same channels).
     stats: Arc<BridgeStats>,
 }
 
 impl CloneableBridge {
-    /// Create a `CloneableBridge` from a pair of channels (default blocking policy).
-    ///
-    /// The caller supplies the channels, so bound them (`crossbeam_channel::bounded`)
-    /// for backpressure; an unbounded pair keeps the pre-В4 grow-without-limit
-    /// behaviour, now an explicit caller choice rather than the only option.
-    pub fn new(
-        to_sub: crossbeam_channel::Sender<BridgeEvent>,
-        from_sub: crossbeam_channel::Receiver<BridgeEvent>,
-    ) -> Self {
-        Self::with_overflow(to_sub, from_sub, BridgeConfig::default().overflow)
+    /// Make the two ends of a bridge with the default config (1024 messages each way,
+    /// blocking when full). Each end sends to the other; neither is "main" or "sub".
+    pub fn pair() -> (Self, Self) {
+        Self::pair_with_config(BridgeConfig::default())
     }
 
-    /// Create a `CloneableBridge` with an explicit overflow policy (В4).
+    /// Make the two ends of a bridge with an explicit channel config.
+    pub fn pair_with_config(config: BridgeConfig) -> (Self, Self) {
+        let (a_tx, b_rx) = crossbeam_channel::bounded(config.capacity);
+        let (b_tx, a_rx) = crossbeam_channel::bounded(config.capacity);
+        (
+            Self::with_overflow(a_tx, a_rx, config.overflow),
+            Self::with_overflow(b_tx, b_rx, config.overflow),
+        )
+    }
+
+    /// Make one end from raw channels (default blocking policy).
+    ///
+    /// `outgoing` must be the sender whose receiver the other end reads, and `incoming` the
+    /// receiver the other end's sender feeds; prefer [`pair`](Self::pair), which cannot
+    /// wire them backwards. Bound the channels (`crossbeam_channel::bounded`) for
+    /// backpressure; an unbounded pair grows without limit when the other side stalls.
+    pub fn new(
+        outgoing: crossbeam_channel::Sender<BridgeEvent>,
+        incoming: crossbeam_channel::Receiver<BridgeEvent>,
+    ) -> Self {
+        Self::with_overflow(outgoing, incoming, BridgeConfig::default().overflow)
+    }
+
+    /// [`new`](Self::new) with an explicit overflow policy.
     pub fn with_overflow(
-        to_sub: crossbeam_channel::Sender<BridgeEvent>,
-        from_sub: crossbeam_channel::Receiver<BridgeEvent>,
+        outgoing: crossbeam_channel::Sender<BridgeEvent>,
+        incoming: crossbeam_channel::Receiver<BridgeEvent>,
         overflow: BridgeOverflow,
     ) -> Self {
         Self {
-            to_sub,
-            from_sub,
+            outgoing,
+            incoming,
             event_handlers: Arc::new(RwLock::new(HashMap::new())),
             config: BridgeConfig { capacity: 0, overflow },
             stats: Arc::new(BridgeStats::default()),
@@ -510,7 +600,8 @@ impl CloneableBridge {
         &self.stats
     }
 
-    /// Register an event type for deserialization on the receiving side.
+    /// Register an event type that this end receives, for `world` - the world this end
+    /// applies to.
     ///
     /// Calls `world.add_event::<T>()` and stores the deserializer.
     pub fn register_event<T>(&self, world: &mut World)
@@ -534,13 +625,13 @@ impl CloneableBridge {
         );
     }
 
-    /// Send an action into the IsolatedWorld.
+    /// Send an action to the other end's world.
     ///
     /// Honours the overflow policy; a closed peer or a full `DropLoud` channel is
     /// surfaced loudly and counted in [`stats`](Self::stats) (§0.2a).
     pub fn send_action(&self, f: Box<dyn FnOnce(&mut World) + Send>) {
         send_with_policy(
-            &self.to_sub,
+            &self.outgoing,
             BridgeEvent::Action(f),
             self.config,
             &self.stats,
@@ -565,7 +656,7 @@ impl CloneableBridge {
             }
         };
         send_with_policy(
-            &self.to_sub,
+            &self.outgoing,
             BridgeEvent::Event { type_name, data },
             self.config,
             &self.stats,
@@ -583,9 +674,9 @@ impl CloneableBridge {
         }));
     }
 
-    /// Apply all accumulated messages FROM the IsolatedWorld.
+    /// Apply everything the other end has sent to `world`, in the order it was sent.
     pub fn apply_incoming(&self, world: &mut World) {
-        while let Ok(event) = self.from_sub.try_recv() {
+        while let Ok(event) = self.incoming.try_recv() {
             match event {
                 BridgeEvent::Action(f) => {
                     f(world);
@@ -610,22 +701,12 @@ impl CloneableBridge {
 // SyncBridgeSystem
 // ---------------------------------------------------------------------------
 
-/// A synchronization system that works with a [`CloneableBridge`].
+/// The exclusive system that applies what arrived at the world's [`CloneableBridge`] resource.
 ///
-/// Added to the main world's Scheduler. On every tick it calls
-/// `bridge.apply_incoming(world)` to apply events from the IsolatedWorld.
-///
-/// # Example
-///
-/// ```ignore
-/// use apex_isolated::{CloneableBridge, sync_bridge_cloneable};
-///
-/// let (to_sub, from_sub) = crossbeam_channel::unbounded();
-/// let (to_main, from_main) = crossbeam_channel::unbounded();
-/// let bridge = CloneableBridge::new(to_sub, from_main);
-/// world.insert_resource(bridge);
-/// scheduler.add_system("sync_bridge", sync_bridge_cloneable);
-/// ```
+/// Add it to the scheduler of each world that holds an end, usually in `StageLabel::First`,
+/// so the frame's systems read what the other world sent:
+/// `scheduler.add_systems(StageLabel::First, sync_bridge_cloneable)`. Without the resource it
+/// does nothing. The full pattern is on [`CloneableBridge`].
 pub fn sync_bridge_cloneable(world: &mut World) {
     // Clone the bridge (its channels/registry are Arc-shared, so the clone drives
     // the SAME queues) and release the resource borrow BEFORE draining. An incoming
@@ -939,6 +1020,148 @@ mod tests {
         iso.tick();
 
         assert_eq!(iso.world.entity_count(), 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // The isolated frame and change detection
+    // -----------------------------------------------------------------------
+
+    #[derive(apex_core::prelude::Component)]
+    struct Health(u32);
+
+    #[derive(Default)]
+    struct Seen(Vec<u32>);
+
+    fn record_changed(
+        health: apex_core::prelude::Query<&Health, apex_core::prelude::Changed<Health>>,
+        mut seen: apex_core::prelude::ResMut<Seen>,
+    ) {
+        for h in health.iter() {
+            seen.0.push(h.0);
+        }
+    }
+
+    /// `IsolatedWorld::tick` is one `Scheduler::run`: the world's clock advances by exactly
+    /// what a plain scheduler advances it by, frame after frame.
+    #[test]
+    fn isolated_tick_advances_the_clock_like_a_scheduler_run() {
+        use apex_scheduler::StageLabel;
+
+        let mut iso = IsolatedWorld::new();
+        iso.world_mut().insert_resource(Seen::default());
+        iso.scheduler_mut().add_systems(StageLabel::Update, record_changed);
+
+        let mut world = World::new();
+        world.insert_resource(Seen::default());
+        let mut scheduler = Scheduler::new();
+        scheduler.add_systems(StageLabel::Update, record_changed);
+
+        for frame in 1..=3 {
+            iso.tick();
+            scheduler.run(&mut world);
+            assert_eq!(
+                iso.world_mut().current_tick(),
+                world.current_tick(),
+                "frame {frame}: an isolated frame must advance the tick as Scheduler::run does"
+            );
+        }
+    }
+
+    /// A change made between frames is seen by the isolated world's `Changed` query in the
+    /// next frame, once.
+    #[test]
+    fn changed_in_an_isolated_world_is_seen_once() {
+        use apex_scheduler::StageLabel;
+
+        let mut iso = IsolatedWorld::new();
+        iso.world_mut().insert_resource(Seen::default());
+        let e = iso.world_mut().spawn(Health(10));
+        iso.scheduler_mut().add_systems(StageLabel::Update, record_changed);
+
+        iso.tick(); // the spawn
+        iso.tick(); // nothing
+        iso.world_mut().get_mut::<Health>(e).unwrap().0 = 4;
+        iso.tick(); // the write
+        iso.tick(); // nothing
+        assert_eq!(iso.read_resource::<Seen>().unwrap().0, vec![10, 4]);
+    }
+
+    // -----------------------------------------------------------------------
+    // CloneableBridge::pair
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn cloneable_pair_sends_both_ways() {
+        let (a, b) = CloneableBridge::pair();
+        let mut world_a = World::new();
+        let mut world_b = World::new();
+
+        a.send_action(Box::new(|w: &mut World| {
+            w.spawn(());
+        }));
+        b.send_action(Box::new(|w: &mut World| {
+            w.spawn(());
+            w.spawn(());
+        }));
+        a.apply_incoming(&mut world_a); // what b sent
+        b.apply_incoming(&mut world_b); // what a sent
+        assert_eq!(world_a.entity_count(), 2);
+        assert_eq!(world_b.entity_count(), 1);
+    }
+
+    #[test]
+    fn cloneable_pair_honours_its_config() {
+        let config = BridgeConfig { capacity: 1, overflow: BridgeOverflow::DropLoud };
+        let (a, _b) = CloneableBridge::pair_with_config(config);
+        a.send_action_event(1u32);
+        a.send_action_event(2u32);
+        assert_eq!((a.stats().sent(), a.stats().dropped()), (1, 1));
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Damage(u32);
+
+    #[derive(Default)]
+    struct Taken(u32);
+
+    fn strike(bridge: apex_core::prelude::Res<CloneableBridge>) {
+        bridge.send_event(&Damage(3));
+    }
+
+    fn take(
+        mut hits: apex_core::prelude::EventReader<Damage>,
+        mut taken: apex_core::prelude::ResMut<Taken>,
+    ) {
+        for hit in hits.read() {
+            taken.0 += hit.0;
+        }
+    }
+
+    /// The pattern the ends exist for: each world holds its end as a resource, its systems send
+    /// through it, and `sync_bridge_cloneable` in its scheduler applies what arrived.
+    #[test]
+    fn systems_send_through_a_cloneable_bridge_resource() {
+        use apex_scheduler::StageLabel;
+
+        let (main_end, sim_end) = CloneableBridge::pair();
+
+        let mut sim = IsolatedWorld::new();
+        sim.world_mut().insert_resource(sim_end);
+        sim.scheduler_mut().add_systems(StageLabel::Update, strike);
+
+        let mut world = World::new();
+        main_end.register_event::<Damage>(&mut world);
+        world.insert_resource(main_end);
+        world.insert_resource(Taken::default());
+        let mut scheduler = Scheduler::new();
+        scheduler.add_systems(StageLabel::First, sync_bridge_cloneable);
+        scheduler.add_systems(StageLabel::Update, take);
+
+        for _ in 0..3 {
+            sim.tick();
+            scheduler.run(&mut world);
+        }
+        assert_eq!(world.resource::<Taken>().0, 9);
     }
 
     /// E2: an incoming Action that removes the CloneableBridge resource must not
