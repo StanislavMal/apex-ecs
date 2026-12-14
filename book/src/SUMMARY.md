@@ -22,8 +22,8 @@
 - [Resources](resources.md)
 - [Events](events.md)
 - [Commands](commands.md)
-- [The scheduler]()
-- [Parallelism]()
+- [The scheduler](scheduler.md)
+- [Parallelism](parallelism.md)
 
 # Beyond the basics
 

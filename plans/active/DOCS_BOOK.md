@@ -32,7 +32,7 @@
 | Д.2 | mdBook локально (`cargo install mdbook` — загрузка, с разрешения пользователя) + сборка книги в CI + публикация на GitHub Pages (Pages включает пользователь в настройках репозитория) | 🔨 mdBook 0.5.4 стоит локально (`mdbook build book` → `book/book/`, в `.gitignore`); джоб `book` в `ci.yml` ставит ту же версию и собирает книгу. Песочница выключена (`[output.html.playground] runnable = false`): иначе mdBook оборачивает каждый кусок в скрытый `fn main`, которого тесты не компилировали, а кнопка «Run» падает — на playground нет крейтов apex; гейт `book_includes` держит флаг (инъекция поймана). Осталось: публикация на Pages — после того как пользователь включит Pages (источник — GitHub Actions) |
 | Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ✅ 2026-12-14 — три главы, тесты `entities_and_components` (6), `the_world` (9), `archetypes_and_storage` (4) |
 | Д.4 | Главы «Queries»: Queries, Filters, Change detection | ✅ 2026-12-14 — тесты `queries` (7), `filters` (5), `change_detection` (7); «не компилируется» — doctest-пары `compile_fail` + контроль в `book/code/src/lib.rs` |
-| Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | 🔨 Systems, Resources, Events, Commands — 2026-12-14 (тесты `systems` 4, `resources` 5, `events` 10, `commands` 6; ловушки `system!` — doctest-пары); The scheduler, Parallelism — дальше |
+| Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | ✅ 2026-12-14 — тесты `systems` 4, `resources` 5, `events` 10, `commands` 6, `scheduler` 13, `parallelism` 4; ловушки `system!` — doctest-пары. Находки по пути — в реестр долга ядра: `EVENTS-FIRST-RUN`, `SCHED-TRANSITIVE-CYCLE`, `PRELUDE-FNSYSTEMEXT` |
 | Д.6 | «Beyond the basics»: Relations and hierarchies, Isolated worlds, Serialization, Hot reload, Scripting with Lua | ⏳ |
 | Д.7 | «Going further»: Performance (воспроизводимо, снимок с датой), Coming from Bevy | ⏳ |
 | Д.8 | README (лендинг крейта и книги) + документация крейтов `//!` + аудит публичного API на rustdoc (`missing_docs`) | ⏳ |
@@ -75,3 +75,12 @@
   деталь, которой не было в старом руководстве: `event_reader`/`EventWriter` в системе паникуют на
   незарегистрированном типе — глава требует `add_event` явно. Проба показала: в одной стадии писатель
   события ставится раньше читателя, и читатель видит события в том же кадре — это `assert` главы.
+- **2026-12-14 — Д.5 закрыт: The scheduler, Parallelism.** Правила порядка в стадии выписаны из кода
+  (`detect_conflict_kind`): писатель раньше читателя (компоненты, ресурсы, события), писатели одного —
+  в порядке регистрации, взаимная зависимость — ошибка сборки плана до `chain`/`independent`. Каждое —
+  `assert` на системах, зарегистрированных «против» правила. Находка `SCHED-TRANSITIVE-CYCLE`: ребро порядка
+  регистрации не видит транзитивного явного порядка и даёт ложный цикл — пример главы построен на прямых
+  парах. Стенд детерминированного спавна сперва проходил и без флага (маленькая стадия идёт последовательно —
+  детерминирована тривиально); перестроен по образцу `d8b_determinism` (принудительный параллельный путь,
+  соответствие id → содержимое на 41 прогоне) — без флага падает 3 из 3. Мелочь `PRELUDE-FNSYSTEMEXT`:
+  `.run_if` на обычной функции требует импорта мимо прелюдии — книга показывает его явно.
