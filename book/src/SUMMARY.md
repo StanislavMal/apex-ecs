@@ -6,9 +6,9 @@
 
 # Core concepts
 
-- [Entities and components]()
-- [The world]()
-- [Archetypes and storage]()
+- [Entities and components](entities-and-components.md)
+- [The world](the-world.md)
+- [Archetypes and storage](archetypes-and-storage.md)
 
 # Queries
 

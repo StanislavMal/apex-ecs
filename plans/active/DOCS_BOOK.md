@@ -30,7 +30,7 @@
 | Д.0 | Решение о форме и языке — ADR-026 | ✅ 2026-12-13 |
 | Д.1 | Каркас: `book/book.toml`, оглавление (написанное — ссылками, план — черновиками `()`), введение, «Quick start»; крейт `book/code` в рабочем пространстве; гейт `book_includes` (5 инъекций пойманы) | ✅ 2026-12-13 |
 | Д.2 | mdBook локально (`cargo install mdbook` — загрузка, с разрешения пользователя) + сборка книги в CI + публикация на GitHub Pages (Pages включает пользователь в настройках репозитория) | 🔨 mdBook 0.5.4 стоит локально (`mdbook build book` → `book/book/`, в `.gitignore`); джоб `book` в `ci.yml` ставит ту же версию и собирает книгу. Песочница выключена (`[output.html.playground] runnable = false`): иначе mdBook оборачивает каждый кусок в скрытый `fn main`, которого тесты не компилировали, а кнопка «Run» падает — на playground нет крейтов apex; гейт `book_includes` держит флаг (инъекция поймана). Осталось: публикация на Pages — после того как пользователь включит Pages (источник — GitHub Actions) |
-| Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ⏳ |
+| Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ✅ 2026-12-14 — три главы, тесты `entities_and_components` (6), `the_world` (9), `archetypes_and_storage` (4) |
 | Д.4 | Главы «Queries»: Queries, Filters, Change detection | ⏳ |
 | Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | ⏳ |
 | Д.6 | «Beyond the basics»: Relations and hierarchies, Isolated worlds, Serialization, Hot reload, Scripting with Lua | ⏳ |
@@ -53,3 +53,10 @@
   «нет якоря», «файл вне book/code», «мёртвая ссылка оглавления», «диапазон строк» — пойманы все пять.
   Утверждение введения про `IsolatedWorld` («на своём потоке») сверено с кодом и исправлено: у него
   свой планировщик и канал `WorldBridge`, поток — по выбору пользователя.
+- **2026-12-14 — Д.2 (частично), Д.3.** mdBook 0.5.4 локально, джоб CI `book`, песочница выключена (гейт
+  держит флаг). Главы «Core concepts» написаны по коду, не по старому руководству: каждое утверждение о
+  поведении — `assert` (слот после `despawn` переиспользуется с новым поколением; `on_add` не зовётся на
+  замену значения; `on_remove` видит компонент уже снятым, после `despawn` — сущность мёртвой; второй хук
+  паникует; режимы ошибок и счётчик; возврат в опустевший архетип; отношения не добавляют архетипов).
+  Из старого руководства не перенесено намеренно: «зазор заполняет последняя строка» (внутренность, не
+  проверяемая публичным API) и `spawn_batch` (обычный цикл `spawn`, быстрый путь — `spawn_many`).
