@@ -1,0 +1,11 @@
+[package]
+name = "apexforge-ecs"
+# A reserved name, not a release of the ECS: its own version, apart from the workspace's.
+version = "0.0.1"
+edition.workspace = true
+description = "Name reserved for the ApexForge project. The ECS is published as `apex-ecs`."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"

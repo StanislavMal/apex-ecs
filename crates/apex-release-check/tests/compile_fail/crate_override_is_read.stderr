@@ -1,0 +1,21 @@
+error[E0433]: cannot find module or crate `no_such_crate` in this scope
+ --> tests/compile_fail/crate_override_is_read.rs:4:16
+  |
+4 | #[apex(crate = no_such_crate)]
+  |                ^^^^^^^^^^^^^ use of unresolved module or unlinked crate `no_such_crate`
+
+error: cannot find attribute `linkme` in this scope
+ --> tests/compile_fail/crate_override_is_read.rs:3:10
+  |
+3 | #[derive(Component)]
+  |          ^^^^^^^^^
+  |
+  = note: this error originates in the derive macro `Component` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0433]: cannot find module or crate `no_such_crate` in this scope
+ --> tests/compile_fail/crate_override_is_read.rs:4:16
+  |
+4 | #[apex(crate = no_such_crate)]
+  |                ^^^^^^^^^^^^^ use of unresolved module or unlinked crate `no_such_crate`
+  |
+  = help: if you wanted to use a crate named `no_such_crate`, use `cargo add no_such_crate` to add it to your `Cargo.toml`

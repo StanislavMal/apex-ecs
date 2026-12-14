@@ -1,6 +1,8 @@
 # Кампания: резерв имён и публикация на crates.io (ApexForge_ECS)
 
-> **Статус: 🔜 план (2026-07-05).** Источник истины кампании; статусы пунктов — ЗДЕСЬ.
+> **Статус: 🔨 Часть A сделана (2026-12-14), решения B приняты; дальше — Часть C (пользователь).**
+> Источник истины кампании; статусы пунктов — ЗДЕСЬ.
+> **Ход:** 🔨 в работе · 2026-12-14
 > **Руководство («волна 5») — кампания `plans/active/DOCS_BOOK.md` (ADR-026, 2026-12-13): книга `book/`,
 > по-английски, код из запускаемых тестов. Передано 2026-12-14 (Д.9): книга покрывает темы старого
 > руководства, оно удалено; README в корне есть (A-7 — осталось поле `readme` в крейтах). Открыты в
@@ -69,7 +71,10 @@ apex-scheduler   → apex-core                  │
 apex-scripting   → apex-core, apex-macros     │
 apex-isolated    → apex-core, apex-scheduler  │
 apex-hot-reload  → apex-core, apex-serialization
-apex-examples / apex-bench → publish = false (НЕ публикуются)
+apex-ecs (фасад) → все семь (apex-scripting — под фичей `scripting`)
+apexforge, apexforge-ecs → ничего (плейсхолдеры 0.0.1)
+apex-examples / apex-bench / apex-test-dir / apex-wasm-smoke / apex-release-check / book/code
+                 → publish = false (НЕ публикуются; гейт `exactly_the_release_crates_are_published`)
 ```
 
 **Линейный порядок публикации (7 крейтов; `apex-graph` 2026-12-14 стал частным модулем
@@ -81,10 +86,12 @@ apex-examples / apex-bench → publish = false (НЕ публикуются)
 5. `apex-scripting`
 6. `apex-isolated`
 7. `apex-hot-reload`
-8. *(опц.)* умбрелла `apexforge-ecs` / `apex-ecs` — последней (зависит от всех).
+8. фасад `apex-ecs` — последним из настоящих (зависит от всех).
+9. плейсхолдеры `apexforge`, `apexforge-ecs` (ни от чего не зависят — в любой момент).
 
-После каждого publish — пауза ~30–60с (индексация crates.io), иначе следующий крейт не найдёт свежую
-зависимость.
+С Cargo 1.90 этот порядок делает сам `cargo publish --workspace`: публикует члены воркспейса по графу
+и после каждого ждёт, пока crates.io его проиндексирует (§5, C-5). Ручной порядок — только для
+повтора после сбоя посередине.
 
 ---
 
@@ -120,7 +127,26 @@ apex-examples / apex-bench → publish = false (НЕ публикуются)
   метадату и что в архив не попадает лишнее (проверить `cargo package --list`). Ошибки чиню на месте.
   Это финальный гейт готовности Части A. `--dry-run` НЕ загружает ничего и не требует токена.
 
-**Результат Части A:** `cargo publish --dry-run` зелёный для всех 7 крейтов; репозиторий publish-ready.
+**✅ Часть A сделана 2026-12-14** (решения B — §4). Что получилось и где теперь истина:
+- A-1/A-3: `[workspace.package]` — `authors`, `license`, `repository`, `homepage` (книга), `readme`;
+  межкрейтовые зависимости — в `[workspace.dependencies]` с `path` + `version` (поднимать версию — там).
+  `rust-version` не заявлен (B-6).
+- A-2/A-4: тексты и наборы B-4/B-5 — в манифестах крейтов.
+- A-5: публикуются ровно 10 крейтов (7 + фасад `apex-ecs` + плейсхолдеры `apexforge`/`apexforge-ecs`
+  `0.0.1`), остальные `publish = false`.
+- A-6: `LICENSE` (MIT, B-3) в корне и копией в каждом публикуемом крейте (MIT требует текст в копии).
+- A-7: `readme` — корневой README; у плейсхолдеров свой короткий.
+- A-8: фасад `apex-ecs` — корень = `apex-core`, модули `scheduler`/`serialization`/`isolated`/
+  `hot_reload`/`scripting` (фича `scripting`: Lua из C-исходников), `prelude` = прелюдии ядра и
+  планировщика. Derive-макросы находят путь сами (`proc-macro-crate`: сам крейт, переименование,
+  фасад), ручной путь — `#[apex(crate = path)]`.
+- **Гейт:** крейт `crates/apex-release-check` (не публикуется) — программа на одном фасаде (derive,
+  `#[require]`, generic, `system!`, `Scriptable`), compile-fail на `#[apex(...)]`, и манифесты по
+  `cargo metadata`: ровно эти 10 публикуются, у каждого метаданные и LICENSE = корневой, зависимости
+  на публикуемые — с версией.
+- A-9: `cargo publish --workspace --dry-run` 2026-12-14 — зелёный: 10 крейтов упакованы и собраны из
+  пакетов (apex-core 74 файла, 1,5 МиБ; фасад и плейсхолдеры — по 7), предупреждений, кроме
+  «aborting upload due to dry run», нет. Инъекций по гейту `apex-release-check` — 7, пойманы все 7.
 Реальная загрузка — Часть C (пользователь).
 
 ---
@@ -136,17 +162,47 @@ apex-examples / apex-bench → publish = false (НЕ публикуются)
   ⚠ derive-макросы генерируют пути `::apex_core` / `::apex_scripting` — через фасад без прямой
   зависимости на эти крейты они не соберутся; при фасаде — реэкспорт под теми же именами или путь
   крейта в атрибуте (как `#[bevy_ecs(...)]`). Решить вместе с B-1 (перенесено из DOC-INTERNAL-REFS).
+  **✅ Решено пользователем 2026-12-14: по рекомендации** — `apex-ecs` = фасад-реэкспорт, `apexforge-ecs`
+  и `apexforge` = плейсхолдеры `0.0.1`. Имена проверены свободными ещё раз 2026-12-14 (все 10 — 404).
 - **B-2. Момент резерва.** Публиковать реальные `0.1.0` сразу после Части A, ИЛИ сначала squat-резерв
   всех имён (`0.0.0`), а реальный релиз — позже. Squat защищает имена немедленно; реальный релиз
   привязывает `0.1.0`-контракт (breaking changes после = major).
+  **Черновик ассистента 2026-12-14 (правится до Части C):** сразу настоящие `0.1.0` — 7 крейтов + фасад
+  `apex-ecs`, одновременно плейсхолдеры `apexforge`/`apexforge-ecs` `0.0.1`; отдельного squat `0.0.0` для
+  настоящих имён нет (имена свободны, Часть A — один заход, пустой резерв дал бы ненастоящую версию в
+  истории). ⚠ Поправка к тексту выше: по semver у `0.x` ломающее изменение = минорная версия
+  (`0.1` → `0.2`), не major — `0.1.0` почти ничем не связывает.
 - **B-3. Идентичность автора и правообладатель LICENSE.** Имя + email для `authors`/copyright
   (сейчас плейсхолдер `["You"]`; git-автор — `stanislav_m` / `allrightsm@gmail.com`).
+  **✅ Решено пользователем 2026-12-14:** `authors = ["Stanislav Malinovsky <allrightsm@gmail.com>"]`,
+  LICENSE (MIT) — `Copyright (c) 2026 Stanislav Malinovsky` (2026 — год первого коммита, 2026-04-18).
 - **B-4. Тексты `description`** — утвердить/поправить черновики A-2 (продуктовый голос).
+  **Черновик ассистента 2026-12-14 (правится до Части C; бренд в описаниях — «ApexForge ECS»):**
+  - `apex-ecs` — "ApexForge ECS: an archetype ECS with entity relations, world snapshots, Lua scripting and isolated worlds - one crate, one prelude."
+  - `apex-core` — "Archetype ECS core: world, entities, queries with change detection, resources, events and entity relations."
+  - `apex-macros` — "Derive macros for ApexForge ECS (Component, Bundle, Scriptable); use them through apex-core and apex-scripting."
+  - `apex-scheduler` — "Parallel system scheduler for ApexForge ECS: stages, explicit ordering, conflict-free batches from declared access."
+  - `apex-serialization` — "Save and load ECS worlds: whole-world snapshots, diffs between them, and prefabs of entity hierarchies."
+  - `apex-scripting` — "Lua 5.4 scripting for ApexForge ECS: systems written in Lua and reloaded without a rebuild."
+  - `apex-isolated` — "Isolated ECS worlds, each with its own scheduler, that exchange events over channels."
+  - `apex-hot-reload` — "Hot reload of data files - configs and prefabs - into a running ApexForge ECS world."
+  - `apexforge`, `apexforge-ecs` — "Name reserved for the ApexForge project. The ECS is published as `apex-ecs`."
 - **B-5. `keywords`/`categories`** — утвердить набор A-4 (влияет на находимость).
+  **Черновик ассистента 2026-12-14 (правится до Части C):**
+  - `apex-ecs` — ecs, gamedev, archetype, entity-component, game-engine / game-development, game-engines, simulation, concurrency, data-structures
+  - `apex-core` — ecs, gamedev, archetype, entity, component / game-development, data-structures
+  - `apex-macros` — ecs, derive, gamedev / development-tools::procedural-macro-helpers, game-development
+  - `apex-scheduler` — ecs, scheduler, parallel, gamedev / game-development, concurrency
+  - `apex-serialization` — ecs, serialization, snapshot, prefab, gamedev / game-development, encoding
+  - `apex-scripting` — ecs, lua, scripting, gamedev / game-development
+  - `apex-isolated` — ecs, channels, multithreading, gamedev / game-development, concurrency
+  - `apex-hot-reload` — ecs, hot-reload, config, gamedev / game-development, config
 - **B-6. MSRV (`rust-version`).** Зафиксировать минимальную Rust-версию (напр. `1.80`?) — потребует
   прогон на этой версии (ассистент проверит), либо не заявлять MSRV в первом релизе.
+  **✅ Решено пользователем 2026-12-14: не заявлять** (`rust-version` в первом релизе нет).
 - **B-7. Публичность репозитория.** `repository`-ссылка ведёт на GitHub — репо должен быть публичным к
   моменту релиза (сейчас проверить). Приватный repository-URL в метадате = битая ссылка на crates.io.
+  **✅ Проверено 2026-12-14: репозиторий публичный** (`gh repo view` → PUBLIC; на нём же Pages книги).
 
 ---
 
@@ -170,29 +226,22 @@ cargo login <вставить-токен>
 ```
 Токен сохранится в `~/.cargo/credentials.toml` (в репозиторий НЕ коммитить — его там и нет).
 
-**C-4. Проверка перед загрузкой (ассистент уже прогнал `--dry-run`, но перед реальным — ещё раз):**
+**C-4. Проверка перед загрузкой** (ассистент уже прогнал, но перед реальной — ещё раз, из корня
+`apex-ecs`, на чистом дереве — без незакоммиченных правок):
 ```
-cargo publish -p apex-macros --dry-run
+cargo publish --workspace --dry-run
 ```
-Должно завершиться `Packaged … (dry run)` без ошибок.
+Должно завершиться без ошибок: упакованы и собраны все 10 крейтов.
 
-**C-5. Публикация по одному, в порядке §2** (пауза после каждого ~30–60с):
+**C-5. Публикация всех 10 одной командой** (Cargo сам идёт в порядке §2 и ждёт индексации после
+каждого; B-2 — настоящие `0.1.0` и плейсхолдеры `0.0.1` разом):
 ```
-cargo publish -p apex-macros
-# подождать индексации, затем:
-cargo publish -p apex-core
-cargo publish -p apex-serialization
-cargo publish -p apex-scheduler
-cargo publish -p apex-scripting
-cargo publish -p apex-isolated
-cargo publish -p apex-hot-reload
-# (опц., по B-1) cargo publish -p apexforge-ecs   /   apex-ecs
+cargo publish --workspace
 ```
-Если крейт не находит свежую зависимость — подождать ещё и повторить (crates.io индексирует не мгновенно).
+Сбой посередине (сеть, лимит частоты crates.io на новые имена) — уже опубликованные остаются;
+остальные — по одному в порядке §2: `cargo publish -p <крейт>`.
 
-**C-6. (Опц.) Squat-резерв бренд-имён** (если B-2 = сначала резерв): для `apexforge-ecs`/`apexforge`
-опубликовать минимальный `0.0.1`-плейсхолдер (ассистент подготовит крейт-заглушку в Части A-8), тем же
-`cargo publish`.
+**C-6.** (Поглощён C-5: плейсхолдеры — члены воркспейса и публикуются той же командой.)
 
 **C-7. Постпубликация.** Проверить страницы на https://crates.io/crates/apex-core и docs.rs (docs.rs
 собирает доки автоматически). При необходимости добавить co-owner:
@@ -206,9 +255,10 @@ cargo publish -p apex-hot-reload
 
 ## 6. Гейты кампании
 
-- Часть A: `cargo publish --dry-run -p <crate>` зелёный для всех 8 (+ умбрелла); `cargo package --list`
-  не тянет лишнего; workspace build + tests + clippy net-neutral + goldens byte-identical (метадата не
-  меняет поведение — goldens не должны дрогнуть).
+- Часть A: `cargo publish --workspace --dry-run` зелёный (все 10); `cargo package --list` не тянет
+  лишнего; тесты `apex-release-check` (фасад + манифесты) — в `cargo test --workspace`, то есть в CI;
+  workspace tests + clippy + книга; движок `check --all-targets` (derive-макросы изменены) и
+  рендер-набор перед пушем.
 - Часть C: каждая версия видна на crates.io и собралась на docs.rs.
 
 ## 7. Ротация при закрытии (CLAUDE.md)

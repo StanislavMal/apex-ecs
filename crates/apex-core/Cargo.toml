@@ -1,8 +1,15 @@
 [package]
 name = "apex-core"
-publish = false
 version.workspace = true
 edition.workspace = true
+description = "Archetype ECS core: world, entities, queries with change detection, resources, events and entity relations."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "gamedev", "archetype", "entity", "component"]
+categories = ["game-development", "data-structures"]
 
 [features]
 default  = []
@@ -19,7 +26,7 @@ rayon.workspace = true
 
 # Component auto-registration
 linkme.workspace = true
-apex-macros = { path = "../apex-macros" }
+apex-macros.workspace = true
 
 # Serialization — needed for the Serializable trait and make_serde_fns
 serde      = { workspace = true }

@@ -1,12 +1,19 @@
 [package]
 name = "apex-hot-reload"
-publish = false
 version.workspace = true
 edition.workspace = true
+description = "Hot reload of data files - configs and prefabs - into a running ApexForge ECS world."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "hot-reload", "config", "gamedev"]
+categories = ["game-development", "config"]
 
 [dependencies]
-apex-core          = { path = "../apex-core" }
-apex-serialization = { path = "../apex-serialization" }
+apex-core.workspace = true
+apex-serialization.workspace = true
 
 # File watcher — cross-platform.
 # notify 6.x picks the OS backend automatically via cfg:

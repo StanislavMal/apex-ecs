@@ -1,13 +1,20 @@
 [package]
 name = "apex-isolated"
-publish = false
 version.workspace = true
 edition.workspace = true
+description = "Isolated ECS worlds, each with its own scheduler, that exchange events over channels."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "channels", "multithreading", "gamedev"]
+categories = ["game-development", "concurrency"]
 
 [dependencies]
-apex-core          = { path = "../apex-core" }
-apex-scheduler     = { path = "../apex-scheduler" }
-apex-serialization = { path = "../apex-serialization" }
+apex-core.workspace = true
+apex-scheduler.workspace = true
+apex-serialization.workspace = true
 
 crossbeam-channel = { workspace = true }
 serde             = { workspace = true }

@@ -119,6 +119,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "apex-ecs"
+version = "0.1.0"
+dependencies = [
+ "apex-core",
+ "apex-hot-reload",
+ "apex-isolated",
+ "apex-scheduler",
+ "apex-scripting",
+ "apex-serialization",
+]
+
+[[package]]
 name = "apex-examples"
 version = "0.1.0"
 dependencies = [
@@ -165,10 +177,19 @@ dependencies = [
 name = "apex-macros"
 version = "0.1.0"
 dependencies = [
- "linkme",
+ "proc-macro-crate",
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "apex-release-check"
+version = "0.1.0"
+dependencies = [
+ "apex-ecs",
+ "serde_json",
+ "trybuild",
 ]
 
 [[package]]
@@ -228,6 +249,14 @@ dependencies = [
  "apex-macros",
  "apex-scheduler",
 ]
+
+[[package]]
+name = "apexforge"
+version = "0.0.1"
+
+[[package]]
+name = "apexforge-ecs"
+version = "0.0.1"
 
 [[package]]
 name = "approx"
@@ -1572,6 +1601,15 @@ dependencies = [
  "embedded-io 0.4.0",
  "embedded-io 0.6.1",
  "serde",
+]
+
+[[package]]
+name = "proc-macro-crate"
+version = "3.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
+dependencies = [
+ "toml_edit",
 ]
 
 [[package]]

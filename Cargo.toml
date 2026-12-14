@@ -12,16 +12,34 @@ members = [
     "crates/apex-scripting",
     "crates/apex-test-dir",
     "crates/apex-wasm-smoke",
+    "crates/apex-ecs",
+    "crates/apexforge",
+    "crates/apexforge-ecs",
+    "crates/apex-release-check",
     "book/code",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["You"]
+authors = ["Stanislav Malinovsky <allrightsm@gmail.com>"]
 license = "MIT"
+repository = "https://github.com/StanislavMal/apex-ecs"
+homepage = "https://stanislavmal.github.io/apex-ecs/"
+readme = "README.md"
 
 [workspace.dependencies]
+# The crates of the workspace. A path for the build here and a version for crates.io: publishing
+# drops the path, and a dependency without a version cannot be published. One place to bump.
+apex-macros        = { path = "crates/apex-macros", version = "0.1.0" }
+apex-core          = { path = "crates/apex-core", version = "0.1.0" }
+apex-scheduler     = { path = "crates/apex-scheduler", version = "0.1.0" }
+apex-serialization = { path = "crates/apex-serialization", version = "0.1.0" }
+apex-isolated      = { path = "crates/apex-isolated", version = "0.1.0" }
+apex-hot-reload    = { path = "crates/apex-hot-reload", version = "0.1.0" }
+apex-scripting     = { path = "crates/apex-scripting", version = "0.1.0" }
+apex-ecs           = { path = "crates/apex-ecs", version = "0.1.0" }
+
 # Hashing
 rustc-hash = "2.1"
 

@@ -1,0 +1,29 @@
+[package]
+name = "apex-ecs"
+version.workspace = true
+edition.workspace = true
+description = "ApexForge ECS: an archetype ECS with entity relations, world snapshots, Lua scripting and isolated worlds - one crate, one prelude."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "gamedev", "archetype", "entity-component", "game-engine"]
+categories = ["game-development", "game-engines", "simulation", "concurrency", "data-structures"]
+
+[features]
+default = []
+# Lua 5.4 through mlua, built from C sources: a C compiler and a longer first build, so it is
+# asked for by name.
+scripting = ["dep:apex-scripting"]
+
+[dependencies]
+apex-core.workspace = true
+apex-scheduler.workspace = true
+apex-serialization.workspace = true
+apex-isolated.workspace = true
+apex-hot-reload.workspace = true
+apex-scripting = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true

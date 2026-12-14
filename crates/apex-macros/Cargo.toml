@@ -1,8 +1,15 @@
 [package]
 name = "apex-macros"
-publish = false
 version.workspace = true
 edition.workspace = true
+description = "Derive macros for ApexForge ECS (Component, Bundle, Scriptable); use them through apex-core and apex-scripting."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "derive", "gamedev"]
+categories = ["development-tools::procedural-macro-helpers", "game-development"]
 
 [lib]
 proc-macro = true
@@ -11,4 +18,5 @@ proc-macro = true
 syn  = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
 proc-macro2 = "1"
-linkme = "0.3"
+# Reads the manifest of the deriving crate: the path the generated code names `apex-core` by.
+proc-macro-crate = "3"

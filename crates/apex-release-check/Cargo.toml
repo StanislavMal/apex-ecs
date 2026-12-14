@@ -1,0 +1,12 @@
+[package]
+name = "apex-release-check"
+publish = false
+version.workspace = true
+edition.workspace = true
+description = "Checks of the release: the facade apex-ecs works on its own, the derives included, and every published crate carries what crates.io needs. Tests only."
+
+# Only the facade: the derives must find their way to `apex-core` through it.
+[dev-dependencies]
+apex-ecs = { path = "../apex-ecs", features = ["scripting"] }
+serde_json = { workspace = true }
+trybuild = { workspace = true }

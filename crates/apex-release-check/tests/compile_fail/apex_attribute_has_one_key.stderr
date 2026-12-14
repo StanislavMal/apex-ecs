@@ -1,0 +1,5 @@
+error: the only key of `#[apex(...)]` is `crate = path`
+ --> tests/compile_fail/apex_attribute_has_one_key.rs:4:8
+  |
+4 | #[apex(krate = apex_ecs)]
+  |        ^^^^^

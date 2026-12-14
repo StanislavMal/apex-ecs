@@ -1,9 +1,23 @@
 //! Derive macros of ApexForge_ECS: `Component`, `Bundle` and `Scriptable`.
 //!
 //! Use them through the crates that re-export them: `apex_core::Component`,
-//! `apex_core::BundleDerive` and `apex_scripting::Scriptable`. The generated code names
-//! `::apex_core` (and `::apex_scripting` for `Scriptable`), so the crate that derives must
-//! depend on those crates directly.
+//! `apex_core::BundleDerive` and `apex_scripting::Scriptable`, or the facade `apex-ecs`,
+//! whose prelude has all three.
+//!
+//! # The path of the generated code
+//!
+//! The generated code names the crate that defines the derived trait (`apex-core`, and
+//! `apex-scripting` for `Scriptable`). The derive reads the `Cargo.toml` of the crate that
+//! derives and names it the way that crate can: the crate itself, under the name the manifest
+//! gives it (a renamed dependency works), or, when only the facade is there, through
+//! `apex_ecs` (`apex_ecs::scripting` for `Scriptable`). A crate that reaches the ECS some other
+//! way - a re-export of its own - names the path itself:
+//!
+//! ```ignore
+//! #[derive(Component)]
+//! #[apex(crate = my_engine::ecs)]
+//! struct Position { x: f32, y: f32 }
+//! ```
 //!
 //! # `#[derive(Component)]`
 //!
@@ -70,6 +84,67 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{parse_macro_input, DeriveInput, Data, Fields, Type};
 
+// ── The path the generated code names a crate by ───────────────
+
+/// The path the generated code names the crate `own` (`apex-core` or `apex-scripting`) by.
+///
+/// In order: the path of `#[apex(crate = path)]` on the type; the crate itself, under the
+/// name the manifest of the deriving crate gives it; the facade `apex-ecs`, which re-exports
+/// it at its root (`facade_module: None`) or under a module; and, when the manifest names
+/// neither - no manifest at all, say - `::own_ident`, so the compile error names the crate
+/// that is missing.
+fn crate_path(
+    attrs: &[syn::Attribute],
+    own: &str,
+    own_ident: &str,
+    facade_module: Option<&str>,
+) -> syn::Result<TokenStream2> {
+    for attr in attrs.iter().filter(|a| a.path().is_ident("apex")) {
+        let mut path: Option<syn::Path> = None;
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("crate") {
+                return Err(meta.error("the only key of `#[apex(...)]` is `crate = path`"));
+            }
+            let value = meta.value()?;
+            path = Some(if value.peek(syn::LitStr) {
+                value.parse::<syn::LitStr>()?.parse()?
+            } else {
+                value.parse()?
+            });
+            Ok(())
+        })?;
+        if let Some(path) = path {
+            return Ok(quote! { #path });
+        }
+    }
+    let ident = |name: &str| syn::Ident::new(name, proc_macro2::Span::call_site());
+    let own_path = |name: &str| {
+        let name = ident(name);
+        quote! { ::#name }
+    };
+    let facade_path = |name: &str| {
+        let name = ident(name);
+        match facade_module {
+            Some(module) => {
+                let module = ident(module);
+                quote! { ::#name::#module }
+            }
+            None => quote! { ::#name },
+        }
+    };
+    use proc_macro_crate::{crate_name, FoundCrate};
+    Ok(match crate_name(own) {
+        // The crate derives for itself: it names itself through `extern crate self as`.
+        Ok(FoundCrate::Itself) => own_path(own_ident),
+        Ok(FoundCrate::Name(name)) => own_path(&name),
+        Err(_) => match crate_name("apex-ecs") {
+            Ok(FoundCrate::Name(name)) => facade_path(&name),
+            Ok(FoundCrate::Itself) => facade_path("apex_ecs"),
+            Err(_) => own_path(own_ident),
+        },
+    })
+}
+
 // ── Component derive ────────────────────────────────────────────
 
 /// `#[derive(Component)]` — auto-registration via `linkme::distributed_slice`
@@ -95,9 +170,13 @@ use syn::{parse_macro_input, DeriveInput, Data, Fields, Type};
 ///
 /// Required types must implement `Default`; an explicitly provided value
 /// always wins over the default; requirements are transitive.
-#[proc_macro_derive(Component, attributes(require))]
+#[proc_macro_derive(Component, attributes(require, apex))]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    let apex = match crate_path(&input.attrs, "apex-core", "apex_core", None) {
+        Ok(path) => path,
+        Err(e) => return e.to_compile_error().into(),
+    };
     let name = &input.ident;
     let registrar_ident = quote::format_ident!("__COMPONENT_REGISTRAR_{}", name);
     // F7: support generic components. `split_for_impl` yields the `<..>` for the
@@ -127,7 +206,7 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
             quote! { registry.register_required::<#name #ty_generics, #ty>(); }
         });
         quote! {
-            fn register_requires(registry: &mut ::apex_core::component::ComponentRegistry) {
+            fn register_requires(registry: &mut #apex::component::ComponentRegistry) {
                 #( #calls )*
             }
         }
@@ -148,17 +227,17 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
         quote! {
             #[allow(non_upper_case_globals)]
             #[cfg(all(not(target_arch = "wasm32"), not(miri)))]
-            #[::apex_core::linkme::distributed_slice(::apex_core::component::COMPONENT_REGISTRARS)]
-            #[linkme(crate = ::apex_core::linkme)]
-            static #registrar_ident: ::apex_core::component::ComponentRegistrarFn =
-                |registry: &mut ::apex_core::component::ComponentRegistry| {
+            #[#apex::linkme::distributed_slice(#apex::component::COMPONENT_REGISTRARS)]
+            #[linkme(crate = #apex::linkme)]
+            static #registrar_ident: #apex::component::ComponentRegistrarFn =
+                |registry: &mut #apex::component::ComponentRegistry| {
                     registry.get_or_register::<#name>();
                 };
         }
     };
 
     let expanded = quote! {
-        impl #impl_generics ::apex_core::component::Component for #name #ty_generics #where_clause {
+        impl #impl_generics #apex::component::Component for #name #ty_generics #where_clause {
             #register_requires_impl
         }
 
@@ -179,9 +258,13 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
 /// - components (any type with `Component` — automatically a Bundle)
 /// - other Bundle structs (nesting, recursive expansion)
 /// - Bundle tuples
-#[proc_macro_derive(Bundle)]
+#[proc_macro_derive(Bundle, attributes(apex))]
 pub fn derive_bundle(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    let apex = match crate_path(&input.attrs, "apex-core", "apex_core", None) {
+        Ok(path) => path,
+        Err(e) => return e.to_compile_error().into(),
+    };
     let name = &input.ident;
 
     let fields: Vec<&syn::Field> = match &input.data {
@@ -217,9 +300,9 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
     let expanded = quote! {
         // SAFETY: the ids are the fields' own ids in field order, and every write method
         // hands each field the slice of columns for its own components.
-        unsafe impl #impl_generics ::apex_core::Bundle for #name #ty_generics #where_clause {
+        unsafe impl #impl_generics #apex::Bundle for #name #ty_generics #where_clause {
             fn component_count() -> usize {
-                0usize #( + <#field_types as ::apex_core::Bundle>::component_count() )*
+                0usize #( + <#field_types as #apex::Bundle>::component_count() )*
             }
 
             // FIELD order (= traversal order of write_into_batch / write_data_into_batch); NO sorting.
@@ -227,39 +310,39 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
             // The sorted archetype key is produced by the trait's default `component_ids`. The static one (by
             // field TYPES) requires no bundle value (§10.10, removes the make_bundle-probe footgun).
             fn static_component_ids(
-                registry: &mut ::apex_core::ComponentRegistry,
-                out: &mut ::apex_core::smallvec::SmallVec<[::apex_core::ComponentId; 8]>,
+                registry: &mut #apex::ComponentRegistry,
+                out: &mut #apex::smallvec::SmallVec<[#apex::ComponentId; 8]>,
             ) {
                 #(
-                    <#field_types as ::apex_core::Bundle>::static_component_ids(registry, out);
+                    <#field_types as #apex::Bundle>::static_component_ids(registry, out);
                 )*
             }
 
             unsafe fn write_into(
                 self,
-                world: &mut ::apex_core::World,
-                archetype_id: ::apex_core::ArchetypeId,
+                world: &mut #apex::World,
+                archetype_id: #apex::ArchetypeId,
                 row: usize,
-                tick: ::apex_core::Tick,
+                tick: #apex::Tick,
             ) {
                 #(
-                    unsafe { ::apex_core::Bundle::write_into(#field_accessors, world, archetype_id, row, tick) };
+                    unsafe { #apex::Bundle::write_into(#field_accessors, world, archetype_id, row, tick) };
                 )*
             }
 
             unsafe fn write_data_into_batch(
                 self,
-                world: &mut ::apex_core::World,
-                archetype_id: ::apex_core::ArchetypeId,
+                world: &mut #apex::World,
+                archetype_id: #apex::ArchetypeId,
                 row: usize,
-                tick: ::apex_core::Tick,
+                tick: #apex::Tick,
                 col_indices: &[usize],
             ) {
                 let mut _offset = 0usize;
                 #(
-                    let _cnt = <#field_types as ::apex_core::Bundle>::component_count();
+                    let _cnt = <#field_types as #apex::Bundle>::component_count();
                     unsafe {
-                        ::apex_core::Bundle::write_data_into_batch(
+                        #apex::Bundle::write_data_into_batch(
                             #field_accessors, world, archetype_id, row, tick, &col_indices[_offset.._offset + _cnt]
                         )
                     };
@@ -268,7 +351,7 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
             }
 
             fn needs_drop() -> bool {
-                false #( || <#field_types as ::apex_core::Bundle>::needs_drop() )*
+                false #( || <#field_types as #apex::Bundle>::needs_drop() )*
             }
         }
     };
@@ -291,7 +374,7 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
 ///
 /// Enums with data, tuple structs without fields and unions are rejected with a compile
 /// error.
-#[proc_macro_derive(Scriptable)]
+#[proc_macro_derive(Scriptable, attributes(apex))]
 pub fn derive_scriptable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_scriptable(input) {
@@ -301,14 +384,15 @@ pub fn derive_scriptable(input: TokenStream) -> TokenStream {
 }
 
 fn expand_scriptable(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let scripting = crate_path(&input.attrs, "apex-scripting", "apex_scripting", Some("scripting"))?;
     let ident = &input.ident;
     let type_name = ident.to_string();
 
     match &input.data {
         Data::Struct(s) => match &s.fields {
-            Fields::Named(f) => expand_named_struct(ident, &type_name, &f.named),
-            Fields::Unnamed(f) => expand_tuple_struct(ident, &type_name, &f.unnamed),
-            Fields::Unit => expand_unit_struct(ident, &type_name),
+            Fields::Named(f) => expand_named_struct(&scripting, ident, &type_name, &f.named),
+            Fields::Unnamed(f) => expand_tuple_struct(&scripting, ident, &type_name, &f.unnamed),
+            Fields::Unit => expand_unit_struct(&scripting, ident, &type_name),
         },
 
         Data::Enum(e) => {
@@ -320,7 +404,7 @@ fn expand_scriptable(input: DeriveInput) -> syn::Result<TokenStream2> {
                     ));
                 }
             }
-            expand_c_like_enum(ident, &type_name, &e.variants)
+            expand_c_like_enum(&scripting, ident, &type_name, &e.variants)
         }
 
         Data::Union(_) => Err(syn::Error::new_spanned(
@@ -332,6 +416,7 @@ fn expand_scriptable(input: DeriveInput) -> syn::Result<TokenStream2> {
 
 /// A struct with named fields → mlua::Table
 fn expand_named_struct(
+    scripting: &TokenStream2,
     ident: &syn::Ident,
     type_name: &str,
     named_fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
@@ -379,23 +464,23 @@ fn expand_named_struct(
     });
 
     Ok(quote! {
-        impl ::apex_scripting::ScriptableRegistrar for #ident {
+        impl #scripting::ScriptableRegistrar for #ident {
             fn type_name_str() -> &'static str { #type_name }
             fn field_names() -> &'static [&'static str] { &[#(#field_names_arr),*] }
 
-            fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
+            fn to_lua(&self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
                 let t = lua.create_table()?;
                 #(#to_lua_stmts)*
-                Ok(::apex_scripting::mlua::Value::Table(t))
+                Ok(#scripting::mlua::Value::Table(t))
             }
 
-            fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
+            fn from_lua(val: &#scripting::mlua::Value) -> ::std::option::Option<Self> {
                 let t = val.as_table()?;
                 #(#from_lua_stmts)*
                 ::std::option::Option::Some(Self { #(#struct_fields),* })
             }
 
-            fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
+            fn register_lua_type(lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<()> {
                 let t = lua.create_table()?;
                 t.set("new", lua.create_function(|lua, (#(#reg_arg_names),*): (#(#field_types),*)| {
                     let t = lua.create_table()?;
@@ -406,16 +491,16 @@ fn expand_named_struct(
             }
         }
 
-        impl ::apex_scripting::mlua::IntoLua for #ident {
-            fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
-                <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
+        impl #scripting::mlua::IntoLua for #ident {
+            fn into_lua(self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
+                <Self as #scripting::ScriptableRegistrar>::to_lua(&self, lua)
             }
         }
 
-        impl ::apex_scripting::mlua::FromLua for #ident {
-            fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
-                <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                    .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
+        impl #scripting::mlua::FromLua for #ident {
+            fn from_lua(value: #scripting::mlua::Value, _lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<Self> {
+                <Self as #scripting::ScriptableRegistrar>::from_lua(&value)
+                    .ok_or_else(|| #scripting::mlua::Error::runtime(
                         ::std::format!("cannot convert Lua value to {}", #type_name)
                     ))
             }
@@ -425,6 +510,7 @@ fn expand_named_struct(
 
 /// A tuple struct (for example `struct Gravity(f32)`) → scalar
 fn expand_tuple_struct(
+    scripting: &TokenStream2,
     ident: &syn::Ident,
     type_name: &str,
     unnamed_fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
@@ -444,23 +530,23 @@ fn expand_tuple_struct(
         // A single field → table { _value = ... } (consistent with the constructor)
         let ft = &field_types[0];
         Ok(quote! {
-            impl ::apex_scripting::ScriptableRegistrar for #ident {
+            impl #scripting::ScriptableRegistrar for #ident {
                 fn type_name_str() -> &'static str { #type_name }
                 fn field_names() -> &'static [&'static str] { &["0"] }
 
-                fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
+                fn to_lua(&self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
                     let t = lua.create_table()?;
                     t.set("_value", self.0.clone())?;
-                    Ok(::apex_scripting::mlua::Value::Table(t))
+                    Ok(#scripting::mlua::Value::Table(t))
                 }
 
-                fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
+                fn from_lua(val: &#scripting::mlua::Value) -> ::std::option::Option<Self> {
                     let t = val.as_table()?;
                     let inner: #ft = t.get("_value").ok()?;
                     ::std::option::Option::Some(Self(inner))
                 }
 
-                fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
+                fn register_lua_type(lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<()> {
                     let t = lua.create_table()?;
                     t.set("new", lua.create_function(|lua, v: #ft| {
                         let t = lua.create_table()?;
@@ -471,16 +557,16 @@ fn expand_tuple_struct(
                 }
             }
 
-            impl ::apex_scripting::mlua::IntoLua for #ident {
-                fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
-                    <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
+            impl #scripting::mlua::IntoLua for #ident {
+                fn into_lua(self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
+                    <Self as #scripting::ScriptableRegistrar>::to_lua(&self, lua)
                 }
             }
 
-            impl ::apex_scripting::mlua::FromLua for #ident {
-                fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
-                    <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                        .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
+            impl #scripting::mlua::FromLua for #ident {
+                fn from_lua(value: #scripting::mlua::Value, _lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<Self> {
+                    <Self as #scripting::ScriptableRegistrar>::from_lua(&value)
+                        .ok_or_else(|| #scripting::mlua::Error::runtime(
                             ::std::format!("cannot convert Lua value to {}", #type_name)
                         ))
                 }
@@ -526,23 +612,23 @@ fn expand_tuple_struct(
         });
 
         Ok(quote! {
-            impl ::apex_scripting::ScriptableRegistrar for #ident {
+            impl #scripting::ScriptableRegistrar for #ident {
                 fn type_name_str() -> &'static str { #type_name }
                 fn field_names() -> &'static [&'static str] { &[#(#field_names_arr),*] }
 
-                fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
+                fn to_lua(&self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
                     let t = lua.create_table()?;
                     #(#to_lua_stmts)*
-                    Ok(::apex_scripting::mlua::Value::Table(t))
+                    Ok(#scripting::mlua::Value::Table(t))
                 }
 
-                fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
+                fn from_lua(val: &#scripting::mlua::Value) -> ::std::option::Option<Self> {
                     let t = val.as_table()?;
                     #(#from_lua_stmts)*
                     ::std::option::Option::Some(Self(#(#struct_fields),*))
                 }
 
-                fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
+                fn register_lua_type(lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<()> {
                     let t = lua.create_table()?;
                 t.set("new", lua.create_function(|lua, (#(#reg_arg_names),*): (#(#field_types),*)| {
                         let t = lua.create_table()?;
@@ -553,16 +639,16 @@ fn expand_tuple_struct(
                 }
             }
 
-            impl ::apex_scripting::mlua::IntoLua for #ident {
-                fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
-                    <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
+            impl #scripting::mlua::IntoLua for #ident {
+                fn into_lua(self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
+                    <Self as #scripting::ScriptableRegistrar>::to_lua(&self, lua)
                 }
             }
 
-            impl ::apex_scripting::mlua::FromLua for #ident {
-                fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
-                    <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                        .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
+            impl #scripting::mlua::FromLua for #ident {
+                fn from_lua(value: #scripting::mlua::Value, _lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<Self> {
+                    <Self as #scripting::ScriptableRegistrar>::from_lua(&value)
+                        .ok_or_else(|| #scripting::mlua::Error::runtime(
                             ::std::format!("cannot convert Lua value to {}", #type_name)
                         ))
                 }
@@ -573,38 +659,39 @@ fn expand_tuple_struct(
 
 /// A unit struct (marker) → boolean true + registration as an empty table
 fn expand_unit_struct(
+    scripting: &TokenStream2,
     ident: &syn::Ident,
     type_name: &str,
 ) -> syn::Result<TokenStream2> {
     Ok(quote! {
-        impl ::apex_scripting::ScriptableRegistrar for #ident {
+        impl #scripting::ScriptableRegistrar for #ident {
             fn type_name_str() -> &'static str { #type_name }
             fn field_names() -> &'static [&'static str] { &[] }
 
-            fn to_lua(&self, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
-                Ok(::apex_scripting::mlua::Value::Boolean(true))
+            fn to_lua(&self, _lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
+                Ok(#scripting::mlua::Value::Boolean(true))
             }
 
-            fn from_lua(_val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
+            fn from_lua(_val: &#scripting::mlua::Value) -> ::std::option::Option<Self> {
                 ::std::option::Option::Some(Self)
             }
 
-            fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
+            fn register_lua_type(lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<()> {
                 let t = lua.create_table()?;
                 lua.globals().set(#type_name, t)
             }
         }
 
-        impl ::apex_scripting::mlua::IntoLua for #ident {
-            fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
-                <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
+        impl #scripting::mlua::IntoLua for #ident {
+            fn into_lua(self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
+                <Self as #scripting::ScriptableRegistrar>::to_lua(&self, lua)
             }
         }
 
-        impl ::apex_scripting::mlua::FromLua for #ident {
-            fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
-                <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                    .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
+        impl #scripting::mlua::FromLua for #ident {
+            fn from_lua(value: #scripting::mlua::Value, _lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<Self> {
+                <Self as #scripting::ScriptableRegistrar>::from_lua(&value)
+                    .ok_or_else(|| #scripting::mlua::Error::runtime(
                         ::std::format!("cannot convert Lua value to {}", #type_name)
                     ))
             }
@@ -619,6 +706,7 @@ fn expand_unit_struct(
 /// TileKind.Floor  -- the number 0
 /// ```
 fn expand_c_like_enum(
+    scripting: &TokenStream2,
     ident: &syn::Ident,
     type_name: &str,
     variants: &syn::punctuated::Punctuated<syn::Variant, syn::token::Comma>,
@@ -641,17 +729,17 @@ fn expand_c_like_enum(
     }).collect();
 
     Ok(quote! {
-        impl ::apex_scripting::ScriptableRegistrar for #ident {
+        impl #scripting::ScriptableRegistrar for #ident {
             fn type_name_str() -> &'static str { #type_name }
 
             fn field_names() -> &'static [&'static str] { &[] }
 
-            fn to_lua(&self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
+            fn to_lua(&self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
                 // Emit the real discriminant (matches from_lua and the Lua constants).
-                Ok(::apex_scripting::mlua::Value::Integer((*self as i64) as ::apex_scripting::mlua::Integer))
+                Ok(#scripting::mlua::Value::Integer((*self as i64) as #scripting::mlua::Integer))
             }
 
-            fn from_lua(val: &::apex_scripting::mlua::Value) -> ::std::option::Option<Self> {
+            fn from_lua(val: &#scripting::mlua::Value) -> ::std::option::Option<Self> {
                 let v: i64 = val.as_i64()?;
                 match v {
                     #(#from_lua_arms),*,
@@ -659,23 +747,23 @@ fn expand_c_like_enum(
                 }
             }
 
-            fn register_lua_type(lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<()> {
+            fn register_lua_type(lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<()> {
                 let t = lua.create_table()?;
                 #(#reg_entries)*
                 lua.globals().set(#type_name, t)
             }
         }
 
-        impl ::apex_scripting::mlua::IntoLua for #ident {
-            fn into_lua(self, lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<::apex_scripting::mlua::Value> {
-                <Self as ::apex_scripting::ScriptableRegistrar>::to_lua(&self, lua)
+        impl #scripting::mlua::IntoLua for #ident {
+            fn into_lua(self, lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<#scripting::mlua::Value> {
+                <Self as #scripting::ScriptableRegistrar>::to_lua(&self, lua)
             }
         }
 
-        impl ::apex_scripting::mlua::FromLua for #ident {
-            fn from_lua(value: ::apex_scripting::mlua::Value, _lua: &::apex_scripting::mlua::Lua) -> ::apex_scripting::mlua::Result<Self> {
-                <Self as ::apex_scripting::ScriptableRegistrar>::from_lua(&value)
-                    .ok_or_else(|| ::apex_scripting::mlua::Error::runtime(
+        impl #scripting::mlua::FromLua for #ident {
+            fn from_lua(value: #scripting::mlua::Value, _lua: &#scripting::mlua::Lua) -> #scripting::mlua::Result<Self> {
+                <Self as #scripting::ScriptableRegistrar>::from_lua(&value)
+                    .ok_or_else(|| #scripting::mlua::Error::runtime(
                         ::std::format!("cannot convert Lua value to {}", #type_name)
                     ))
             }

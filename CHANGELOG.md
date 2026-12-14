@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added — ready for crates.io (2026-12-14)
+
+- **`apex-ecs`, one crate for all of it.** Its root is `apex-core`; `scheduler`, `serialization`,
+  `isolated`, `hot_reload` and `scripting` (feature `scripting`) are the other crates whole;
+  `apex_ecs::prelude` is the preludes of the core and the scheduler together.
+- **The derives work through the facade.** `#[derive(Component)]`, `#[derive(Bundle)]` and
+  `#[derive(Scriptable)]` read the manifest of the deriving crate and name `apex-core` (or
+  `apex-scripting`) the way that crate can: directly, under a renamed dependency, or through
+  `apex_ecs`. `#[apex(crate = path)]` names the path by hand, for a crate that reaches the ECS
+  through a re-export of its own.
+- Every published crate carries a description, keywords, categories, the repository, the book as
+  its homepage, the README and the MIT licence text (`LICENSE`). Dependencies between the crates
+  carry versions. `apexforge` and `apexforge-ecs` hold the brand names.
+
 ### Added — the book is published (2026-12-14)
 
 - CI publishes both books on GitHub Pages from `main`, once the tests and the book build are green:

@@ -1,13 +1,20 @@
 [package]
 name = "apex-scripting"
-publish = false
 version.workspace = true
 edition.workspace = true
+description = "Lua 5.4 scripting for ApexForge ECS: systems written in Lua and reloaded without a rebuild."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "lua", "scripting", "gamedev"]
+categories = ["game-development"]
 
 [dependencies]
-apex-core      = { path = "../apex-core" }
-apex-scheduler = { path = "../apex-scheduler" }
-apex-macros    = { path = "../apex-macros" }
+apex-core.workspace = true
+apex-scheduler.workspace = true
+apex-macros.workspace = true
 
 mlua.workspace    = true
 log.workspace     = true

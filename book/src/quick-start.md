@@ -16,6 +16,17 @@ apex-core = "0.1"
 apex-scheduler = "0.1"
 ```
 
+Or one dependency for all of it: `apex-ecs` re-exports every crate of the library, and
+`use apex_ecs::prelude::*;` brings both preludes, the derives included. This book names the crates
+one by one, so that each chapter shows where a name comes from.
+
+<!-- i18n:skip -->
+
+```toml
+[dependencies]
+apex-ecs = "0.1"
+```
+
 Then import the prelude and the scheduler:
 
 ```rust

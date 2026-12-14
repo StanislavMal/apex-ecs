@@ -64,6 +64,7 @@ fn main() {
 
 | Crate | What it holds |
 |---|---|
+| `apex-ecs` | all of the crates below in one: one dependency, one prelude (Lua behind the `scripting` feature) |
 | `apex-core` | the world, entities, components, queries, resources, events, relations, system parameters |
 | `apex-scheduler` | stages, ordering, run conditions, states, the fixed step, parallel execution |
 | `apex-macros` | `#[derive(Component)]`, `#[derive(Bundle)]` and the other derives |
@@ -72,7 +73,9 @@ fn main() {
 | `apex-scripting` | systems written in Lua |
 | `apex-hot-reload` | reloading data files while the program runs |
 
-Most programs need `apex-core` and `apex-scheduler`; the others are added for what they do.
+One dependency, `apex-ecs`, brings all of them, and `use apex_ecs::prelude::*;` the names most
+programs need. A program that wants fewer dependencies names the crates one by one: most need
+`apex-core` and `apex-scheduler`, and add the others for what they do.
 
 ## Documentation
 
@@ -88,4 +91,4 @@ Most programs need `apex-core` and `apex-scheduler`; the others are added for wh
 
 ## License
 
-MIT.
+MIT - see [LICENSE](LICENSE).

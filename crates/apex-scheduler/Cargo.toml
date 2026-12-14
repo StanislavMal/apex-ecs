@@ -1,14 +1,21 @@
 [package]
 name = "apex-scheduler"
-publish = false
 version.workspace = true
 edition.workspace = true
+description = "Parallel system scheduler for ApexForge ECS: stages, explicit ordering, conflict-free batches from declared access."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ecs", "scheduler", "parallel", "gamedev"]
+categories = ["game-development", "concurrency"]
 
 [features]
 default  = []
 
 [dependencies]
-apex-core  = { path = "../apex-core" }
+apex-core.workspace = true
 
 thunderdome.workspace = true
 rustc-hash.workspace  = true
@@ -18,4 +25,4 @@ log.workspace         = true
 rayon.workspace = true
 
 [dev-dependencies]
-apex-macros = { path = "../apex-macros" }
+apex-macros.workspace = true
