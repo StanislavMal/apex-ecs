@@ -32,7 +32,7 @@
 | Д.2 | mdBook локально (`cargo install mdbook` — загрузка, с разрешения пользователя) + сборка книги в CI + публикация на GitHub Pages (Pages включает пользователь в настройках репозитория) | 🔨 mdBook 0.5.4 стоит локально (`mdbook build book` → `book/book/`, в `.gitignore`); джоб `book` в `ci.yml` ставит ту же версию и собирает книгу. Песочница выключена (`[output.html.playground] runnable = false`): иначе mdBook оборачивает каждый кусок в скрытый `fn main`, которого тесты не компилировали, а кнопка «Run» падает — на playground нет крейтов apex; гейт `book_includes` держит флаг (инъекция поймана). Осталось: публикация на Pages — после того как пользователь включит Pages (источник — GitHub Actions) |
 | Д.3 | Главы «Core concepts»: Entities and components, The world, Archetypes and storage | ✅ 2026-12-14 — три главы, тесты `entities_and_components` (6), `the_world` (9), `archetypes_and_storage` (4) |
 | Д.4 | Главы «Queries»: Queries, Filters, Change detection | ✅ 2026-12-14 — тесты `queries` (7), `filters` (5), `change_detection` (7); «не компилируется» — doctest-пары `compile_fail` + контроль в `book/code/src/lib.rs` |
-| Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | ⏳ |
+| Д.5 | Главы «Systems»: Systems, Resources, Events, Commands, The scheduler, Parallelism | 🔨 Systems, Resources, Events, Commands — 2026-12-14 (тесты `systems` 4, `resources` 5, `events` 10, `commands` 6; ловушки `system!` — doctest-пары); The scheduler, Parallelism — дальше |
 | Д.6 | «Beyond the basics»: Relations and hierarchies, Isolated worlds, Serialization, Hot reload, Scripting with Lua | ⏳ |
 | Д.7 | «Going further»: Performance (воспроизводимо, снимок с датой), Coming from Bevy | ⏳ |
 | Д.8 | README (лендинг крейта и книги) + документация крейтов `//!` + аудит публичного API на rustdoc (`missing_docs`) | ⏳ |
@@ -68,3 +68,10 @@
   Ловушка, сохранённая главой из старого руководства: отметка — `increment_change_tick`, а не `current_tick`
   (запись на том же тике невидима — `assert`). Не перенесено: `QueryBuilder` (динамические запросы —
   для скриптинга и инспектора, место в «Beyond the basics» или справочнике), `par_for_each` — в «Parallelism».
+- **2026-12-14 — Д.5, первые четыре главы.** Systems (`system!`, plain fn, состояние, эксклюзивные), Resources,
+  Events, Commands. По пути — **находка ядра** `EVENTS-FIRST-RUN` (реестр долга ядра): система, пропущенная
+  `run_if` с самого первого кадра, теряет накопленные события вопреки ADR-010 (курсор заводится при первом
+  запуске). Глава утверждает только проверенное — удержание для читателя, который уже запускался. Ещё одна
+  деталь, которой не было в старом руководстве: `event_reader`/`EventWriter` в системе паникуют на
+  незарегистрированном типе — глава требует `add_event` явно. Проба показала: в одной стадии писатель
+  события ставится раньше читателя, и читатель видит события в том же кадре — это `assert` главы.

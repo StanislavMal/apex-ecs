@@ -51,3 +51,55 @@
 //!     let _ = healths.len();
 //! });
 //! ```
+//!
+//! In `system!`, a resource is `Res<T>`; a bare `&T` is refused, since in a query `&T` is a
+//! component (chapter "Systems"):
+//!
+//! ```
+//! use apex_core::prelude::*;
+//! struct Gravity(f32);
+//! system! {
+//!     fn read_gravity(gravity: Res<Gravity>) {
+//!         let _ = gravity.0;
+//!     }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use apex_core::prelude::*;
+//! struct Gravity(f32);
+//! system! {
+//!     fn read_gravity(gravity: &Gravity) {
+//!         let _ = gravity.0;
+//!     }
+//! }
+//! ```
+//!
+//! A `system!` has one query parameter; two are refused rather than silently joined (chapter
+//! "Systems"):
+//!
+//! ```
+//! use apex_core::prelude::*;
+//! #[derive(Component)]
+//! struct A;
+//! #[derive(Component)]
+//! struct B;
+//! system! {
+//!     fn both(q: (&A, &B)) {
+//!         let _ = q;
+//!     }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use apex_core::prelude::*;
+//! #[derive(Component)]
+//! struct A;
+//! #[derive(Component)]
+//! struct B;
+//! system! {
+//!     fn both(q: (&A,), r: (&B,)) {
+//!         let _ = (q, r);
+//!     }
+//! }
+//! ```

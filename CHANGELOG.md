@@ -11,6 +11,7 @@
   кода в скрытый `fn main`, которого тесты не компилировали; гейт `book_includes` держит это (2026-12-14).
 - Главы «Core concepts»: Entities and components, The world, Archetypes and storage (2026-12-14).
 - Главы «Queries»: Queries, Filters, Change detection (2026-12-14).
+- Главы «Systems», Resources, Events, Commands (2026-12-14). Найдено по пути: `EVENTS-FIRST-RUN` в реестре долга.
 
 ### Changed — запрос из `QueryState` одалживает номера компонентов; плотный проход без проверки границ (2026-12-13)
 
