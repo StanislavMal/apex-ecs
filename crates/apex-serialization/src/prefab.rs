@@ -886,7 +886,6 @@ mod tests {
                             size,
                         );
                     }
-                    std::mem::forget(r);
                     Ok(buf)
                 },
                 format: "json",

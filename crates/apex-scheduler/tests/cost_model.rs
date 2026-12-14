@@ -5,7 +5,6 @@
 //! cost-model MEASURES the cost and parallelizes where the entity heuristic
 //! would not. This guards against regressing back to entity-only gating.
 
-use apex_core::prelude::*;
 use apex_core::{system, World};
 use apex_macros::Component;
 use apex_scheduler::{Scheduler, StageLabel};

@@ -2470,7 +2470,6 @@ mod tests {
                         size,
                     );
                 }
-                std::mem::forget(r);
                 Ok(buf)
             },
             format: "raw-le-u64",

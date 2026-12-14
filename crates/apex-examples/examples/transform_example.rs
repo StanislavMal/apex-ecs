@@ -31,7 +31,7 @@ use apex_core::prelude::*;
 use apex_core::query::{Changed, Query};
 use apex_core::transform::{self, GlobalTransform, LocalTransform, TransformPlugin};
 use apex_scheduler::{seq, Scheduler, StageLabel};
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 
 fn main() {
     println!("=== Apex ECS — TransformPropagation Example ===\n");

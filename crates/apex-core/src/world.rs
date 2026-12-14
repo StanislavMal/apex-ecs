@@ -4523,7 +4523,6 @@ mod tests {
                 unsafe {
                     std::ptr::copy_nonoverlapping(&r as *const Ref as *const u8, buf.as_mut_ptr(), size);
                 }
-                std::mem::forget(r);
                 Ok(buf)
             },
             format: "json",
