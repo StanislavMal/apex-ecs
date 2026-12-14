@@ -1,4 +1,4 @@
-//! Plain-fn systems (D2-1): an ordinary function as a system — Bevy style 1:1.
+//! Plain-fn systems: an ordinary function as a system — Bevy style 1:1.
 //!
 //! ```ignore
 //! fn movement(time: Res<Time>, mut q: Query<(&Velocity, &mut Transform)>) {

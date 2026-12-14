@@ -66,9 +66,9 @@ use std::marker::PhantomData;
 
 /// Immutable access to a resource.
 ///
-/// The fields are hidden (D2-1): a public `.0` SHADOWED Deref — `res.0` on a
-/// tuple resource yielded `&T` instead of a resource field (a footgun for the
-/// Bevy migrant). Access is via Deref (`*res`, `res.field`) or
+/// The fields are hidden: a public `.0` would SHADOW Deref — `res.0` on a
+/// tuple resource would yield `&T` instead of the resource's field (a trap for
+/// someone coming from Bevy). Access is via Deref (`*res`, `res.field`) or
 /// [`into_inner`](Self::into_inner).
 ///
 /// It also answers whether the resource changed or was added since the reader's own window:
@@ -145,7 +145,7 @@ impl<T: Send + Sync + 'static + std::fmt::Debug> std::fmt::Debug for Res<'_, T> 
 /// Mutable access to a resource.
 ///
 /// Carries the resource's tick cells and stamps the change tick LAZILY on `deref_mut`
-/// (RT-1, the A13 discipline of `Mut<T>`): merely holding a `ResMut<T>` is not
+/// (the same discipline as `Mut<T>`): merely holding a `ResMut<T>` is not
 /// a change; writing through it is. `World::resource_changed_tick` /
 /// `Resources::changed_tick` read the stamp; [`is_changed`](Self::is_changed) and
 /// [`is_added`](Self::is_added) answer against the holder's window, as [`Res`] does.
@@ -214,8 +214,8 @@ impl<'w, T: Send + Sync + 'static> ResMut<'w, T> {
         }
     }
 
-    /// Assign `value` ONLY if it differs (PE-C6, parity with the component
-    /// `Mut::set_if_neq`): an equal value stamps nothing and `Changed`-gated
+    /// Assign `value` ONLY if it differs (as the component
+    /// `Mut::set_if_neq` does): an equal value stamps nothing and `Changed`-gated
     /// consumers of the resource stay quiet; a differing value writes and
     /// stamps. The compare reads through `Deref` (no stamp).
     #[inline]
@@ -455,7 +455,7 @@ impl<'w, T: Send + Sync + 'static> EventWriter<'w, T> {
 unsafe impl<T: Send + Sync + 'static> Send for EventWriter<'_, T> {}
 unsafe impl<T: Send + Sync + 'static> Sync for EventWriter<'_, T> {}
 
-/// Bevy-compatible name for reading removals of component `T` (D2-3):
+/// Bevy-compatible name for reading removals of component `T`:
 /// an ordinary [`EventReader`] of [`Removed<T>`](crate::events::Removed) events.
 ///
 /// Requires tracking to be enabled — `world.track_removals::<T>()` at setup
@@ -506,7 +506,8 @@ pub trait ResourceAccessList {
     fn resource_accesses() -> crate::access::AccessDescriptor;
 
     /// One [`ParamAccess`] per resource of the list, for the self-conflict check of the system
-    /// (PARAM-SELF-CONFLICT). The default takes the borrows from
+    /// (two of its parameters must not borrow one value, one of them mutably). The default takes
+    /// the borrows from
     /// [`resource_accesses`](Self::resource_accesses), which can only refuse more.
     fn resource_param_accesses(out: &mut Vec<ParamAccess>) {
         out.push(ParamAccess::from_descriptor(param_name::<Self>(), &Self::resource_accesses()));
@@ -583,7 +584,8 @@ pub trait EventAccessList {
     fn event_accesses() -> crate::access::AccessDescriptor;
 
     /// One [`ParamAccess`] per event type of the list, for the self-conflict check of the system
-    /// (PARAM-SELF-CONFLICT). The default takes the borrows from
+    /// (two of its parameters must not borrow one value, one of them mutably). The default takes
+    /// the borrows from
     /// [`event_accesses`](Self::event_accesses), which can only refuse more.
     fn event_param_accesses(out: &mut Vec<ParamAccess>) {
         out.push(ParamAccess::from_descriptor(param_name::<Self>(), &Self::event_accesses()));
@@ -649,19 +651,19 @@ impl_event_access_list_tuple!(A, B, C, D, E, F, G, H);
 
 /// Type-safe extraction of system parameters from `SystemContext`.
 ///
-/// The analogue of Bevy `SystemParam`, but WITHOUT the State/Fetch split,
-/// WITHOUT proc macros, WITHOUT changing the existing `system!`/`sequential_system!` macros.
+/// The analogue of Bevy `SystemParam`, implemented by hand rather than derived (no proc
+/// macro).
 ///
 /// # Examples
 ///
 /// ```ignore
 /// // A single resource
 /// type MyParam = ResRead<DeltaTime>;
-/// let dt = MyParam::fetch(&ctx);
+/// let dt = unsafe { MyParam::fetch(&ctx) };
 ///
 /// // A tuple: resource + query + events
 /// type MyParam = (ResRead<DeltaTime>, QueryParam<(&Vel, &mut Pos)>, Listen<CollisionEvent>);
-/// let (dt, q, events) = MyParam::fetch(&ctx);
+/// let (dt, q, events) = unsafe { MyParam::fetch(&ctx) };
 /// ```
 ///
 /// # Why
@@ -673,15 +675,15 @@ impl_event_access_list_tuple!(A, B, C, D, E, F, G, H);
 /// An implementation declares in [`access`](Self::access) everything that
 /// [`fetch`](Self::fetch)/[`get_param`](Self::get_param) borrows, and its own parts do not
 /// conflict: the scheduler runs systems side by side by their DECLARED access, so an undeclared
-/// borrow races with a system it let run beside this one (UNCHECKED-ESCAPES). Bevy's
+/// borrow races with a system it let run beside this one. Bevy's
 /// `SystemParam` is an `unsafe trait` for the same reason.
 pub unsafe trait SystemParam {
     /// What is returned by [`fetch`](SystemParam::fetch) (with lifetime `'w`).
     type Item<'w>;
 
-    /// Per-system persistent state (V3, wave 6b). Lives in the `fn_sys` closure
-    /// across frames — the home for `Query`/`CachedQuery`/`Single` arch-index caches
-    /// (and, later, event cursors). Stateless params use the default `()`.
+    /// Per-system persistent state. Lives with the system across frames and is handed to
+    /// [`get_param`](Self::get_param) on every run — an [`EventReader`] run outside a scheduler
+    /// keeps its event cursor here. Stateless params use `()`.
     /// `Send + Sync` so the boxed system fn keeps its existing bounds (no ripple);
     /// `'static` because it outlives every call and owns no borrows.
     type State: Send + Sync + Default + 'static;
@@ -689,8 +691,8 @@ pub unsafe trait SystemParam {
     /// Static access declaration for the scheduler.
     fn access() -> AccessDescriptor;
 
-    /// What this parameter borrows, for the self-conflict check of the system it belongs to
-    /// (PARAM-SELF-CONFLICT): one [`ParamAccess`] per parameter, a tuple gives one per element.
+    /// What this parameter borrows, for the self-conflict check of the system it belongs to:
+    /// one [`ParamAccess`] per parameter, a tuple gives one per element.
     /// The scheduler refuses a system two of whose parameters borrow one value, one of them
     /// mutably, when it is registered. The default takes the borrows from
     /// [`access`](Self::access) with no bound on the entities, so a parameter that does not
@@ -707,10 +709,11 @@ pub unsafe trait SystemParam {
     /// borrows while the result is live.
     unsafe fn fetch<'w>(ctx: &'w crate::world::SystemContext<'w>) -> Self::Item<'w>;
 
-    /// Stateful fetch (V3): extract the value using the per-system `state`. The default
+    /// Stateful fetch: extract the value using the per-system `state`. The default
     /// ignores `state` and calls [`fetch`](Self::fetch) (for stateless params:
-    /// `Res`/`ResMut`/`EventReader`/`EventWriter`/`Commands`). Caching params
-    /// (the `Query` family) override this to reuse the resolve across frames.
+    /// `Res`/`ResMut`/`EventWriter`/`Commands`/the `Query` family). A param with state
+    /// overrides it: [`EventReader`] resumes from its persistent cursor, and a tuple hands
+    /// each element its own part of the state.
     ///
     /// # Safety
     /// As [`fetch`](Self::fetch).
@@ -722,12 +725,12 @@ pub unsafe trait SystemParam {
     }
 
     /// The param uses deferred commands (`Commands`) — the scheduler inserts an
-    /// auto-apply sync point after the system (D2-1).
+    /// auto-apply sync point after the system.
     fn has_deferred() -> bool {
         false
     }
 
-    /// Validation before running the system (E5): `false` ⇒ the system is SKIPPED
+    /// Validation before running the system: `false` ⇒ the system is SKIPPED
     /// this frame (the skip semantics of `Single<Q>`; Bevy `validate_param`).
     /// Called by the scheduler immediately before [`fetch`](Self::fetch).
     ///
@@ -978,7 +981,7 @@ where
     }
 }
 
-/// `Single<Q, F>` — exactly one match; the system is skipped on 0 or >1 (E5).
+/// `Single<Q, F>` — exactly one match; the system is skipped on 0 or >1.
 unsafe impl<'a, Q, F> SystemParam for crate::query::Single<'a, Q, F>
 where
     Q: WorldQuery + WorldQuerySystemAccess,
@@ -1020,7 +1023,7 @@ where
     }
 }
 
-/// `Option<Single<Q, F>>` — `None` on zero matches; skip only on >1 (E5).
+/// `Option<Single<Q, F>>` — `None` on zero matches; skip only on >1.
 unsafe impl<'a, Q, F> SystemParam for Option<crate::query::Single<'a, Q, F>>
 where
     Q: WorldQuery + WorldQuerySystemAccess,
@@ -1058,7 +1061,7 @@ where
     }
 }
 
-/// Per-system persistent state for an [`EventReader`] param (F4), used when the
+/// Per-system persistent state for an [`EventReader`] param, used when the
 /// function runs outside a scheduler (a scheduled system keeps its cursor in the
 /// store the scheduler installs, declared before its first run). Holds the
 /// system's own event cursor, created on first run and reused every frame so
@@ -1221,7 +1224,7 @@ pub trait WorldQuerySystemAccess: WorldQuery {
 
     /// The shape's entity borrows and the bounds of the entities it visits (`With`/`Without`),
     /// written into `out`: the self-conflict check of a system's parameters compares them
-    /// ([`ParamAccess`], PARAM-SELF-CONFLICT). The default takes the borrows from
+    /// ([`ParamAccess`]). The default takes the borrows from
     /// [`system_access`](Self::system_access) and claims no bound, so a shape that does not
     /// override it is taken to visit every entity: the check can refuse more, never less.
     fn param_access(out: &mut ParamAccess) {
@@ -1241,7 +1244,7 @@ fn param_name<T: ?Sized>() -> String {
     crate::access::readable_type_name(std::any::type_name::<T>())
 }
 
-/// Refuse a plain-fn system whose parameters `P` cannot be live together (PARAM-SELF-CONFLICT):
+/// Refuse a plain-fn system whose parameters `P` cannot be live together:
 /// they are all built for one run, so two that borrow one value, one of them mutably, would hold
 /// two live borrows of it. Called once, when the system is registered; panics naming both.
 pub fn assert_system_params_disjoint<P: SystemParam>(system: &str) {
@@ -1267,8 +1270,7 @@ pub fn assert_auto_system_params_disjoint<S: AutoSystem>(system: &str) {
     crate::access::assert_params_disjoint(system, &params);
 }
 
-/// How the body of an [`AutoSystem`] reads the world through its [`SystemContext`]
-/// (CTX-READS).
+/// How the body of an [`AutoSystem`] reads the world through its [`SystemContext`].
 ///
 /// [`SystemContext`]: crate::world::SystemContext
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

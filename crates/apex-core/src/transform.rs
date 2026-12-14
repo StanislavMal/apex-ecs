@@ -6,11 +6,11 @@
 //! - [`GlobalTransform`] — resulting world matrix (recomputed from the hierarchy)
 //! - [`propagate_transforms`] — exclusive system performing the hierarchical recompute
 //!
-//! # DX (after C1/C2)
+//! # Change detection
 //!
-//! Manual `TransformDirty` is **removed**: dirty-detection goes through
+//! There is no manual dirty flag: dirty-detection goes through
 //! `Changed<LocalTransform>` — reliable for mutations both via `Query<Write>` and
-//! via `World::get_mut` (C1). Just change `LocalTransform` and the recompute
+//! via `World::get_mut`. Just change `LocalTransform` and the recompute
 //! happens automatically, cascading to descendants. Just spawn an
 //! entity with a single `LocalTransform` — `GlobalTransform` is created by the
 //! **`propagate_transforms` system on its first pass** (not at spawn time; until then
@@ -25,6 +25,10 @@
 //!    parent world matrix by value: `Global = parent_global * Local`.
 //!    Each node is visited exactly once; there are no stale parent reads by
 //!    construction (the parent is always computed before the child).
+//!
+//! A `ChildOf` hierarchy that has stayed unchanged for a few runs is also laid out as arrays
+//! in depth-first order; while it stays unchanged, steps 2 and 3 become one linear pass over
+//! them (a node is dirty when it changed or its parent is dirty), with the same result.
 //!
 //! # Usage in the Scheduler
 //!
@@ -46,9 +50,9 @@ use crate::{component::Tick, entity::Entity, relations::ChildOf, world::World};
 /// hashing and without per-frame clearing (generation comparison; reset on wrap).
 /// 21k FxHashSet hash-inserts per frame cost more than the rest of propagate combined.
 ///
-/// Public utility (CR-M4) for the "set of entities per frame" pattern — a replacement
-/// for per-frame `FxHashSet<Entity>` in consumers (engine extract: shadow_markers,
-/// skins active-set). The key is `entity.index()`; the entity generation is not involved,
+/// Public utility for the "set of entities per frame" pattern — a replacement
+/// for a per-frame `FxHashSet<Entity>` in consumers (for example, the per-frame sets
+/// a renderer's extract step builds). The key is `entity.index()`; the entity generation is not involved,
 /// so it is correct only for short-lived (per-frame) sets.
 #[derive(Default)]
 pub struct IndexStamp {
@@ -91,7 +95,7 @@ impl IndexStamp {
 ///
 /// If the entity has no parent (no ChildOf) — this is its world transform.
 ///
-/// # Precision model (large worlds, engine ADR-056 / TD-203)
+/// # Precision model (large worlds)
 ///
 /// `translation` is **f64**: the representable step of an f32 coordinate is
 /// `|v|·2⁻²³` (a millimetre-true world ends at ~±16 km), and the loss happens
@@ -324,7 +328,7 @@ impl Default for LocalTransform {
 /// Recomputed in PostUpdate by the `propagate_transforms` system.
 /// Not serialized — reconstructed from the hierarchy + LocalTransform.
 ///
-/// # Representation (engine ADR-056 hybrid, ratified 2026-07-30)
+/// # Representation (hybrid f64 / f32)
 ///
 /// The linear part (`m3`: rotation·scale·shear — the full upper-left 3×3 of
 /// the old `Mat4`, so non-uniform-scaled hierarchies keep their shear) stays
@@ -336,13 +340,13 @@ impl Default for LocalTransform {
 /// Consumers narrow through ONE of two funnels:
 /// - [`Self::rebased_mat4`] — exact narrowing into a render/anchor window
 ///   (subtract the f64 origin FIRST); the engine's extract boundary.
-/// - [`Self::to_mat4_lossy`] — the absolute matrix in f32, i.e. exactly the
-///   pre-C2 behavior; fine near the origin, quantizes far out (`|v|·2⁻²³`).
+/// - [`Self::to_mat4_lossy`] — the absolute matrix in f32, i.e. exactly what the
+///   old all-f32 `Mat4` held; fine near the origin, quantizes far out (`|v|·2⁻²³`).
 #[derive(Debug, Clone, Copy, PartialEq, apex_macros::Component)]
 pub struct GlobalTransform {
     /// Rotation·scale·shear — the full linear part, f32.
     pub m3: Mat3,
-    /// World translation, f64 (the authoritative half; engine TD-203).
+    /// World translation, f64 (the authoritative half).
     pub translation: DVec3,
 }
 
@@ -385,8 +389,8 @@ impl GlobalTransform {
         }
     }
 
-    /// The absolute world matrix, narrowed to f32 — **exactly the pre-C2
-    /// value** (the old `Mat4` newtype), including its far-from-origin
+    /// The absolute world matrix, narrowed to f32 — **exactly the value the
+    /// old all-f32 `Mat4` newtype held**, including its far-from-origin
     /// quantization. For near-origin/main-thread math that tolerated f32
     /// before; anything crossing to the GPU goes through [`Self::rebased_mat4`].
     #[inline]
@@ -396,8 +400,8 @@ impl GlobalTransform {
 
     /// The window-relative world matrix: the translation is rebased against
     /// `origin` in f64 BEFORE narrowing, the 3×3 passes through bit-for-bit.
-    /// This is the single exact f64 → f32 funnel (the engine's extract
-    /// boundary; ADR-056 camera-relative rendering).
+    /// This is the single exact f64 → f32 funnel (the boundary where a renderer
+    /// draws relative to its camera).
     #[inline]
     pub fn rebased_mat4(&self, origin: DVec3) -> Mat4 {
         mat4_from_m3_t(self.m3, (self.translation - origin).as_vec3())
@@ -468,7 +472,7 @@ fn mat4_from_m3_t(m3: Mat3, t: Vec3) -> Mat4 {
 /// is easy to get sign-wrong: for example, the view-matrix basis of a spot-light must be built from
 /// `back()` (+Z), not from forward (−Z) — a sign mix-up mirrored the spotlight's shadow map
 /// (it self-shadowed its own volumetric cone). Named directions make the sign impossible
-/// to confuse (see `apex-engine/plans/TECH_DEBT.md`, fix 2026-06-15).
+/// to confuse.
 pub trait TransformDirections {
     /// Local −Z in world space (where the object "looks").
     fn forward(&self) -> Vec3;
@@ -1831,8 +1835,8 @@ impl TransformPlugin {
     ///
     /// **Component registration is no longer needed** — `LocalTransform`/`GlobalTransform`
     /// are marked `#[derive(Component)]` and auto-register on `World::new()`
-    /// (linkme). `TransformDirty` and the write-hook are removed (dirty-detection — via
-    /// `Changed<LocalTransform>`, C1). This function only pre-creates the `propagate_transforms`
+    /// (linkme). There is no dirty flag or write hook to install either: dirty-detection goes
+    /// through `Changed<LocalTransform>`. This function only pre-creates the `propagate_transforms`
     /// scratch buffer (which is also created lazily on the first run).
     pub fn register_components(world: &mut World) {
         world.insert_resource(TransformScratch::default());

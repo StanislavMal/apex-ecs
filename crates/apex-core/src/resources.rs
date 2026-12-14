@@ -1,5 +1,4 @@
 use rustc_hash::FxHashMap;
-/// Resources — the world's global singletons.
 use std::any::{Any, TypeId};
 use std::cell::UnsafeCell;
 
@@ -40,7 +39,7 @@ pub(crate) struct ResourceTicks {
 // follows the same discipline as component-column ticks.
 unsafe impl Sync for ResourceCell {}
 
-/// E7: serialize/deserialize fns for a resource type registered for snapshots.
+/// Serialize/deserialize fns for a resource type registered for snapshots.
 #[derive(Clone)]
 pub struct ResourceSerdeFns {
     /// The resource's type name, as `std::any::type_name` gives it: the key of a snapshot entry.
@@ -51,7 +50,7 @@ pub struct ResourceSerdeFns {
     /// Serialize the resource if it is currently present.
     pub serialize: fn(&Resources) -> Option<Result<Vec<u8>, String>>,
     /// Deserialize bytes and insert the resource (stamping `tick` — a restore
-    /// IS a change for change-detection consumers, RT-1).
+    /// IS a change for change-detection consumers).
     pub deserialize: fn(&mut Resources, &[u8], Tick) -> Result<(), String>,
     /// Reader of the retired `bincode` payload: every resource of wire v3 and older was written
     /// so, whatever the type's registration today. Removed with engine TD-608 (2026-12-17).
@@ -123,7 +122,7 @@ pub struct SerializedResource {
     pub data: Vec<u8>,
 }
 
-/// RT-2: name-addressed JSON view of a resource for dynamic consumers (the
+/// Name-addressed JSON view of a resource for dynamic consumers (the
 /// inspector class of tools, reflective UI bindings, scripting). The same
 /// serde-tree idea as `ComponentSerdeFns` in its JSON flavor, read-only:
 /// resources are SOURCES for reflective consumers; writes stay typed.
@@ -218,7 +217,7 @@ impl Resources {
         }
     }
 
-    /// E7: opt a resource type into snapshots in the binary format (`postcard`). Present resources
+    /// Opt a resource type into snapshots in the binary format (`postcard`). Present resources
     /// of this type are then included by [`snapshot_serde`](Self::snapshot_serde) and restored by
     /// [`restore_serde`](Self::restore_serde). A resource that rides a text document a person
     /// reads (a scene) registers with [`register_serde_json`](Self::register_serde_json) instead.
@@ -228,7 +227,7 @@ impl Resources {
         self.serde.insert(TypeId::of::<R>(), ResourceSerdeFns::plain::<R>(false));
     }
 
-    /// E7: opt a resource type into snapshots as a JSON value — the resource counterpart of
+    /// Opt a resource type into snapshots as a JSON value — the resource counterpart of
     /// `register_component_serde_json`, for resources that live in text documents.
     pub fn register_serde_json<
         R: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
@@ -238,7 +237,7 @@ impl Resources {
         self.serde.insert(TypeId::of::<R>(), ResourceSerdeFns::plain::<R>(true));
     }
 
-    /// RT-2: opt a resource type into the name-addressed JSON view (read-only
+    /// Opt a resource type into the name-addressed JSON view (read-only
     /// reflection for dynamic consumers). Independent of the snapshot registry:
     /// a resource may be reflectable without being snapshot-persisted.
     pub fn register_reflect<R: serde::Serialize + Send + Sync + 'static>(&mut self) {
@@ -252,7 +251,7 @@ impl Resources {
         );
     }
 
-    /// RT-2: resolve a registered reflectable resource by name — the full
+    /// Resolve a registered reflectable resource by name — the full
     /// `type_name`, or its unambiguous last `::`-segment (`"Inventory"` for
     /// `"game::items::Inventory"`). `None` when unknown OR ambiguous (two
     /// registered resources sharing a short name must be addressed fully).
@@ -272,8 +271,8 @@ impl Resources {
         found
     }
 
-    /// E7: every registered resource that is present, serialized. A resource whose serializer
-    /// fails is an error naming it, not a silent absence from the document (§0.2a).
+    /// Every registered resource that is present, serialized. A resource whose serializer
+    /// fails is an error naming it, not a silent absence from the document.
     pub fn snapshot_serde(&self) -> Result<Vec<SerializedResource>, String> {
         self.snapshot_serde_as(None)
     }
@@ -306,8 +305,8 @@ impl Resources {
         Ok(out)
     }
 
-    /// E7: deserialize+insert a resource by `type_name`, stamping `tick` as its
-    /// change tick (a restore is a change, RT-1). `format` is what the bytes were written as: it
+    /// Deserialize+insert a resource by `type_name`, stamping `tick` as its
+    /// change tick (a restore is a change). `format` is what the bytes were written as: it
     /// is read by the registration's fns of that format, whichever format the registration named
     /// (ADR-024). A payload in a format the type has no reader for is an error naming both, not a
     /// parse failure of the wrong reader. `Ok(false)` if that type_name was never registered
@@ -350,7 +349,7 @@ impl Resources {
         }
     }
 
-    /// Insert a resource, stamping `tick` as its change tick (RT-1). Into a world that holds no
+    /// Insert a resource, stamping `tick` as its change tick. Into a world that holds no
     /// `T` the resource is also added at `tick`; over a present `T` the old value is dropped and
     /// the add tick stays - a replacement is a change, not an addition.
     pub fn insert<T: Send + Sync + 'static>(&mut self, value: T, tick: Tick) {
@@ -416,7 +415,7 @@ impl Resources {
         r
     }
 
-    /// The resource's change tick (RT-1); `None` when absent.
+    /// The resource's change tick; `None` when absent.
     pub fn changed_tick<T: Send + Sync + 'static>(&self) -> Option<Tick> {
         self.changed_tick_by_type(&TypeId::of::<T>())
     }

@@ -85,7 +85,7 @@ impl<'w> SubWorld<'w> {
 
     /// Build a SubWorld from a RAW `*const World` whose lifetime is NOT tied to `'w`.
     ///
-    /// Takes a raw pointer (not `&World`) DELIBERATELY (MIRI-CD, 2026-07-06): the
+    /// Takes a raw pointer (not `&World`) DELIBERATELY: the
     /// scheduler interleaves this read view with `&mut World` writes (the per-stage tick
     /// bump, `Commands` apply, sequential systems) through a sibling `*mut World`. If
     /// this took `&World`, the stored pointer would inherit that reference's borrow tag,

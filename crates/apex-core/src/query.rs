@@ -1347,7 +1347,7 @@ impl<T: Component + 'static> WorldQuerySystemAccess for Changed<T> {
 
 // ── Added<T> ───────────────────────────────────────────────────
 
-/// Filter "component `T` was ADDED to the entity after `last_run`" (W3-1, parity
+/// Filter "component `T` was ADDED to the entity after `last_run`" (parity
 /// with Bevy `Added<T>`).
 ///
 /// Added-tick semantics: set when the component APPEARS on the entity
@@ -2998,7 +2998,7 @@ pub enum DynQueryError {
     WriteNotSupported,
     /// A write builder requests mutable access to the same component id more
     /// than once (`(&mut T, &mut T)`), which would alias one row's data.
-    /// Mirrors the typed query's self-alias rejection (C2).
+    /// Mirrors the typed query's self-alias rejection.
     AliasedWrite(ComponentId),
 }
 
@@ -3383,7 +3383,7 @@ impl<'w> QueryBuilder<'w> {
     /// Build the read-only dynamic query.
     ///
     /// Errors loudly on unresolved component names and on write terms
-    /// (§0.2a — no silent narrowing of what the caller asked for).
+    /// (no silent narrowing of what the caller asked for).
     pub fn build(self) -> Result<DynQuery<'w>, DynQueryError> {
         if let Some(name) = self.terms.unknown {
             return Err(DynQueryError::UnknownComponent(name));
@@ -3619,7 +3619,7 @@ impl<'w> QueryBuilderMut<'w> {
     /// Build the read/write dynamic query.
     ///
     /// Errors loudly on unresolved names and on a component written twice
-    /// (§0.2a / C2). Hands the world cell straight to the query.
+    /// (two writes of one component would alias one row's data). Hands the world cell straight to the query.
     pub fn build(self) -> Result<DynQueryMut<'w>, DynQueryError> {
         if let Some(name) = self.terms.unknown {
             return Err(DynQueryError::UnknownComponent(name));

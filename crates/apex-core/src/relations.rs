@@ -1,6 +1,6 @@
 //! Relations — links between entities.
 //!
-//! # Model (CR-M1, 2026-06-11)
+//! # Model
 //!
 //! The `(kind, target)` pair is NOT a component and does not participate in
 //! archetype identity. The truth about relations lives in two world indexes:
@@ -22,7 +22,7 @@
 //!   reusing `entity.index` for a new generation does not return foreign
 //!   relations; the encoding limits (2^20 for index, 2^11 for kind) are gone.
 //!
-//! # Sibling order (core ADR-008, 2026-07-13)
+//! # Sibling order (core ADR-008)
 //!
 //! The subject list of every `(kind, target)` entry is ORDERED and the order is a
 //! public guarantee for ALL kinds:
@@ -41,8 +41,8 @@
 //!
 //! The historical model where "the pair is encoded into a ComponentId and forms
 //! part of the archetype" fragmented the world into an archetype-per-parent
-//! (many_foxes @1000 — 22k archetypes) and has been removed; see
-//! apex-engine/plans/CORE_REFACTORING.md (C-1..C-3).
+//! (1000 animated foxes, as in Bevy's `many_foxes`, made 22k archetypes) and has been
+//! removed.
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -631,7 +631,7 @@ pub trait RelationKind: Copy + Send + Sync + 'static {
 
 // ── RelationRegistry ───────────────────────────────────────────
 
-/// Relation hook (W3-1): `fn(&mut World, subject, target)` — called after the
+/// Relation hook: `fn(&mut World, subject, target)` — called after the
 /// operation completes on a consistent world (despawn cleanup: entities may
 /// already be dead). fn-pointer only; MULTIPLE hooks per kind per event are
 /// allowed and fire in registration order (fan-out — several subsystems can
@@ -857,7 +857,7 @@ impl World {
     /// dead target would never be cleared and, on index reuse, would point at a
     /// foreign entity.
     ///
-    /// # Re-parenting and transforms (C5)
+    /// # Re-parenting and transforms
     ///
     /// Changing an entity's `ChildOf` parent does NOT touch its `LocalTransform`,
     /// so `propagate_transforms` (which keys on `Changed<LocalTransform>`) will not
@@ -1158,7 +1158,7 @@ impl World {
     /// ([`last_run_tick`](Self::last_run_tick)), as in [`query`](Self::query).
     ///
     /// `Q` only reads, as in [`query`](Self::query): through a shared `&World` two iterators
-    /// would hand out two live `Mut<T>` of one component (RELATION-QUERY-ALIAS). To write the
+    /// would hand out two live `Mut<T>` of one component. To write the
     /// subjects, take their ids ([`targets_of`](Self::targets_of)) and use
     /// [`get_mut`](Self::get_mut) or [`query_mut`](Self::query_mut).
     pub fn query_relation<'w, R: RelationKind, Q: WorldQuery + ReadOnlyWorldQuery>(
@@ -1456,7 +1456,7 @@ impl RelationKind for Likes {}
 /// The relations of kind `R`, read: a system parameter - of a plain-fn system and of `system!` -
 /// for what [`World::targets_of`], [`World::target_of`] and [`World::has_relation`] read.
 ///
-/// A system reads relations through it rather than through its context (CTX-READS): a `Ctx`
+/// A system reads relations through it rather than through its context: a `Ctx`
 /// reads the whole world, so it cannot sit beside a write parameter, and `Related` can. It
 /// declares no access: the relation indices change only through `&mut World` - commands applied
 /// between stages, exclusive systems - never while systems run side by side.

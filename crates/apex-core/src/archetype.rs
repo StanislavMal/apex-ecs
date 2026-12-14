@@ -311,7 +311,7 @@ impl Column {
         }
     }
 
-    /// Upper bound of this column's per-row change ticks (PE-C2): if it is not
+    /// Upper bound of this column's per-row change ticks: if it is not
     /// newer than a consumer's `last_run`, NO row of the column passes
     /// `Changed<T>` — the archetype may be skipped without a row scan.
     #[inline]
@@ -319,7 +319,7 @@ impl Column {
         self.max_change_tick.get()
     }
 
-    /// Upper bound of this column's per-row added ticks (PE-C2, `Added<T>`).
+    /// Upper bound of this column's per-row added ticks (the bound `Added<T>` skips by).
     #[inline]
     pub fn max_added_tick(&self) -> Tick {
         self.max_added_tick.get()
@@ -854,7 +854,7 @@ impl Column {
             .unwrap_or(Tick::ZERO)
     }
 
-    /// Component-added tick for row `row` (W3-1, `Added<T>`).
+    /// Component-added tick for row `row` (what `Added<T>` compares).
     #[inline]
     pub fn get_added_tick(&self, row: usize) -> Tick {
         self.added_ticks
@@ -1038,7 +1038,7 @@ impl Archetype {
 
     /// The change tick of one component in the given row (`None` if the
     /// archetype lacks the component). Manual change detection for dynamic
-    /// consumers (RT-1) — compare with `Tick::is_newer_than`.
+    /// consumers — compare with `Tick::is_newer_than`.
     pub fn change_tick_of(&self, row: usize, component_id: ComponentId) -> Option<Tick> {
         let col_idx = self.column_index(component_id)?;
         Some(self.columns[col_idx].get_tick(row))

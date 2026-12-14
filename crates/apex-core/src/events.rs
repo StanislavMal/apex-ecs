@@ -376,7 +376,7 @@ impl<T> Events<T> {
 
     /// Mutable version that advances the cursor to the end of the buffer.
     ///
-    /// ⚠ INVARIANT (F5): this must mutate ONLY cursor state (`cursors`,
+    /// ⚠ INVARIANT: this must mutate ONLY cursor state (`cursors`,
     /// `lagging_count`) and never the `events` buffer. `EventIterator::Drop`
     /// calls it while `&events[i]` references it handed out may still be live;
     /// soundness relies on the mutated fields being disjoint from `events`
@@ -630,8 +630,7 @@ impl<T> Drop for EventReadGuard<'_, T> {
     }
 }
 
-/// `for e in reader.read() { ... }` — the main event idiom of Bevy (engine
-/// TD-24). The guard converts into an owning [`EventIterator`]; the cursor
+/// `for e in reader.read() { ... }` — the main event idiom of Bevy. The guard converts into an owning [`EventIterator`]; the cursor
 /// advance to the end of the buffer happens when the iterator is dropped (i.e.
 /// also on `break` — partial iteration skips the remainder, just like the guard
 /// itself).

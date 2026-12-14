@@ -16,11 +16,10 @@ pub static COMPONENT_REGISTRARS: [ComponentRegistrarFn] = [..];
 /// auto-registration on `World::new()` does not run, components are registered
 /// lazily (`get_or_register` on spawn/insert). Miri: linkme's distributed-slice
 /// address arithmetic overflows under Miri, so the same lazy path is used —
-/// components still register on first use (only `#[require]` pre-application is
-/// skipped, like wasm). ⚠ Consequence: `#[require(...)]` on wasm is not yet
-/// applied (derive registrars do not run) — TD-25 in
-/// `apex-engine/plans/TECH_DEBT.md`, to be closed before the first wasm runtime (plan:
-/// lazy require via a Component trait method).
+/// components still register on first use. `#[require(...)]` still applies there:
+/// a type's required components are registered by
+/// [`Component::register_requires`] on the type's first registration, whichever
+/// path triggers it.
 #[cfg(any(target_arch = "wasm32", miri))]
 pub static COMPONENT_REGISTRARS: [ComponentRegistrarFn; 0] = [];
 
@@ -36,7 +35,7 @@ impl ComponentId {
     /// Sentinel meaning "component not registered" — used by optional query
     /// forms (`Maybe`/`MaybeWrite`) and `Or<>` branches to PRESERVE the
     /// ALIGNMENT of the ids list against `component_count()` (otherwise components after
-    /// an unregistered one would read someone else's id — a latent bug until W2).
+    /// an unregistered one would read someone else's id).
     /// No real component ever gets this id (`next_id` grows from 0).
     pub const INVALID: Self = Self(u32::MAX);
 }
@@ -60,9 +59,9 @@ impl Tick {
     /// A row unchanged for longer would "wrap around" into a false Changed after
     /// `2³¹ / ticks-per-second` of uptime — the tick advances once per scheduler
     /// STAGE plus the frame boundary, so e.g. a 7-stage schedule @60 FPS runs
-    /// ~480 ticks/s ⇒ ≈ 52 days (PE-C7). A periodic clamp
+    /// ~480 ticks/s ⇒ ≈ 52 days. A periodic clamp
     /// ([`World::check_change_ticks`](crate::World::check_change_ticks))
-    /// pulls old ticks up to this age, preserving the invariant (W2-3).
+    /// pulls old ticks up to this age, preserving the invariant.
     pub const MAX_CHANGE_AGE: u32 = 1 << 30;
 
     /// The window of a reader that has never run, at `current`: older than every tick the
@@ -124,7 +123,7 @@ impl std::fmt::Display for ComponentSerdeError {
     }
 }
 
-/// An opaque **(de)serialization context**, threaded into [`ComponentSerdeFns`] (TD-44). The core does
+/// An opaque **(de)serialization context**, threaded into [`ComponentSerdeFns`]. The core does
 /// NOT know its contents — the consumer (engine/editor) implements its own type and **downcasts** via
 /// [`as_any_mut`](SerdeContext::as_any_mut). This way a component holding an external reference (an asset
 /// Handle, an Entity reference during remap) resolves it during (de)serialization, while apex-ecs stays
@@ -195,7 +194,7 @@ pub struct ComponentSerdeFns {
     pub format: &'static str,
 }
 
-/// Remap of `Entity` references INSIDE a component (E6, Bevy's MapEntities analog). After
+/// Remap of `Entity` references INSIDE a component (the analog of Bevy's `MapEntities`). After
 /// a snapshot `restore` all old `Entity`s are recreated with NEW ids; a component
 /// holding an `Entity` (e.g. `Target(Entity)`) must update its references, otherwise
 /// they point into the void. Called by the SECOND restore pass, when the
@@ -207,7 +206,7 @@ pub struct ComponentSerdeFns {
 pub type MapEntitiesFn = unsafe fn(*mut u8, f: &mut dyn FnMut(crate::Entity) -> crate::Entity);
 
 /// A component holding `Entity` references that must be remapped on snapshot
-/// restore (E6). Registered via
+/// restore. Registered via
 /// [`World::register_map_entities`](crate::World::register_map_entities).
 ///
 /// ```ignore
@@ -335,7 +334,7 @@ pub struct ComponentInfo {
     /// named, these are the other two. `[None, None]` for context-dependent fns, which exist in
     /// one format only. Read through [`serde_as`](Self::serde_as).
     pub serde_alt: [Option<ComponentSerdeFns>; 2],
-    /// Remap of Entity references on restore (E6) — `None` if the component does not
+    /// Remap of Entity references on restore — `None` if the component does not
     /// hold any. Populated by `register_map_entities::<T>()`.
     pub map_entities: Option<MapEntitiesFn>,
     /// Reader of this type's payloads in the retired `bincode` encoding (wire v3 and older) — set
@@ -366,12 +365,12 @@ impl ComponentInfo {
 /// first use. A component must be `Send + Sync + 'static`, since systems read components from
 /// several threads.
 pub trait Component: Send + Sync + 'static {
-    /// Registration of **required components** (`#[require(...)]`, D2-4). The default is no requirements;
+    /// Registration of **required components** (`#[require(...)]`). The default is no requirements;
     /// `#[derive(Component)]` overrides it, calling `register_required::<Self, R>()` for each
     /// `R`. Called from [`ComponentRegistry::register`] EXACTLY ONCE on the type's first registration —
     /// therefore `#[require]` works on **ALL** platforms (including wasm) via lazy registration,
     /// **without** `linkme`/linker magic: natively the requirements are registered by the distributed-slice registrar
-    /// (via `register`), on wasm by the component's first use (also via `register`). TD-25.
+    /// (via `register`), on wasm by the component's first use (also via `register`).
     fn register_requires(_registry: &mut ComponentRegistry) {}
 }
 
@@ -607,8 +606,8 @@ impl ComponentRegistry {
         }
     }
 
-    /// Declare: component `C` requires `R` (D2-4, Bevy's
-    /// `#[require(...)]` analog). When `C` APPEARS on an entity, a missing `R`
+    /// Declare: component `C` requires `R` (the analog of Bevy's
+    /// `#[require(...)]`). When `C` APPEARS on an entity, a missing `R`
     /// is inserted as `R::default()` (an explicitly set value always wins).
     /// Called by the derive-macro registrar or manually
     /// ([`World::require_component`](crate::World::require_component)).
@@ -735,7 +734,7 @@ impl ComponentRegistry {
         id
     }
 
-    /// Register a component with **context-dependent** serde functions (TD-44): a component with
+    /// Register a component with **context-dependent** serde functions: a component with
     /// an external reference (an asset Handle, an Entity reference) is (de)serialized via [`SerdeContext`],
     /// which is provided by `WorldSerializer::*_with` / `PrefabLoader`. Unlike [`register_serde`](Self::register_serde), it **always
     /// replaces** the serde functions (context-dependent ones take priority over the default postcard/json). The resolver itself lives in
@@ -759,7 +758,7 @@ impl ComponentRegistry {
         }
     }
 
-    /// Does ANY registered component hold remappable `Entity` references (E6)?
+    /// Does ANY registered component hold remappable `Entity` references?
     ///
     /// The cheap gate for a caller whose only alternative is sweeping every entity of the world to
     /// repair references — the editor's structural undo, which brings a deleted object back under a
@@ -808,12 +807,12 @@ impl ComponentRegistry {
         self.by_id.get(id.0 as usize)
     }
 
-    /// RT-2: resolve a component by name — the full `type_name`, or its
+    /// Resolve a component by name — the full `type_name`, or its
     /// unambiguous last `::`-segment (`"UiText"` for `"apex_ui::text::UiText"`).
     /// The shared resolver of every dynamic consumer (scripting
     /// `get_component`/`set_component`, reflective bindings). Errors are
-    /// human-readable strings (§0.2a: unknown and AMBIGUOUS names refuse
-    /// loudly instead of guessing).
+    /// human-readable strings: unknown and AMBIGUOUS names are refused
+    /// with an error instead of guessed.
     pub fn find_by_name(&self, name: &str) -> Result<&ComponentInfo, String> {
         if let Some(info) = self.by_id.iter().find(|i| i.name == name) {
             return Ok(info);

@@ -151,8 +151,7 @@ impl QueryCache {
 // ── ArchetypeStats ─────────────────────────────────────────────
 
 /// Summary from [`World::archetype_stats`]: number of archetypes, how many are
-/// empty, total live rows, the maximum rows in a single archetype, and memory
-/// (W3-5).
+/// empty, total live rows, the maximum rows in a single archetype, and memory.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ArchetypeStats {
     /// Number of archetypes, empty ones included.
@@ -410,8 +409,8 @@ impl World {
     /// run compares `is_newer_than(T)` - strictly greater - and the write is invisible FOREVER, not
     /// late. Inside a schedule the stage windows advance the clock between systems, which is why
     /// the hole only shows for readers called directly (an editor maintenance pass, an extract
-    /// between frames) - and why it hid: engine TD-565, a transform spawned right after a direct
-    /// `propagate_transforms` never received its `GlobalTransform`.
+    /// between frames) - and why it hid so long: in the engine built on this crate, a transform
+    /// spawned right after a direct `propagate_transforms` never received its `GlobalTransform`.
     ///
     /// Use it wherever a reader stamps its own base (`last_run = world.current_tick()`): one call,
     /// and every later write is strictly newer than the mark.
@@ -438,8 +437,8 @@ impl World {
         }
     }
 
-    /// Clamp stale change-ticks to the [`Tick::MAX_CHANGE_AGE`] window (W2-3,
-    /// analogous to Bevy's `check_change_ticks`).
+    /// Clamp stale change-ticks to the [`Tick::MAX_CHANGE_AGE`] window (analogous
+    /// to Bevy's `check_change_ticks`).
     ///
     /// `Changed<T>` uses wrapping comparison, correct for a difference < 2³¹: a
     /// row unchanged for longer would become falsely Changed after
@@ -480,7 +479,7 @@ impl World {
     /// each STAGE equal to the tick at which that stage last ran. Together with
     /// advancing `current_tick` between stages ([`tick`](Self::tick)) this gives **cross-stage
     /// change detection**: a write in a late stage of frame N is visible to an
-    /// earlier stage of frame N+1 (closing the per-frame-tick blind spot, TD-52).
+    /// earlier stage of frame N+1, which a single per-frame base would miss.
     /// Direct use outside the scheduler is usually unnecessary.
     #[inline]
     pub fn set_last_run_tick(&mut self, tick: Tick) {
@@ -525,7 +524,7 @@ impl World {
     /// End the frame: **flush all events + advance the change-tick**.
     ///
     /// A self-contained replacement for the manual `flush_all_events()` +
-    /// `tick()` pair when running **without a scheduler** (#9). Call it once at
+    /// `tick()` pair when running **without a scheduler**. Call it once at
     /// the end of each game-loop iteration:
     ///
     /// ```ignore
@@ -575,8 +574,9 @@ impl World {
         self.chunk_config = config;
     }
 
-    /// The §0.2a error policy for this world (log/panic/silent/custom + anomaly
-    /// counters). See [`crate::error`]. Default: [`ErrorMode::Warn`].
+    /// The error policy for this world: what happens when an operation is refused or
+    /// dropped instead of failing silently (log/panic/silent/custom + anomaly counters).
+    /// See [`crate::error`]. Default: [`ErrorMode::Warn`].
     #[inline]
     pub fn error_handler(&self) -> &ErrorHandler {
         &self.error_handler
@@ -642,7 +642,7 @@ impl World {
         self.registry.register_serde_json::<T>()
     }
 
-    /// Register a component with **context-dependent** serde functions (TD-44): a
+    /// Register a component with **context-dependent** serde functions: a
     /// component with an external reference (asset Handle, Entity reference) is
     /// (de)serialized through [`SerdeContext`](crate::SerdeContext), which is
     /// passed into `WorldSerializer::snapshot_with`/`restore_with`. The resolver
@@ -655,7 +655,7 @@ impl World {
         self.registry.register_serde_with::<T>(fns)
     }
 
-    /// Register Entity-reference remapping for component `T` (E6): on snapshot
+    /// Register Entity-reference remapping for component `T`: on snapshot
     /// `restore`, old Entity ids INSIDE `T` (e.g. `Target(Entity)`) are updated to
     /// the new ones by a second restore pass via
     /// [`MapEntities::map_entities`](crate::component::MapEntities::map_entities).
@@ -673,7 +673,7 @@ impl World {
         id
     }
 
-    /// E6: remap Entity references inside all of `entity`'s components that
+    /// Remap Entity references inside all of `entity`'s components that
     /// registered a [`MapEntitiesFn`](crate::component::MapEntitiesFn), via `f`.
     /// Called by `restore` AFTER the full old→new map is built (including forward
     /// references). No-op for a dead entity / components without remapping.
@@ -781,7 +781,7 @@ impl World {
         self.registry.set_flag(cid, flag);
     }
 
-    /// Declare: component `C` requires `R` (D2-4, analogous to Bevy's
+    /// Declare: component `C` requires `R` (analogous to Bevy's
     /// `#[require]`).
     ///
     /// When `C` appears on an entity (spawn / insert), a missing `R` is pulled in
@@ -1076,7 +1076,7 @@ impl World {
         &self.archetypes
     }
 
-    /// Archetype summary — debug / profiling (CR-M4).
+    /// Archetype summary — debug / profiling.
     ///
     /// Empty archetypes are not reused for another composition and are not
     /// compacted (the append-only invariant is cheaper; a slot for a MATCHING
@@ -1116,7 +1116,7 @@ impl World {
 
     /// Insert a component's raw serialized bytes by [`ComponentId`] (dynamic:
     /// the component type is not known statically — used on snapshot/prefab
-    /// restore). See the `_dyn` naming canon in `docs/CONVENTIONS.md`.
+    /// restore). The `_dyn` suffix marks a method addressed by id instead of by type.
     #[inline]
     pub fn insert_dyn(
         &mut self,
@@ -1165,7 +1165,7 @@ impl World {
         self.resources.insert(value, tick);
     }
 
-    /// E7: include resource `R` in the snapshot (opt-in, binary `postcard`). After this,
+    /// Include resource `R` in the snapshot (opt-in, binary `postcard`). After this,
     /// `WorldSerializer::snapshot` saves the present resource `R`, and `restore`
     /// restores it. Without registration, resources do NOT go into the snapshot
     /// (the world may contain non-serializable resources — GPU handles, etc.).
@@ -1177,7 +1177,7 @@ impl World {
         self.resources.register_serde::<R>();
     }
 
-    /// E7: include resource `R` in the snapshot as a JSON value — for resources that ride a
+    /// Include resource `R` in the snapshot as a JSON value — for resources that ride a
     /// text document a person reads (a scene), the counterpart of `register_component_serde_json`.
     pub fn register_resource_serde_json<
         R: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
@@ -1205,8 +1205,8 @@ impl World {
     }
 
     /// Restore one resource from its serde bytes written as `format`. `Ok(true)` = applied,
-    /// `Ok(false)` = type not registered for serde on this world (caller warns,
-    /// §0.2a). Consumed by `WorldSerializer`.
+    /// `Ok(false)` = type not registered for serde on this world (the caller warns
+    /// rather than dropping it silently). Consumed by `WorldSerializer`.
     pub fn restore_resource_serde(
         &mut self,
         type_name: &str,
@@ -1218,7 +1218,7 @@ impl World {
     }
 
     /// Restore one resource from a payload in the retired `bincode` encoding (wire v3 and older).
-    /// Removed with engine TD-608 (2026-12-17).
+    /// This reader goes away together with the `bincode` dependency.
     pub fn restore_resource_serde_legacy_bincode(
         &mut self,
         type_name: &str,
@@ -1228,14 +1228,14 @@ impl World {
         self.resources.restore_serde_legacy_bincode(type_name, bytes, tick)
     }
 
-    /// RT-2: opt resource `R` into the name-addressed read-only JSON view
+    /// Opt resource `R` into the name-addressed read-only JSON view
     /// (dynamic consumers: reflective bindings, scripting, inspector-class
     /// tools). Independent of the snapshot registry.
     pub fn register_resource_reflect<R: serde::Serialize + Send + Sync + 'static>(&mut self) {
         self.resources.register_reflect::<R>();
     }
 
-    /// RT-2: serialize a reflect-registered resource to a JSON tree by name
+    /// Serialize a reflect-registered resource to a JSON tree by name
     /// (full `type_name` or unambiguous last segment). `None` — name unknown/
     /// ambiguous or the resource is not currently present.
     pub fn resource_json_by_name(&self, name: &str) -> Option<Result<serde_json::Value, String>> {
@@ -1243,9 +1243,9 @@ impl World {
         (fns.to_json)(&self.resources)
     }
 
-    /// RT-1: the change tick of resource `T` (`None` when absent). Stamped by
-    /// `insert_resource`, `&mut` acquisition through the world, and
-    /// `ResMut::deref_mut` (lazy). Compare with
+    /// The change tick of resource `T` (`None` when absent). Stamped by
+    /// `insert_resource` and by a write through a [`ResMut`] (`deref_mut`; acquiring
+    /// one stamps nothing). Compare with
     /// [`Tick::is_newer_than`](crate::component::Tick::is_newer_than).
     pub fn resource_changed_tick<T: Send + Sync + 'static>(&self) -> Option<Tick> {
         self.resources.changed_tick::<T>()
@@ -1287,7 +1287,8 @@ impl World {
             .map(|(value, added, changed)| crate::system_param::Res::with_ticks(value, added, changed, last_run))
     }
 
-    /// RT-1 + RT-2: the change tick of a REFLECT-REGISTERED resource by name
+    /// The change tick of a resource registered with
+    /// [`register_resource_reflect`](Self::register_resource_reflect), by name
     /// (same resolution as [`resource_json_by_name`](Self::resource_json_by_name)).
     pub fn resource_changed_tick_by_name(&self, name: &str) -> Option<Tick> {
         let fns = self.resources.reflect_by_name(name)?;
@@ -1304,8 +1305,8 @@ impl World {
         self.resources.get::<T>()
     }
 
-    /// Exclusive resource access with LAZY change detection (PE-C6, Bevy
-    /// `World::resource_mut` parity): the returned [`ResMut`] stamps the change
+    /// Exclusive resource access with LAZY change detection (as Bevy's
+    /// `World::resource_mut`): the returned [`ResMut`] stamps the change
     /// tick on `deref_mut` — merely acquiring it is not a change, so a
     /// read-or-skip pattern through the exclusive world no longer trips
     /// `Changed`-gated consumers. The eager low-level path remains on
@@ -1325,7 +1326,8 @@ impl World {
         self.resources.try_get::<T>()
     }
 
-    /// See [`resource_mut`](Self::resource_mut) — the same lazy RT-1 contract.
+    /// Fallible [`resource_mut`](Self::resource_mut): `None` when no `T` is present. The same
+    /// lazy contract: the change tick is stamped on `deref_mut`, not on acquisition.
     pub fn try_resource_mut<T: Send + Sync + 'static>(
         &mut self,
     ) -> Option<crate::system_param::ResMut<'_, T>> {
@@ -1447,7 +1449,7 @@ impl World {
     /// Create an event reader with a per-reader cursor, from a system holding an
     /// exclusive `&mut World`.
     ///
-    /// Takes `&mut self` (S3 / ADR-002): reading advances the queue's read cursor,
+    /// Takes `&mut self` (ADR-002): reading advances the queue's read cursor,
     /// so mutating it through a shared `&World` would be a safe-reachable data race
     /// — `World: Sync` lets safe code share `&World` across threads and call this on
     /// two threads at once, each doing `&mut *ptr` on the same queue. The exclusive
@@ -1468,7 +1470,7 @@ impl World {
     /// Create an event writer from a system holding an exclusive `&mut World`.
     ///
     /// Takes `&mut self` for the same reason as [`event_reader`](Self::event_reader)
-    /// (S3 / ADR-002). For the common single-event case prefer
+    /// (ADR-002). For the common single-event case prefer
     /// [`send_event`](Self::send_event).
     #[inline]
     pub fn event_writer<T: Send + Sync + 'static>(&mut self) -> EventWriter<'_, T> {
@@ -1482,7 +1484,7 @@ impl World {
     }
 
     /// Read events through a shared `&World` WITHOUT the exclusivity guarantee
-    /// (S3 / ADR-002 escape hatch). Advancing the read cursor through `&self` races
+    /// (an ADR-002 escape hatch). Advancing the read cursor through `&self` races
     /// if two threads share this `&World` (`World: Sync`). Sound ONLY when the caller
     /// guarantees no concurrent access to `T`'s queue — e.g. the sequential Extract
     /// stage, which reads MainWorld events under a declared `Extract<Listen<E>>`
@@ -1492,8 +1494,8 @@ impl World {
     #[inline]
     /// # Safety
     /// No other access to `T`'s queue - on this thread or another sharing this `&World` - is
-    /// live while the result is (UNCHECKED-ESCAPES: as a safe fn, two calls on one `&World` were
-    /// two live writers of one queue).
+    /// live while the result is (two calls on one `&World` would otherwise be two live writers of
+    /// one queue).
     pub unsafe fn event_reader_unchecked<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         unsafe {
             let ptr = self
@@ -1505,7 +1507,7 @@ impl World {
 
     /// Send events through a shared `&World` WITHOUT the exclusivity guarantee —
     /// symmetric escape hatch to
-    /// [`event_reader_unchecked`](Self::event_reader_unchecked) (S3 / ADR-002). Same
+    /// [`event_reader_unchecked`](Self::event_reader_unchecked) (ADR-002). Same
     /// contract: sound only when the caller guarantees no concurrent access to `T`'s
     /// queue. `#[doc(hidden)]`: an internal escape, prefer the `&mut self`
     /// [`event_writer`](Self::event_writer).
@@ -1513,8 +1515,8 @@ impl World {
     #[inline]
     /// # Safety
     /// No other access to `T`'s queue - on this thread or another sharing this `&World` - is
-    /// live while the result is (UNCHECKED-ESCAPES: as a safe fn, two calls on one `&World` were
-    /// two live writers of one queue).
+    /// live while the result is (two calls on one `&World` would otherwise be two live writers of
+    /// one queue).
     pub unsafe fn event_writer_unchecked<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
         unsafe {
             let ptr = self
@@ -1546,7 +1548,7 @@ impl World {
         self.entities.reserver()
     }
 
-    /// D8b: reserve a deterministic reuse-aware block of `size` entity indices
+    /// Reserve a deterministic reuse-aware block of `size` entity indices
     /// (freed slots first, then fresh ones) and return a bound reserver. The
     /// scheduler calls this on the main thread in the rank order of the stage's
     /// systems → block bases/slices are deterministic, and reuse bounds the id
@@ -1557,7 +1559,7 @@ impl World {
         self.entities.reserve_block(size)
     }
 
-    /// D8b: return the unused tail of a block to the reuse pool (indices reserved
+    /// Return the unused tail of a block to the reuse pool (indices reserved
     /// by the block but not spawned). The scheduler calls this AFTER applying the
     /// stage's commands (`flush` grew the records), in rank order → deterministic
     /// reuse and a bounded id space under despawn+respawn churn.
@@ -2498,7 +2500,7 @@ impl World {
         }
     }
 
-    /// RT-1: the change tick of one component on one entity (`None` when the
+    /// The change tick of one component on one entity (`None` when the
     /// entity is dead or lacks the component). Manual change detection for
     /// dynamic consumers (reflective bindings, tooling) — compare with
     /// [`Tick::is_newer_than`](crate::component::Tick::is_newer_than); inside
@@ -2544,7 +2546,7 @@ impl World {
     /// what came back looked like a component whose reference was EMPTY.
     ///
     /// That is not a hypothetical: an editor user lost a texture off a fog volume that way
-    /// (apex-engine TD-467) — the value was read blind, the emptied slot was merged with an edit,
+    /// — the value was read blind, the emptied slot was merged with an edit,
     /// and the merged tree was written back over the real one.
     ///
     /// The context-free [`component_json`](Self::component_json) stays, and stays correct, for
@@ -2674,16 +2676,11 @@ impl World {
         })
     }
 
-    /// Mutable access that updates the row's change-tick (change detection).
-    ///
-    /// Stamps the world's current tick → `Changed<T>` fires (as with a mutation
-    /// through `Query<&mut T>`/`&mut T`, C1).
     #[inline]
-    /// Mutable access with LAZY change-detection (A13): the returned [`Mut<T>`](crate::query::Mut)
-    /// stamps the change-tick only when the caller actually mutates it (via
-    /// `DerefMut` / `set_changed`), not on mere access. Previously `get_mut`
-    /// stamped eagerly, marking components `Changed<T>` even for read-only
-    /// access (false positives → wasted downstream work). `Mut<T>` derefs to
+    /// Mutable access with LAZY change-detection: the returned [`Mut<T>`](crate::query::Mut)
+    /// stamps the world's current tick only when the caller actually mutates it (via
+    /// `DerefMut` / `set_changed`), not on mere access, so `Changed<T>` fires as it does
+    /// for a write through `Query<&mut T>`, and a read-only access marks nothing. `Mut<T>` derefs to
     /// `&mut T`, so most call sites are unchanged; use `bypass_change_detection`
     /// to opt out or `&mut *m` where a `&mut T` is required explicitly.
     pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<crate::query::Mut<'_, T>> {
@@ -2721,7 +2718,7 @@ impl World {
     }
 
     /// `get_mut` by a pre-taken ComponentId — with LAZY change-detection through
-    /// [`Mut<T>`](crate::query::Mut) (A13; see [`get_mut`](Self::get_mut)).
+    /// [`Mut<T>`](crate::query::Mut) (see [`get_mut`](Self::get_mut)).
     #[inline]
     pub fn get_mut_by_id<T: Component>(
         &mut self,
@@ -2843,7 +2840,7 @@ impl World {
     }
 
     /// Dynamic READ/WRITE query (exclusive world borrow ⇒ the yielded `&mut T`
-    /// are guaranteed not to alias — B1(v)). See
+    /// are guaranteed not to alias). See
     /// [`QueryBuilderMut`](crate::query::QueryBuilderMut).
     pub fn query_builder_mut(&mut self) -> crate::query::QueryBuilderMut<'_> {
         crate::query::QueryBuilderMut::new(self)
@@ -3093,7 +3090,7 @@ impl World {
 
     /// Batch-add the same relation from many subjects to a single target.
     ///
-    /// After CR-M1 relations are not part of archetype identity, so this is just a
+    /// Relations are not part of archetype identity, so this is just a
     /// bulk insert into the indices — O(S), without structural world changes.
     pub fn add_relation_batch<R: crate::relations::RelationKind>(
         &mut self,
@@ -3314,7 +3311,7 @@ pub fn adaptive_chunk_size(entity_count: usize, num_threads: usize, config: &Chu
         .min(entity_count)
 }
 
-/// Persistent per-system event-read cursors (F4b).
+/// Persistent per-system event-read cursors.
 ///
 /// Owned by the system runner (the AutoSystem adapter in the scheduler) and
 /// reused across runs, so a `system!` event reader resumes where it left off —
@@ -3327,8 +3324,8 @@ pub fn adaptive_chunk_size(entity_count: usize, num_threads: usize, config: &Chu
 /// share one cursor (read-once total) — a rare, well-defined degenerate case.
 ///
 /// Soundness: the store is reachable from [`SystemContext`] via a raw pointer, set
-/// by the runner for a SINGLE-TASK system only (event-reading systems are forced
-/// `stateful` ⇒ never ASD row-split), so exactly one task ever forms `&mut *ptr`
+/// by the runner for a single-task system only (event-reading systems are forced
+/// `stateful` ⇒ never split by rows across tasks), so exactly one task ever forms `&mut *ptr`
 /// — the same invariant as [`deferred_cmds`](SystemContext).
 #[derive(Default)]
 pub struct EventCursors {
@@ -3395,7 +3392,7 @@ impl EventCursors {
     }
 }
 
-/// What a system declared, for the run-time check of its context's safe readers (CTX-READS).
+/// What a system declared, for the run-time check of its context's safe readers.
 ///
 /// The scheduler runs systems side by side by what they DECLARE. A body that receives the raw
 /// [`SystemContext`] - a hand-written `AutoSystem`, a `par_access` closure, a dynamic system - can
@@ -3446,7 +3443,7 @@ impl DeclaredReads {
 #[inline(never)]
 fn undeclared_read(system: &str, name: &str) -> ! {
     panic!(
-        "system `{system}` reads `{}` through its context without declaring it (CTX-READS). The scheduler runs systems side by side by what they declare, so an undeclared read races a system that writes it. Declare it - in the system's `Query`/`Resources` (an `AutoSystem`) or its `AccessDescriptor` (`par_access`, a dynamic system) - or declare the whole world (`NEEDS_WHOLE_WORLD`, `AccessDescriptor::whole_world`).",
+        "system `{system}` reads `{}` through its context without declaring it. The scheduler runs systems side by side by what they declare, so an undeclared read races a system that writes it. Declare it - in the system's `Query`/`Resources` (an `AutoSystem`) or its `AccessDescriptor` (`par_access`, a dynamic system) - or declare the whole world (`NEEDS_WHOLE_WORLD`, `AccessDescriptor::whole_world`).",
         crate::access::readable_type_name(name)
     )
 }
@@ -3541,7 +3538,7 @@ impl<'w> SystemContext<'w> {
             .unwrap_or(Tick::ZERO)
     }
 
-    /// D6: override the change-detection baseline with THIS system's `last_run` tick.
+    /// Override the change-detection baseline with THIS system's `last_run` tick.
     /// The scheduler calls this per system so `Changed<T>`/`Added<T>` see everything
     /// written since the system itself last ran, independent of stage grouping.
     ///
@@ -3563,12 +3560,12 @@ impl<'w> SystemContext<'w> {
         self.last_run
     }
 
-    /// Create a context with a per-system command buffer (D8b).
+    /// Create a context with a per-system command buffer.
     ///
     /// # Safety
     /// `deferred_cmds` must point to a `Commands` owned by the caller (scheduler)
-    /// and alive for the context's lifetime, handed only to a SINGLE-TASK system
-    /// (no row-split), so no other task forms a concurrent `&mut` to the same slot
+    /// and alive for the context's lifetime, handed only to a single-task system
+    /// (not split by rows across tasks), so no other task forms a concurrent `&mut` to the same slot
     /// (see [`commands`](Self::commands)).
     pub unsafe fn with_commands(
         sub_worlds: &'w [crate::sub_world::SubWorld<'w>],
@@ -3584,12 +3581,12 @@ impl<'w> SystemContext<'w> {
         }
     }
 
-    /// F4b: install this system's persistent event-cursor store for the run.
+    /// Install this system's persistent event-cursor store for the run.
     ///
     /// # Safety
     /// `cursors` must point to an [`EventCursors`] owned by the caller (the
     /// AutoSystem adapter) and alive for the context's lifetime, handed only to a
-    /// SINGLE-TASK system (event readers are forced `stateful` ⇒ no row-split), so
+    /// single-task system (event readers are forced `stateful` ⇒ no row-split), so
     /// no other task forms a concurrent `&mut` to the same store (mirrors
     /// [`with_commands`](Self::with_commands)).
     ///
@@ -3601,7 +3598,7 @@ impl<'w> SystemContext<'w> {
         self
     }
 
-    /// CTX-READS: check every safe read of this context against `declared`, the running system's
+    /// Check every safe read of this context against `declared`, the running system's
     /// declared access - the runner of a body that receives the context installs it.
     ///
     /// # Safety
@@ -3638,15 +3635,15 @@ impl<'w> SystemContext<'w> {
     /// scheduler after the Stage completes.
     ///
     /// `&self → &mut Commands` is intentional: the command buffer is either a
-    /// private per-system slot (D8b: the owner system is single-task, i.e. not
+    /// private per-system slot (the owner system is single-task, i.e. not
     /// row-split, → unique access from one thread) or an `UnsafeCell` in
     /// sequential/undeclared mode, so the uniqueness of `&mut` is guaranteed
     /// without `&mut self`.
     ///
     /// # Safety
     /// No other `&mut Commands` taken from this context is live while the result is: two calls
-    /// hand out two `&mut` of the one buffer (PARAM-SELF-CONFLICT - as a safe fn it was a way
-    /// round the refusal of a system that takes `Commands` twice). A system takes its buffer as a
+    /// hand out two `&mut` of the one buffer (were it a safe fn, it would be a way round the
+    /// refusal of a system that takes `Commands` twice). A system takes its buffer as a
     /// parameter (`&mut Commands`, `cmd: Cmd` in `system!`) rather than calling this.
     #[allow(clippy::mut_from_ref)]
     #[inline]
@@ -3694,8 +3691,8 @@ impl<'w> SystemContext<'w> {
     /// API (a typed system declares access as parameters instead).
     ///
     /// # Safety
-    /// The caller touches through the result only what the running system declared (CTX-READS:
-    /// as a safe fn, `ctx.world_ref().resource::<T>()` read an undeclared `T` past the check of
+    /// The caller touches through the result only what the running system declared (were it
+    /// a safe fn, `ctx.world_ref().resource::<T>()` would read an undeclared `T` past the check of
     /// the context's own readers, racing a parallel writer of it).
     #[doc(hidden)]
     #[inline]
@@ -3703,15 +3700,15 @@ impl<'w> SystemContext<'w> {
         self.sub_worlds[0].world()
     }
 
-    /// Read-only query over the system's SubWorld. Requires `Q: ReadOnlyWorldQuery`
-    /// (F3): a mutable query obtained from `ctx` is UNDECLARED write access, and the
+    /// Read-only query over the system's SubWorld. Requires `Q: ReadOnlyWorldQuery`:
+    /// a mutable query obtained from `ctx` is UNDECLARED write access, and the
     /// scheduler parallelizes systems by their DECLARED access — an undeclared `&mut`
-    /// is a safe-reachable data race (the exact class B1(v) closed for `Query::new`).
+    /// is a safe-reachable data race (the reason `Query::new` over a shared `&World` is read-only too).
     /// Declare mutable access as a system PARAMETER (`q: Query<&mut T>` in the
     /// signature) — the scheduler validates it and serializes conflicts — rather than
     /// reaching for a mutable `ctx.query`.
     ///
-    /// CTX-READS: in a body that receives the context (a hand-written `AutoSystem`, `par_access`)
+    /// In a body that receives the context (a hand-written `AutoSystem`, `par_access`)
     /// every component `Q` reads must be declared, or this panics naming it.
     #[inline]
     pub fn query<Q: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(&self) -> crate::query::Query<'_, '_, Q> {
@@ -3737,7 +3734,7 @@ impl<'w> SystemContext<'w> {
     /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
     /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
     /// and no other borrow of the same data taken from this context is live while the result is
-    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    /// (two calls would hand out two live `&mut` of one value).
     pub unsafe fn query_unchecked<Q: WorldQuery>(&self) -> crate::query::Query<'_, '_, Q> {
         // D6: per-system change-detection base (see `query`).
         let last_run = self.last_run;
@@ -3757,7 +3754,7 @@ impl<'w> SystemContext<'w> {
         unsafe { crate::query::Query::from_sub_world(&self.sub_worlds[0], last_run) }
     }
 
-    /// Resource `T`, read. CTX-READS: in a body that receives the context (a hand-written
+    /// Resource `T`, read. In a body that receives the context (a hand-written
     /// `AutoSystem`, `par_access`) `T` must be declared, or this panics naming it.
     #[inline]
     #[track_caller]
@@ -3772,10 +3769,10 @@ impl<'w> SystemContext<'w> {
         })
     }
 
-    /// Mutable resource access WITHOUT a declared-access check (F3.2). The scheduler
+    /// Mutable resource access WITHOUT a declared-access check. The scheduler
     /// parallelizes systems by their DECLARED access, so a `ResMut` obtained from
     /// `ctx` that the system did NOT declare is a safe-reachable data race (the same
-    /// class F3.1 closed for `ctx.query`). Declare it as a `ResMut<T>` PARAMETER — the
+    /// class [`query`](Self::query) rules out by being read-only). Declare it as a `ResMut<T>` PARAMETER — the
     /// scheduler validates it and serializes conflicts. The ONLY intended callers are
     /// `SystemParam` (`ResMut`/`ResWrite`) and the `system!` macro, where access is
     /// validated. `#[doc(hidden)]`: an internal escape, not blessed API.
@@ -3785,7 +3782,7 @@ impl<'w> SystemContext<'w> {
     /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
     /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
     /// and no other borrow of the same data taken from this context is live while the result is
-    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    /// (two calls would hand out two live `&mut` of one value).
     pub unsafe fn resource_mut_unchecked<T: Send + Sync + 'static>(&self) -> ResMut<'_, T> {
         unsafe {
             let world = self.world();
@@ -3804,7 +3801,7 @@ impl<'w> SystemContext<'w> {
         self.world().resource_in_window::<T>(self.last_run)
     }
 
-    /// Fallible [`resource_mut_unchecked`](Self::resource_mut_unchecked) — same F3.2
+    /// Fallible [`resource_mut_unchecked`](Self::resource_mut_unchecked) — the same
     /// caveat: declared access required, internal escape.
     #[doc(hidden)]
     #[inline]
@@ -3812,7 +3809,7 @@ impl<'w> SystemContext<'w> {
     /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
     /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
     /// and no other borrow of the same data taken from this context is live while the result is
-    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    /// (two calls would hand out two live `&mut` of one value).
     pub unsafe fn try_resource_mut_unchecked<T: Send + Sync + 'static>(&self) -> Option<ResMut<'_, T>> {
         unsafe {
             let world = self.world();
@@ -3823,14 +3820,14 @@ impl<'w> SystemContext<'w> {
         }
     }
 
-    /// Event-reader access WITHOUT a declared-access check (S4 / ADR-002). Building
+    /// Event-reader access WITHOUT a declared-access check (ADR-002). Building
     /// a reader calls `add_reader`, which mutates the event's cursor registry
     /// (push/realloc); a reader obtained from `ctx` that the system did NOT declare
     /// (`Listen<E>`) races with concurrent readers/writers of the same event that the
     /// scheduler ran in parallel — it cannot see the undeclared access. Declare it as
     /// an `EventReader<E>` PARAMETER — the scheduler validates it, serializes
     /// conflicts, and (via `SystemParam::State`) keeps the cursor PERSISTENT across
-    /// frames (F4, no duplicate reads).
+    /// frames (no duplicate reads).
     ///
     /// ONE-SHOT SNAPSHOT semantics: the fresh cursor starts at 0 and is freed on
     /// drop, so under retention (a lagging gated reader elsewhere) it re-reads
@@ -3845,7 +3842,7 @@ impl<'w> SystemContext<'w> {
     /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
     /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
     /// and no other borrow of the same data taken from this context is live while the result is
-    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    /// (two calls would hand out two live `&mut` of one value).
     pub unsafe fn event_reader_unchecked<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         unsafe {
             let ptr = self
@@ -3889,12 +3886,12 @@ impl<'w> SystemContext<'w> {
         }
     }
 
-    /// F4b: build an [`EventReader`] over the running system's PERSISTENT cursor for
+    /// Build an [`EventReader`] over the running system's PERSISTENT cursor for
     /// `T`, taken from the per-system [`EventCursors`] store installed by the runner
     /// (the AutoSystem adapter) via [`with_event_cursors`](Self::with_event_cursors).
     /// The cursor resumes across runs, so a `system!` event reader does not
     /// re-read on a FixedUpdate catch-up (the AutoSystem analogue of the plain-fn
-    /// `EventReader<E>` param's `SystemParam::State` persistence, F4).
+    /// `EventReader<E>` param's `SystemParam::State` persistence).
     ///
     /// Falls back to a fresh transient cursor when no store is installed (a
     /// directly-built context, not run through the scheduler adapter).
@@ -3908,7 +3905,7 @@ impl<'w> SystemContext<'w> {
     /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
     /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
     /// and no other borrow of the same data taken from this context is live while the result is
-    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    /// (two calls would hand out two live `&mut` of one value).
     pub unsafe fn event_reader_persistent_auto<T: Send + Sync + 'static>(&self) -> EventReader<'_, T> {
         match self.event_cursors {
             Some(ptr) => {
@@ -3925,7 +3922,7 @@ impl<'w> SystemContext<'w> {
         }
     }
 
-    /// Event-writer access WITHOUT a declared-access check (F3.2). An `EventWriter`
+    /// Event-writer access WITHOUT a declared-access check. An `EventWriter`
     /// obtained from `ctx` that the system did NOT declare (`Emit<E>`) races with
     /// other undeclared writers/readers of the same event. Declare it as an
     /// `EventWriter<E>` PARAMETER. The ONLY intended callers are `SystemParam` and the
@@ -3936,7 +3933,7 @@ impl<'w> SystemContext<'w> {
     /// The running system declared this access - as a parameter, in its `AccessDescriptor`, or in
     /// its `AutoSystem` associated types - so the scheduler runs no conflicting system beside it;
     /// and no other borrow of the same data taken from this context is live while the result is
-    /// (UNCHECKED-ESCAPES: as a safe fn, two calls handed out two live `&mut` of one value).
+    /// (two calls would hand out two live `&mut` of one value).
     pub unsafe fn event_writer_unchecked<T: Send + Sync + 'static>(&self) -> EventWriter<'_, T> {
         unsafe {
             let ptr = self
@@ -3958,7 +3955,7 @@ impl<'w> SystemContext<'w> {
     /// `#[doc(hidden)]` + `_unchecked`: this bypasses the scheduler's access
     /// validation — `P` is fetched whether or not the running system *declared*
     /// it, so `fetch_unchecked::<ResWrite<B>>()` from a system that didn't declare
-    /// `B` is an undeclared mutable access (data race, F3/ADR-002 class). Sound
+    /// `B` is an undeclared mutable access (a data race, the class ADR-002 rules out). Sound
     /// only when `P` equals the system's declared params (`Self::Params`), which
     /// the scheduler validated. The blessed path is params-as-access (declared
     /// `SystemParam` arguments); direct `fetch` is the raw mechanism, not API.
@@ -3980,7 +3977,7 @@ impl<'w> SystemContext<'w> {
 impl<'w> SystemContext<'w> {
     /// Query by relation: find all entities with relation `R` to `target` that
     /// also have components `Q`. `Q` only reads, as in [`query`](Self::query): a write
-    /// through it would be undeclared access (RELATION-QUERY-ALIAS) - declare a
+    /// through it would be undeclared access - declare a
     /// `Query<&mut T>` parameter and reach the subjects by id instead.
     #[inline]
     pub fn query_relation<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery + crate::system_param::WorldQuerySystemAccess>(
@@ -4387,8 +4384,8 @@ impl World {
 /// Every component, every tuple of bundles and every `#[derive(Bundle)]` struct meets these;
 /// there is rarely a reason to write an implementation by hand.
 pub unsafe trait Bundle: Sized + 'static {
-    /// The bundle composition in DECLARATION order WITHOUT constructing a value
-    /// (§10.10): derive/tuples know it statically from the types. This removes the
+    /// The bundle composition in DECLARATION order WITHOUT constructing a value:
+    /// derive/tuples know it statically from the types. This removes the
     /// `make_bundle(0)` probe footgun in `spawn_many` (the closure no longer has
     /// to be pure and is not called an extra time for the composition).
     ///
@@ -4827,7 +4824,7 @@ impl<'w> EntityWorldMut<'w> {
         self.world.get::<T>(self.entity)
     }
 
-    /// Read component T mutably (lazy change-detection — [`Mut<T>`](crate::query::Mut), A13).
+    /// Read component T mutably (lazy change-detection — [`Mut<T>`](crate::query::Mut)).
     pub fn get_mut<T: Component>(&mut self) -> Option<crate::query::Mut<'_, T>> {
         self.world.get_mut::<T>(self.entity)
     }

@@ -54,8 +54,8 @@
 /// |----------|------------|----------|
 /// | `q: (&A, &mut B)` | Query (tuple) | Iterate over components (the macro adds the `'static` spelling the associated type needs) |
 /// | `q: (&A,)` | Query (single) | Iterate over a single component — a 1-tuple (bare `&A`/`&mut A` params are the resource trap below) |
-/// | `name: Res<T>` | ResRead\<T\> | Immutable resource (P2; `&T` — compile error: in Bevy `&T` = component) |
-/// | `name: ResMut<T>` | ResWrite\<T\> | Mutable resource (P2; `&mut T` — compile error) |
+/// | `name: Res<T>` | ResRead\<T\> | Immutable resource (`&T` — compile error: in Bevy `&T` = component) |
+/// | `name: ResMut<T>` | ResWrite\<T\> | Mutable resource (`&mut T` — compile error) |
 /// | `name: &[E]` / `EventReader<E>` | Listen\<E\> | Read events |
 /// | `name: &mut Vec<E>` / `EventWriter<E>` | Emit\<E\> | Send events (`.send()`) |
 /// | `name: Cmd` | Commands | Deferred structural changes |
@@ -63,7 +63,7 @@
 /// | `name: Ctx` | SystemContext | Direct access to the context: reads the whole world, so the system runs alone and takes no write parameter |
 /// | `__whole: WholeWorld` | NEEDS_WHOLE_WORLD | Global access to all entities |
 ///
-/// # Event readers hold a persistent per-system cursor (F4b)
+/// # Event readers hold a persistent per-system cursor
 ///
 /// Under either spelling, `name: &[E]` or `name: EventReader<E>`, the body gets an
 /// [`EventReader<E>`](crate::system_param::EventReader): `name.read()` hands out the
@@ -73,7 +73,7 @@
 /// a PERSISTENT per-system cursor that resumes across runs — so if the system runs
 /// several times within one frame without an intervening flush (a `FixedUpdate`
 /// catch-up), each event is read exactly once, no duplicates. This matches the
-/// plain-fn `EventReader<E>` golden path (F4); the cursor is owned by the system's
+/// plain-fn `EventReader<E>` parameter; the cursor is owned by the system's
 /// scheduler adapter and installed into the `SystemContext` per run.
 ///
 /// Because a shared cursor cannot be split across ASD row-split chunks, an
@@ -81,7 +81,7 @@
 /// row-split. Two readers of the SAME event type in one system share one cursor
 /// (read-once total).
 ///
-/// # Only one Query parameter (F6)
+/// # Only one Query parameter
 ///
 /// Every query parameter accumulates into one `Self::Query`, so a second query
 /// would silently become the same joined AND query rather than an independent

@@ -1,7 +1,7 @@
 /// Entity — generational index.
 ///
 /// `Serialize`/`Deserialize` so components holding `Entity` refs can be
-/// snapshotted; on restore those refs are remapped via [`MapEntities`](crate::MapEntities) (E6).
+/// snapshotted; on restore those refs are remapped via [`MapEntities`](crate::MapEntities).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Entity {
     pub(crate) index: u32,
@@ -206,10 +206,11 @@ pub struct EntityReserver {
 impl EntityReserver {
     /// Reserve an `Entity` (reuses a free slot or a fresh one). Safe from
     /// parallel systems: read-lock on the lease cell (parallel across reservers) → atomic
-    /// cursor of the current lease + high-water. Always sees the CURRENT lease (B2).
+    /// cursor of the current lease + high-water. Always sees the CURRENT lease.
     ///
-    /// D8b: if the reserver is seeded with a block (`with_ids`), it first hands out ids from the private
-    /// block (deterministic, contention-free); on block exhaustion — the shared path.
+    /// If the reserver is seeded with a block ([`EntityAllocator::reserve_block`]), it first hands
+    /// out ids from the private block (deterministic, contention-free); on block exhaustion — the
+    /// shared path.
     #[inline]
     pub fn reserve(&self) -> Entity {
         if let Some(block) = &self.block {
@@ -244,11 +245,11 @@ impl EntityReserver {
         }
     }
 
-    /// D8b overflow telemetry: did any reserve fall THROUGH this reserver's block
-    /// (block + escrow) to the shared, non-deterministic path? Read on the main thread
-    /// after the stage applies. `false` for a reserver without a block. When `true`,
-    /// this stage's overflow ids are NOT run-to-run deterministic — the scheduler warns
-    /// loudly and grows the block (§0.2a).
+    /// Overflow telemetry of the deterministic id block: did any reserve fall THROUGH this
+    /// reserver's block (block + escrow) to the shared, non-deterministic path? Read on the main
+    /// thread after the stage applies. `false` for a reserver without a block. When `true`,
+    /// this stage's overflow ids are NOT run-to-run deterministic — the scheduler counts the
+    /// overflow, warns (once per process, never silently) and grows the block.
     pub fn block_overflowed(&self) -> bool {
         self.block
             .as_ref()
@@ -256,13 +257,13 @@ impl EntityReserver {
             .unwrap_or(false)
     }
 
-    /// B5: return reserved-but-un-applied `Entity`s to the owning allocator's
+    /// Return reserved-but-un-applied `Entity`s to the owning allocator's
     /// abandoned queue so their id-space is reclaimed. Called by [`Commands`](crate::Commands) when it
     /// is dropped or cleared with un-applied `spawn().id()` reservations still queued
     /// — those ids advanced the shared high-water / consumed lease slots but were
-    /// never materialized, so without this they leak the id-space (TD-40 fixed only
-    /// the count). `PLACEHOLDER`s (standalone `Commands` with no reserver) carry no
-    /// reservation and are skipped. The allocator drains the queue in its flush AFTER
+    /// never materialized, so without this they leak the id-space (they never enter
+    /// the live count, but their indices are never reused either). `PLACEHOLDER`s
+    /// (standalone `Commands` with no reserver) carry no reservation and are skipped. The allocator drains the queue in its flush AFTER
     /// growing `records`, pushing the indices back to `free_list` WITHOUT a generation
     /// bump (they were never alive — same rationale as
     /// the tail of a deterministic id block).
@@ -288,7 +289,7 @@ impl EntityReserver {
         }
     }
 
-    /// D8b: how many ids remain in the block (for adaptive sizing/reclaim).
+    /// How many ids remain in the deterministic block (for adaptive sizing/reclaim).
     /// `None` — a reserver without a block.
     pub fn block_remaining(&self) -> Option<u32> {
         self.block
@@ -296,7 +297,7 @@ impl EntityReserver {
             .map(|b| (b.ids.len() as u32).saturating_sub(b.next.load(Ordering::Relaxed)))
     }
 
-    /// D8b: the unused tail of the block (`ids[next..]`) — reserved but NOT
+    /// The unused tail of the deterministic block — reserved but NOT
     /// materialized ids (the system spawned fewer than the block size). Their generations are
     /// untouched (never were alive), so the scheduler returns them to the reuse pool
     /// after the stage → the id-space stays bounded
@@ -351,7 +352,7 @@ impl EntityReserver {
     }
 }
 
-/// Entity manager — generational IDs with a batch API + reservation with reuse (TD-39).
+/// Entity manager — generational IDs with a batch API + reservation with reuse.
 pub struct EntityAllocator {
     /// Shared high-water of fresh indices (shared with the reserver and the allocator) — advances only
     /// when the lease/free_list are exhausted, so `records.len()` ≈ the peak of concurrent entities.
@@ -425,7 +426,7 @@ impl EntityAllocator {
         }
     }
 
-    /// D8b: reserve a deterministic block of `size` ids and return a reserver bound to
+    /// Reserve a deterministic block of `size` ids and return a reserver bound to
     /// it. **Reuse-aware:** first draws freed slots from the current
     /// lease (in deterministic descending order, like `reserve_from` — one bulk
     /// cursor `fetch_sub`), then tops up with fresh ones from high-water. Called by the scheduler
@@ -789,7 +790,7 @@ impl EntityAllocator {
 
     /// Count of **live** (located) entities — consistent with [`is_alive`](Self::is_alive). O(1): returns
     /// the maintained `live` counter (does not count reserved-but-not-materialized records
-    /// that `flush` creates location-less — TD-40). Cheaper than the former formula `records − free − lease`.
+    /// that `flush` creates location-less). Cheaper than the former formula `records − free − lease`.
     pub fn len(&self) -> usize {
         self.live as usize
     }

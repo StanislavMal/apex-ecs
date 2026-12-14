@@ -44,13 +44,13 @@ pub struct AccessDescriptor {
     /// ASD chunking is forbidden — the system always receives the full SubWorld.
     pub needs_whole_world: bool,
     /// Flag: the system has STATE (`size_of::<S>() > 0` — `system!` state
-    /// systems, capturing closures). ASD row-split is forbidden (W3-4): several
+    /// systems, capturing closures). ASD row-split is forbidden: several
     /// split tasks would call `run(&mut self)` of ONE system concurrently — a
     /// race on the state. Set by the scheduler at registration; does not
     /// restrict parallelism BETWEEN systems.
     pub stateful: bool,
     /// Flag: the system MUTATES a resource (`ResMut`/`ResWrite`). ASD
-    /// decomposition is FORBIDDEN (TD-37): a plain-fn system body runs once per
+    /// decomposition is FORBIDDEN: a plain-fn system body runs once per
     /// chunk, so a resource mutation would be multiplied by the number of chunks
     /// (a silent bug only at scale) + a race on parallel chunks. Set by
     /// `ResMut::access()`/`ResWrite::access()`; does not restrict parallelism
@@ -58,7 +58,7 @@ pub struct AccessDescriptor {
     /// which the resource also joins).
     pub writes_resource: bool,
     /// Flag: the system uses `Commands` (deferred structural operations). ASD
-    /// decomposition is FORBIDDEN (TD-37): non-entity-local commands would be
+    /// decomposition is FORBIDDEN: non-entity-local commands would be
     /// duplicated across chunks. Set by `Commands`/`CommandsParam::access()`.
     pub uses_commands: bool,
     /// Types and reserved capacities for event buffers.
@@ -117,14 +117,14 @@ impl AccessDescriptor {
 
     /// Mark that the system MUTATES a resource (`ResMut`/`ResWrite`). Forbids ASD
     /// decomposition (the system body would run once per chunk ⇒ resource
-    /// mutation × number of chunks). See TD-37.
+    /// mutation × number of chunks).
     pub fn resource_write(mut self) -> Self {
         self.writes_resource = true;
         self
     }
 
     /// Mark that the system uses `Commands`. Forbids ASD decomposition
-    /// (non-entity-local commands would be duplicated across chunks). See TD-37.
+    /// (non-entity-local commands would be duplicated across chunks).
     pub fn commands_used(mut self) -> Self {
         self.uses_commands = true;
         self
@@ -523,7 +523,7 @@ pub fn param_overlap_message(system: &str, a: &ParamAccess, b: &ParamAccess, wha
         ),
     };
     format!(
-        "system `{system}` cannot be registered: its parameters `{}` and `{}` {shared}, so a run would hold two live borrows of it (PARAM-SELF-CONFLICT). {advice}.",
+        "system `{system}` cannot be registered: its parameters `{}` and `{}` {shared}, so a run would hold two live borrows of it. {advice}.",
         a.param, b.param
     )
 }

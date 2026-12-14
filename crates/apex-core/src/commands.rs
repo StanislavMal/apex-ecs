@@ -680,7 +680,7 @@ impl Commands {
     ///
     /// A burst of CONSECUTIVE inserts on one entity (`insert(e, A);
     /// insert(e, B); …`) is applied as a GROUP — one archetype move per batch
-    /// instead of a move-per-component (W2-1, `World::insert_parts`). The order
+    /// instead of a move-per-component. The order
     /// in which commands are applied is preserved.
     pub fn apply(&mut self, world: &mut World) {
         // Materialize records for reserved `spawn().id()` entities BEFORE processing the queue
@@ -920,10 +920,11 @@ impl Commands {
         self.queue.is_empty()
     }
 
-    /// PE-C4: reset for SLOT REUSE across scheduler stages — [`clear`](Self::clear)
+    /// Reset for SLOT REUSE across scheduler stages — [`clear`](Self::clear)
     /// (drops any unapplied payloads, reclaims reservations; the queue and arena
     /// keep their capacity) plus unbinding the reserver, so a stale id block
-    /// cannot leak into a stage that did not seed one (D8b determinism).
+    /// cannot leak into a stage that did not seed one (which would break
+    /// run-to-run deterministic entity ids).
     pub fn reset_for_reuse(&mut self) {
         self.clear();
         self.reserver = None;

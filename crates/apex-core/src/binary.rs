@@ -11,7 +11,7 @@ pub use postcard::{from_bytes, take_from_bytes, Error};
 ///
 /// Not `postcard::to_allocvec`: it grows its vector as bytes arrive, and on the small values this
 /// code writes most (an event, a component) the reallocations ARE the cost. Measured on the shapes
-/// of `apex-bench --bin serialization_load` (engine TD-608), medians of 9: 200 000 events of 15 bytes
+/// of `apex-bench --bin serialization_load`, medians of 9: 200 000 events of 15 bytes
 /// 12.0 ms through `to_allocvec`, 7.6 ms sized first (`bincode`, which also sizes first, 5.8 ms);
 /// 20 000 string events 1.85 → 0.67 ms; 20 000 components 2.79 → 0.93 ms.
 pub fn to_vec<T: serde::Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {

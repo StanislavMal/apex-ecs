@@ -1,4 +1,4 @@
-//! Legion-level dense (chunk) iteration (W2-0.5).
+//! Dense (chunk) iteration, in the style of Legion's chunk iteration.
 //!
 //! Storage is already archetype-SoA — this module merely hands out columns as
 //! SLICES, removing the per-row `fetch_item`/`Mut` wrapping from the hot path.

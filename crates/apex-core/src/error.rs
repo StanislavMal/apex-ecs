@@ -1,4 +1,4 @@
-//! Error policy — the systematic form of §0.2a ("loud, never silent").
+//! Error policy — the systematic form of the core's rule "loud, never silent".
 //!
 //! Every conscious drop, refusal or no-op the engine performs instead of
 //! corrupting state (inserting into a dead entity, refusing to re-spawn a live
@@ -33,7 +33,7 @@ pub enum Severity {
     Error,
 }
 
-/// A single §0.2a event: a conscious drop/refusal the engine surfaces instead
+/// A single loud-not-silent event: a conscious drop/refusal the engine surfaces instead
 /// of swallowing. Built at the call site and passed by reference to the
 /// [`ErrorHandler`]; it borrows its `detail` message, so it never allocates.
 pub struct Anomaly<'a> {
@@ -107,7 +107,8 @@ impl AnomalyCounts {
     }
 }
 
-/// Per-[`World`](crate::World) policy for §0.2a anomalies — the systematic form
+/// Per-[`World`](crate::World) policy for anomalies (conscious drops and refusals
+/// reported instead of swallowed) — the systematic form
 /// of the historical `warn_once!`. See the [module docs](self).
 ///
 /// ```
