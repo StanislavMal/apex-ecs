@@ -6,3 +6,10 @@ src = "src"
 [output.html]
 git-repository-url = "https://github.com/StanislavMal/apex-ecs"
 edit-url-template = "https://github.com/StanislavMal/apex-ecs/edit/main/book/{path}"
+
+# The book's code compiles against the apex crates, which the Rust playground
+# does not have: a play button would fail, and mdBook would wrap each snippet
+# in a hidden `fn main` that the tests never compiled. The code is run by
+# `cargo test -p apex-book-code` instead (ADR-026).
+[output.html.playground]
+runnable = false

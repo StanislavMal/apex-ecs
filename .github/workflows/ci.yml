@@ -1,4 +1,4 @@
-# CI ядра: build + test + clippy(-D warnings) + frag_world-страж + wasm32-check + wasm-запуск (ADR-020).
+# CI ядра: build + test + clippy(-D warnings) + frag_world-страж + сборка книги + wasm32-check + wasm-запуск (ADR-020).
 # Голдены/GPU-тесты живут в apex-engine и остаются локальными (нет GPU в раннерах).
 # Таймерные пороги здесь НЕ проверяются (шумные раннеры) — frag_world падает только
 # на структурном регрессе (assert числа архетипов, класс CR-M1); тайминги — в лог.
@@ -28,6 +28,21 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: frag_world guard (структурный assert архетипов; тайминги информативно)
         run: cargo run --release -p apex-bench --bin frag_world
+
+  book:
+    name: Book (mdBook build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Код книги компилируется и запускается в `cargo test --workspace` (крейт book/code, ADR-026);
+      # здесь — что книга собирается: include на несуществующий файл mdBook роняет ошибкой.
+      # Версия закреплена: та же, что собирает книгу локально.
+      - name: Install mdBook
+        run: cargo install mdbook --version 0.5.4 --locked
+      - name: Build the book
+        run: mdbook build book
 
   wasm:
     name: wasm32 check + run (core crates)

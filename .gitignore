@@ -1,5 +1,7 @@
 # Rust build artifacts
 /target/
+# mdBook output (`mdbook build book`)
+/book/book/
 **/target/
 
 # Cargo lock — не коммитим для библиотечных крейтов

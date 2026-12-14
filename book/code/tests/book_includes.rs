@@ -5,7 +5,9 @@
 //!   (hand-written code is what rotted in the old guide: 134 blocks nothing compiled);
 //! - an include points at a file outside `book/code` (only that crate's tests are run for the book),
 //!   at a file that does not exist, or at an anchor the file does not open and close;
-//! - a `SUMMARY.md` link names a chapter file that does not exist (draft entries `()` are fine).
+//! - a `SUMMARY.md` link names a chapter file that does not exist (draft entries `()` are fine);
+//! - `book.toml` leaves the playground runnable: mdBook then wraps every snippet in a hidden
+//!   `fn main` that no test compiled, and its play button fails, the playground has no apex crates.
 //!
 //! It also refuses to pass on an empty book: no chapter or no include means it checked nothing.
 
@@ -130,6 +132,20 @@ fn every_chapter_shows_only_code_the_tests_compile() {
         if !target.is_empty() && !src.join(target).is_file() {
             problems.push(format!("SUMMARY.md: chapter `{target}` does not exist"));
         }
+    }
+
+    let config = fs::read_to_string(root.join("book.toml")).expect("book/book.toml");
+    let mut section = "";
+    let mut runnable_off = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line;
+        } else if section == "[output.html.playground]" && line.replace(' ', "") == "runnable=false" {
+            runnable_off = true;
+        }
+    }
+    if !runnable_off {
+        problems.push("book.toml: `[output.html.playground] runnable = false` is missing".into());
     }
 
     assert!(files.len() >= 2 && includes > 0, "the book is empty: {} files, {includes} includes", files.len());
