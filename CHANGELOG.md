@@ -43,841 +43,928 @@
   versions, licences from an explicit list, crates.io only. The comparison stand `apex-bench` is left
   out of the graph, with the reason in the file.
 
-### Added — русская книга (2026-12-14)
+### Added — the Russian book (2026-12-14)
 
-- Книга переведена на русский через gettext (`book/po/ru.po`, правила и глоссарий — `book/po/README.md`):
-  источник один, английский; код в главах не переводится — он подключается из тех же тестов. Сборка —
-  `MDBOOK_BOOK__LANGUAGE=ru mdbook build book` с `mdbook-i18n-helpers` 0.4.0; CI собирает обе книги и
-  проверяет `msgcmp`, что перевод покрывает текущий английский текст.
-- У заголовков разделов в английском исходнике явные `{#id}` — те же, что mdBook строил сам: адреса
-  разделов не изменились и совпадают в обеих книгах.
-- Гейты книги: тест `translation` (каталог полон, у каждой строки те же код, ссылки и выделение, что
-  в английской) и `no_wrapped_line_opens_a_list` — в главе «Events» перенос строки начинался с `- `, и
-  середина предложения рисовалась пунктом списка; исправлено.
+- The book is translated into Russian through gettext (`book/po/ru.po`; rules and glossary in
+  `book/po/README.md`). There is one source, the English text. The code in the chapters is not
+  translated: it is included from the same tests. Build with `MDBOOK_BOOK__LANGUAGE=ru mdbook build
+  book` and `mdbook-i18n-helpers` 0.4.0. CI builds both books and checks with `msgcmp` that the
+  translation covers the current English text.
+- Section headings in the English source carry explicit `{#id}`, the same ids mdBook generated
+  before: no section address changed, and they are the same in both books.
+- Book gates: the test `translation` (the catalog is complete, and every entry keeps the code, links
+  and emphasis of the English) and `no_wrapped_line_opens_a_list`. In the chapter "Events" a wrapped
+  line began with `- `, and the middle of a sentence rendered as a list item; fixed.
 
-### Removed — чтение документов wire v0–v3 и зависимость `bincode` (LEGACY-BINCODE, 2026-12-14)
+### Removed — reading wire v0–v3 documents, and the `bincode` dependency (LEGACY-BINCODE, 2026-12-14)
 
-- **Ломающее для старых файлов:** снимок или дифф версии 3 и старше больше не читается — текстовый
-  документ даёт `VersionMismatch { expected: 4, found }`, двоичный без магического слова `APXW`/`APXD` —
-  `NotADocument`. Пересохранить такой документ — прочитать его сборкой до этого изменения и записать.
-- Удалены `ComponentInfo::legacy_bincode`, `ResourceSerdeFns::legacy_bincode`,
+- **Breaking for old files:** a snapshot or diff of version 3 or older is no longer read. A text
+  document gives `VersionMismatch { expected: 4, found }`; a binary one without the magic word
+  `APXW`/`APXD` gives `NotADocument`. To keep such a document, read it with a build from before this
+  change and write it again.
+- Removed `ComponentInfo::legacy_bincode`, `ResourceSerdeFns::legacy_bincode`,
   `World::restore_resource_serde_legacy_bincode`, `Resources::restore_serde_legacy_bincode`,
-  `DataFormat::LegacyBincode`, варианты `SerializationError::LegacyBincode` и `LegacyPayload`.
-  `bincode` 1.x (без сопровождения, RUSTSEC-2025-0141) больше не в графе зависимостей.
+  `DataFormat::LegacyBincode`, and the variants `SerializationError::LegacyBincode` and
+  `LegacyPayload`. `bincode` 1.x (unmaintained, RUSTSEC-2025-0141) is no longer in the dependency
+  graph.
 
-### Changed — публичный rustdoc `apex-core` без внутренних кодов (DOC-INTERNAL-REFS, 2026-12-14)
+### Changed — the public rustdoc of `apex-core` carries no internal codes (DOC-INTERNAL-REFS, 2026-12-14)
 
-- Из описаний 146 публичных элементов убраны коды аудита, волн и кампаний, `§0.2a`, движковые `TD-` и
-  даты; смысл сохранён словами. Исправлено 12 ложных описаний (в т.ч. `World::get_mut` и
-  `try_resource_mut` — ленивые, помечают изменение только при записи; `SystemParam::State` и
-  `get_param`; `#[require]` работает и на wasm). Из сообщений паники о самоконфликте параметров и о
-  необъявленном чтении контекста убраны внутренние метки.
+- The docs of 146 public items no longer carry audit, wave and campaign codes, `§0.2a`, engine `TD-`
+  ids or dates; their meaning is kept in plain words. Twelve docs that had gone false are fixed:
+  among them, `World::get_mut` and `try_resource_mut` are lazy and mark a change only on a write;
+  `SystemParam::State` and `get_param`; `#[require]` works on wasm too. The panic messages about a
+  system whose parameters conflict and about an undeclared context read lost their internal labels.
 
-### Changed — публичный API сужен до первого выпуска (PUBLIC-SURFACE, 2026-12-14)
+### Changed — the public API narrowed before the first release (PUBLIC-SURFACE, 2026-12-14)
 
-- **Ломающее:** удалены `Scheduler::event_pipeline`/`EventPipelineBuilder` (порядок «отправители до
-  читателей» планировщик даёт сам; прочее — `.before()`/`.after()`), `World::as_parallel_world`/
-  `ParallelWorld`, `World::template_registry` (→ `World::has_template`), `archetype_chunks`, варианты
-  `ComponentSerdeError::FormatMismatch`, `SerializationError::DiffError`, `ScriptError::Watcher`.
-- **Ломающее:** крейт `apex-graph` стал частным модулем `apex-scheduler` (у него стояло
-  `publish = false`, а публикуемый планировщик от него зависел).
-- **Ломающее:** `WorldQuery` запечатан — реализуют только формы ядра; его методы скрыты из
-  документации. Поля `Archetype` частные — `id()`, `component_ids()`, `columns()`, `entities()`;
-  конструкторы и пишущие методы архетипа, колонки и `EntityAllocator` — внутренние. Модули
-  `apex-scripting` и `apex-hot-reload` частные, наружу — реэкспорты корня крейта.
-- Полный перечень с причинами — запись PUBLIC-SURFACE в `plans/TECH_DEBT.md`.
+- **Breaking:** removed `Scheduler::event_pipeline`/`EventPipelineBuilder` (the scheduler orders
+  senders before readers itself; anything else is `.before()`/`.after()`),
+  `World::as_parallel_world`/`ParallelWorld`, `World::template_registry` (use `World::has_template`),
+  `archetype_chunks`, and the variants `ComponentSerdeError::FormatMismatch`,
+  `SerializationError::DiffError` and `ScriptError::Watcher`.
+- **Breaking:** the crate `apex-graph` became a private module of `apex-scheduler` (it was
+  `publish = false`, while the published scheduler depended on it).
+- **Breaking:** `WorldQuery` is sealed: only the core's query shapes implement it, and its methods are
+  hidden from the docs. The fields of `Archetype` are private; use `id()`, `component_ids()`,
+  `columns()`, `entities()`. The constructors and writing methods of archetypes, columns and
+  `EntityAllocator` are internal. The modules of `apex-scripting` and `apex-hot-reload` are private;
+  what they offer is re-exported at the crate root.
+- The full list, with reasons, is the PUBLIC-SURFACE entry of `plans/TECH_DEBT.md`.
 
-### Changed — старые руководства удалены, книга закрывает их темы (2026-12-14)
+### Changed — the old guides are removed; the book covers their topics (2026-12-14)
 
-- **Удалены** `Apex_ECS_Руководство_пользователя.md` и `crates/apex-scripting/Apex_Scripting_Руководство.md`
-  (ADR-026): публичная документация — книга `book/` и rustdoc. Темы, которых в книге не было, перенесены
-  туда тестами: глава **Entity templates** (шаблон, параметры, `Commands::spawn_template`, родитель,
-  `impl_entity_template!`); в главе о скриптах — `Vec`/`HashMap` в Lua, `entity_count`/`read_resource`/
-  `inspect`, песочница, таблица всех функций Lua. Продвинутые механизмы (`SystemParam` напрямую,
-  `MainWorld`, `QueryBuilder`, ручной `ScriptableRegistrar`) — в rustdoc.
-- **Скрипты: `get_component`/`set_component` работали только в `run()`.** В Lua-системе компонент надо
-  объявить в `query`, а объявление отказывало любому типу без `Scriptable` — то есть ровно тем, ради
-  которых эти функции есть. Новое `WorldScriptingExt::register_scriptable_json::<T>()` /
-  `ScriptEngine::register_component_json::<T>()`: тип с serde-формой объявляется в `query` как
-  `Read:T`/`Write:T` (`Changed`/`Added` для него — отказ с причиной: у `query` нет его Lua-формы).
-- **`inspect` печатал поля в случайном порядке, терял ключи-не-строки и называл функцию `<userdata>`.**
-  Теперь поля отсортированы, ключи любого типа (`[10]`, `[true]`), прочее — по типу Lua (`<function>`).
-  Из списка песочницы убрано `unpack` (в Lua 5.4 его нет — только `table.unpack`).
+- **Removed** the old user guide of the core and the scripting guide of `apex-scripting` (ADR-026):
+  the public documentation is the book in `book/` and rustdoc. Topics the book did not have moved
+  into it as tests: the chapter **Entity templates** (templates, parameters,
+  `Commands::spawn_template`, a parent, `impl_entity_template!`); in the scripting chapter, `Vec` and
+  `HashMap` in Lua, `entity_count`/`read_resource`/`inspect`, the sandbox, and a table of every Lua
+  function. The advanced mechanisms (`SystemParam` used directly, `MainWorld`, `QueryBuilder`, a
+  hand-written `ScriptableRegistrar`) are in rustdoc.
+- **Scripts: `get_component`/`set_component` worked only in `run()`.** A Lua system must declare a
+  component in `query`, and the declaration refused any type without `Scriptable`, which is exactly
+  the types these functions exist for. New `WorldScriptingExt::register_scriptable_json::<T>()` /
+  `ScriptEngine::register_component_json::<T>()`: a type with a serde form is declared in `query` as
+  `Read:T`/`Write:T` (`Changed`/`Added` on it are refused with the reason: `query` has no Lua form
+  for it).
+- **`inspect` printed fields in random order, lost keys that are not strings, and called a function
+  `<userdata>`.** Fields are now sorted, keys of any type are shown (`[10]`, `[true]`), and anything
+  else by its Lua type (`<function>`). `unpack` is gone from the sandbox list: Lua 5.4 has only
+  `table.unpack`.
 
-### Changed — документация публичного API и что нашлось при её написании (2026-12-14)
+### Changed — documentation of the public API, and what writing it turned up (2026-12-14)
 
-- **Ломающее для ручных реализаций:** `Bundle` — `unsafe trait`, а `write_into`, `write_into_batch`,
-  `write_data_into_batch` — `unsafe fn`. Безопасный код мог вызвать `write_into` с выдуманной строкой и
-  писать за колонку, а ручная реализация с неверным `static_component_ids` или `needs_drop` писала не в
-  ту колонку — без `unsafe` на стороне пишущего. `#[derive(Bundle)]`, кортежи и компоненты не задеты;
-  гейты — trybuild-фикстуры `bundle_write_is_unsafe`, `bundle_impl_is_unsafe`.
-- **`Scheduler` — `Send`.** Система с не-`Send` состоянием (`add_dynamic_nonsend_system`) привязана к
-  потоку, который её зарегистрировал: в чужом потоке её запуск — паника с именем системы, а удаление —
-  утечка вместо деструктора. `unsafe impl Send for IsolatedWorld` снят: `IsolatedWorld` теперь `Send`
-  сам, и прежнее утверждение (ложное, если в его планировщике была такая система) больше не нужно.
-- **Префабы читают и пишут компоненты через их JSON-пару.** Префаб брал первую зарегистрированную
-  пару — у `register_component_serde` она бинарная: `entity_to_prefab` такого компонента падал, а
-  загрузка `{"current":1,"max":2}` молча давала другие числа. Компонент без JSON-вида —
-  `SerializationError::PayloadFormat` с именем.
-- Префаб из более новой сборки — `PrefabError::NewerPrefabVersion` (раньше грузился как есть);
-  `UnmigratablePrefabVersion` говорит правду (старая версия без шага миграции).
-- `PrefabPlugin::reapply_asset` сначала создаёт все новые экземпляры, потом удаляет старые: правка
-  префаба с ошибкой больше не оставляет сцену наполовину пересобранной и не теряет список экземпляров.
-- `Events::clear` больше не забывает свободные слоты курсоров: читатель, добавленный после `clear` и
-  удаления другого, получал номер за концом курсоров и не видел ни одного события.
-- `enable_event_ordering` действует и после первой сборки плана (граф перестраивается); раньше
-  оставались рёбра первой сборки.
-- `every_n_frames(0)` — паника с причиной (раньше: один запуск и тишина). Кортежи из 9 и 10 условий —
-  `Condition` (их не было).
-- `ScriptEngine::load_scripts` грузит скрипты в порядке имён файлов: первый (активный) — одинаковый на
-  всех платформах.
-- Документация: у всех публичных элементов восьми крейтов есть rustdoc, `#![warn(missing_docs)]` в
-  каждом (CI с `-D warnings`); README в корне (его пример — тест книги, гейт сверяет буква в букву);
-  исправлены описания, которые лгали о поведении (в т.ч. «`Scheduler` никогда не `Send`»,
-  «`register_component_serde` даёт ошибку префаба», дрейфнувшие на чужие элементы блоки
-  `Scheduler::run`/`configure_stages`). `apex-core` больше не тянет неиспользуемый `apex-graph`.
+- **Breaking for hand-written implementations:** `Bundle` is an `unsafe trait`, and `write_into`,
+  `write_into_batch` and `write_data_into_batch` are `unsafe fn`. Safe code could call `write_into`
+  with an invented row and write past a column, and a hand-written implementation with a wrong
+  `static_component_ids` or `needs_drop` wrote into the wrong column, with no `unsafe` on the writing
+  side. `#[derive(Bundle)]`, tuples and components are not affected. Gates: the trybuild fixtures
+  `bundle_write_is_unsafe` and `bundle_impl_is_unsafe`.
+- **`Scheduler` is `Send`.** A system with non-`Send` state (`add_dynamic_nonsend_system`) is bound to
+  the thread that registered it: running it on another thread panics with the system's name, and
+  removing it there leaks it instead of running its destructor. `unsafe impl Send for IsolatedWorld`
+  is gone: `IsolatedWorld` is now `Send` on its own, and the old claim (false whenever its scheduler
+  held such a system) is no longer needed.
+- **Prefabs read and write components through their JSON fns.** A prefab took the first registered
+  pair, which `register_component_serde` makes binary: `entity_to_prefab` of such a component failed,
+  and loading `{"current":1,"max":2}` silently gave other numbers. A component with no JSON form is
+  `SerializationError::PayloadFormat`, naming it.
+- A prefab from a newer build is `PrefabError::NewerPrefabVersion` (it used to load as is);
+  `UnmigratablePrefabVersion` now tells the truth (an old version with no migration step).
+- `PrefabPlugin::reapply_asset` spawns all the new instances first and removes the old ones after: a
+  prefab edit with an error no longer leaves the scene half rebuilt or loses the list of instances.
+- `Events::clear` no longer forgets the free cursor slots: a reader added after a `clear` and the
+  removal of another reader got a number past the end of the cursors and saw no event at all.
+- `enable_event_ordering` works after the plan is first built too (the graph is rebuilt); the edges of
+  the first build used to stay.
+- `every_n_frames(0)` panics with the reason (it used to run once and then never). Tuples of 9 and 10
+  conditions are `Condition` (they were missing).
+- `ScriptEngine::load_scripts` loads scripts in file-name order, so the first (active) one is the same
+  on every platform.
+- Documentation: every public item of the eight crates has rustdoc, with `#![warn(missing_docs)]` in
+  each (CI denies warnings). A README at the root, whose example is a test of the book, checked letter
+  for letter. Docs that lied about behaviour are fixed (among them "`Scheduler` is never `Send`",
+  "`register_component_serde` gives a prefab error", and the docs of `Scheduler::run` and
+  `configure_stages`, which had drifted onto other items). `apex-core` no longer pulls the unused
+  `apex-graph`.
 
-### Fixed — разбитая по строкам система: ни одного общего `&mut`, и система с состоянием параметров не дробится (2026-12-14)
+### Fixed — a system split by rows: no shared `&mut`, and a system whose parameters have state is not split (2026-12-14)
 
-- Система, у параметра которой есть своё состояние (`SystemParam::State` ненулевого размера), считалась
-  «без состояния» — признак проверял размер функции, а не состояния её параметров, — и планировщик
-  дробил её по строкам: на стенде одна такая система прошла кадр 8 задачами, и все писали в одно
-  состояние (гонка из безопасного кода; `ROWSPLIT-SELF-ALIAS`). Теперь без состояния — только система,
-  у которой и функция, и состояние параметров нулевого размера; остальные идут одной задачей.
-- Задачи разбитой системы больше не формируют `&mut` одной обёртки (`FnParSystem`, адаптеры
-  `AutoSystem`) одновременно: они берут общую ссылку, а тело запускается через собственное заимствование
-  нулевого размера на задачу (`ParSystem::splittable`/`run_split`, внутреннее). Дробление систем без
-  состояния — plain fn, `system!`, замыкание `par`/`par_access` без захватов — сохранено.
-- Гейт `asd_row_split_no_descriptor_aliasing` не дробил ничего: одна система на 256 сущностей ниже
-  порога холодного старта, и стадия шла в одном потоке. Он и новый стенд `tests/row_split.rs`
-  принуждают параллельный путь.
+- A system whose parameter has state of its own (`SystemParam::State` of non-zero size) counted as
+  stateless, because the check looked at the size of the function rather than of its parameters'
+  state, and the scheduler split it by rows. On the stand, one such system ran a frame as 8 tasks,
+  all writing the same state: a race from safe code (`ROWSPLIT-SELF-ALIAS`). Now only a system whose
+  function and parameter state are both zero-sized is stateless; any other runs as one task.
+- The tasks of a split system no longer form a `&mut` to one wrapper (`FnParSystem`, the
+  `AutoSystem` adapters) at the same time: they take a shared reference, and the body runs through a
+  zero-sized borrow of its own per task (`ParSystem::splittable`/`run_split`, internal). Splitting of
+  stateless systems (a plain fn, `system!`, a `par`/`par_access` closure without captures) is kept.
+- The gate `asd_row_split_no_descriptor_aliasing` split nothing: one system over 256 entities is below
+  the cold-start threshold, and the stage ran on one thread. It and the new stand `tests/row_split.rs`
+  force the parallel path.
 
-### Changed — условия запуска на золотом пути; `or_else` первым условием; своя стадия рядом со стандартной; имена в плане (2026-12-14)
+### Changed — run conditions on the golden path; `or_else` as the first condition; a stage of your own beside a standard one; names in the plan (2026-12-14)
 
-- **Исправлено:** `or_else` как первое условие системы делал её безусловной (`Or([всегда, a])`).
-  Теперь первое `or_else` — это всё условие: `s.or_else(a).or_else(b)` = `a || b`, как и обещала
-  документация `ConditionTree`.
-- `run_if_cond`, `or_else`, `or_else_cond`, `par_for_each_used` — прямо на функции-системе
-  (`FnSystemExt`), без `.into_config()`. Готовые условия (`resource_exists`, `resource_equals`,
-  `any_with_component`, `every_n_frames`, `run_until`, `not`) и трейт `Condition` — в
-  `apex_scheduler::prelude`.
-- Документация: условия проверяются по порядку до первого решающего; условие со счётчиком считает
-  кадры, на которых его спросили (утверждение «условия без состояния» было неверным).
-- `Scheduler::insert_stage_before(anchor, stage)` / `insert_stage_after`: свой этап рядом со
-  стандартным, остальные на местах (`configure_stages` требовал перечислить весь порядок: неперечисленные
-  стандартные этапы уходили в конец). Паника с именами, если `anchor` нет в порядке.
-- Вывод плана называет группы **`Group N`** (было `Stage N` — путалось со стадиями `Update` и др.).
-  **Миграция:** код, разбиравший текст `debug_plan` по `"Stage "`, — на `plan_groups()`.
-  Новое: `Scheduler::plan_groups()` (имена систем по группам в порядке выполнения),
+- **Fixed:** `or_else` as a system's first condition made it unconditional (`Or([always, a])`). Now
+  the first `or_else` is the whole condition: `s.or_else(a).or_else(b)` is `a || b`, as the docs of
+  `ConditionTree` promised.
+- `run_if_cond`, `or_else`, `or_else_cond` and `par_for_each_used` work directly on a function system
+  (`FnSystemExt`), without `.into_config()`. The ready conditions (`resource_exists`,
+  `resource_equals`, `any_with_component`, `every_n_frames`, `run_until`, `not`) and the trait
+  `Condition` are in `apex_scheduler::prelude`.
+- Documentation: conditions are checked in order up to the first that decides; a condition with a
+  counter counts the frames on which it was asked (the claim that conditions have no state was
+  wrong).
+- `Scheduler::insert_stage_before(anchor, stage)` / `insert_stage_after`: a stage of your own beside a
+  standard one, with the rest in place (`configure_stages` wanted the whole order, and the standard
+  stages left out of it went to the end). Panics with the names if `anchor` is not in the order.
+- The plan output names groups **`Group N`** (it was `Stage N`, easy to confuse with stages such as
+  `Update`). **Migration:** code that parsed the text of `debug_plan` by `"Stage "` should use
+  `plan_groups()`. New: `Scheduler::plan_groups()` (system names by group, in execution order) and
   `Scheduler::system_name(SystemId)`.
-- `debug_plan_verbose` и причины конфликтов называют ресурсы и типы, появившиеся после первого
-  запуска (было `<component>`; коммит `b09d8c1`). Тип без имени — `<unnamed type>`.
+- `debug_plan_verbose` and the conflict reasons name resources and types that appeared after the
+  first run (they said `<component>`; commit `b09d8c1`). A type with no name is `<unnamed type>`.
 
-### Changed — примеры ядра переписаны: одна идея на файл, золотой путь, вывод доказывает (2026-12-14)
+### Changed — the core's examples rewritten: one idea per file, the golden path, output that proves it (2026-12-14)
 
-- `crates/apex-examples`: 22 примера вместо 14 (каталог — `crates/apex-examples/README.md`). Новые:
-  `ecs_guide`, `system_macro`, `change_detection`, `component_hooks`, `single`, `error_handling`,
-  `events`, `event_queues`, `optional_components`, `bundles`, `system_ordering`, `run_conditions`,
-  `states`, `fixed_timestep`, `parallel_query`, `relations`, `transform_hierarchy`, `prefabs`,
-  `isolated_world`, `serialization`, `hot_reload`; `scripting` переписан. Удалены: `basic`,
-  `bundle_composition`, `event_pipeline`, `maybe_and_events`, `stages`, `transform_example`,
-  `prefab_isolated`, `serialization_hot_reload`, `scheduling_features`, `system_param`,
-  `hot_reload_test`, `run_tests_and_examples.txt`.
-- Ошибки старых примеров не перенесены: двойное интегрирование позиции за кадр (`basic`), фиктивная
-  пара `ChildOf` (`serialization_hot_reload`), мост, который «доставлял» ничего (`prefab_isolated`),
-  неверные комментарии (`maybe_and_events`).
-- Проверки, жившие в примерах, — в тестах: `apex-scheduler/tests/scheduling_scenarios.rs`,
-  `system_param_markers.rs`, `apex-scripting/tests/lua_api.rs`, `apex-core/tests/transform_change_ticks.rs`.
-- Замерные стенды `perf` и `parallel_diagnostics` — в `apex-bench` (`cargo run -p apex-bench --release
-  --example perf`), с исправлениями: конфигурация чанков применяется, сборка планировщика и сброс мира
-  вне отсчёта, прогрев, медианы; двойное деление в строке прогресса; окна по 200–2000 кадров вместо 20.
+- `crates/apex-examples`: 22 examples instead of 14 (the catalog is
+  `crates/apex-examples/README.md`). New: `ecs_guide`, `system_macro`, `change_detection`,
+  `component_hooks`, `single`, `error_handling`, `events`, `event_queues`, `optional_components`,
+  `bundles`, `system_ordering`, `run_conditions`, `states`, `fixed_timestep`, `parallel_query`,
+  `relations`, `transform_hierarchy`, `prefabs`, `isolated_world`, `serialization`, `hot_reload`;
+  `scripting` is rewritten. Removed: `basic`, `bundle_composition`, `event_pipeline`,
+  `maybe_and_events`, `stages`, `transform_example`, `prefab_isolated`, `serialization_hot_reload`,
+  `scheduling_features`, `system_param`, `hot_reload_test`, `run_tests_and_examples.txt`.
+- The mistakes of the old examples are not carried over: position integrated twice per frame
+  (`basic`), a fake `ChildOf` pair (`serialization_hot_reload`), a bridge that "delivered" nothing
+  (`prefab_isolated`), wrong comments (`maybe_and_events`).
+- The checks that lived in examples are tests now: `apex-scheduler/tests/scheduling_scenarios.rs`,
+  `system_param_markers.rs`, `apex-scripting/tests/lua_api.rs`,
+  `apex-core/tests/transform_change_ticks.rs`.
+- The measuring stands `perf` and `parallel_diagnostics` moved to `apex-bench`
+  (`cargo run -p apex-bench --release --example perf`), with fixes: the chunk configuration is
+  applied, building the scheduler and resetting the world are outside the timing, a warm-up,
+  medians; a double division in the progress line; windows of 200–2000 frames instead of 20.
 
-### Changed — события: незарегистрированный тип называется по имени и отказывается до запуска; `EventReader::iter()` — итератор (2026-12-14)
+### Changed — events: an unregistered type is named, and refused before the first run; `EventReader::iter()` is an iterator (2026-12-14)
 
-- **Незарегистрированный тип событий называется по имени.** Паника любого пути, не нашедшего очередь (`event_reader`/`event_writer`, параметры `EventReader`/`EventWriter`, `events()`), называет тип и готовый вызов: ``call `world.add_event::<my_game::Alarm>()` `` — раньше `event_writer_unchecked: event type not registered` без типа и системы, со ссылкой на внутреннюю функцию. Новое: `World::check_event_access(system, &access) -> Result<(), UnregisteredEvent>` и `assert_event_access`. **Планировщик проверяет декларации всех систем перед первым запуском** (и при пересборке плана) и отказывает с именами системы, типа и вызова. Правило (как у Bevy): типы событий для систем регистрируются явно `add_event` при сборке мира; сам регистрирует только `send_event`. **Миграция:** тип, который регистрировала Startup-система, регистрировать до первого `run`.
-- **`EventReader::iter()` — настоящий итератор.** Возвращает `std::slice::Iter` вместо `&[T]`: `reader.iter().map(..)` в plain-fn и в `system!` (`hits: &[E]`) компилируется. Новые `as_slice()` и `for e in &reader`. **Миграция:** где результат `iter()` использовался как срез (`.iter().iter()`, `.to_vec()`, индекс, `&[T]`-аргумент), писать `as_slice()`.
-- **Документация событий исправлена:** `Events<T>` — `Sync` при `T: Send + Sync` (было «не Sync»); `DelayedQueue` никто не флашит сам — владелец вызывает `flush_delayed` (было «автоматически из `World::tick()`»).
+- **An unregistered event type is named.** Every path that finds no queue (`event_reader`/
+  `event_writer`, the `EventReader`/`EventWriter` parameters, `events()`) panics naming the type and
+  the call to make: ``call `world.add_event::<my_game::Alarm>()` ``. It used to say
+  `event_writer_unchecked: event type not registered`, with no type and no system, pointing at an
+  internal function. New: `World::check_event_access(system, &access) -> Result<(), UnregisteredEvent>`
+  and `assert_event_access`. **The scheduler checks the declarations of all systems before the first
+  run** (and when the plan is rebuilt), and refuses with the names of the system, the type and the
+  call. The rule, as in Bevy: event types of systems are registered explicitly with `add_event` when
+  the world is built; only `send_event` registers by itself. **Migration:** a type that a Startup
+  system used to register must be registered before the first `run`.
+- **`EventReader::iter()` is a real iterator.** It returns `std::slice::Iter` instead of `&[T]`:
+  `reader.iter().map(..)` compiles in a plain fn and in `system!` (`hits: &[E]`). New `as_slice()` and
+  `for e in &reader`. **Migration:** where the result of `iter()` was used as a slice
+  (`.iter().iter()`, `.to_vec()`, an index, a `&[T]` argument), write `as_slice()`.
+- **Event docs fixed:** `Events<T>` is `Sync` when `T: Send + Sync` (the docs said it is not);
+  nobody flushes a `DelayedQueue` by itself, its owner calls `flush_delayed` (the docs said
+  "automatically from `World::tick()`").
 
-### Changed — изменения ресурсов в системах; хуки `on_insert`/`on_replace`, `on_remove` до удаления; `system!` без прелюдии (2026-12-14)
+### Changed — resource changes in systems; hooks `on_insert`/`on_replace`, `on_remove` before the removal; `system!` without the prelude (2026-12-14)
 
-- **Изменение ресурса видно системе.** `Res<T>`/`ResMut<T>` отвечают `is_changed()`/`is_added()` в окне самой системы (с её прошлого запуска, как её `Changed<T>`-запросы); `Res::last_changed()`, `ResMut::set_changed()`. У ресурса появился тик добавления: `insert_resource` поверх имеющегося значения — замена (изменение), а не добавление. Новые параметры `Option<Res<T>>`/`Option<ResMut<T>>`. Мир: `is_resource_changed::<T>()`, `is_resource_added::<T>()`, `resource_added_tick::<T>()`. Условия `resource_changed::<T>()` (паника с именем, если ресурса нет), `resource_exists_and_changed::<T>()`, `resource_added::<T>()` объявляют чтение `T` и лежат в прелюдии планировщика. **Миграция:** ручное `resource_changed_tick(..).is_newer_than(world.last_run_tick())` → `res.is_changed()` / `world.is_resource_changed::<T>()` / условие; `Res` больше не кортежная структура (`res.0` теперь поле самого ресурса через `Deref`).
-- **Хуки: `on_remove` видит удаляемое; добавлены `on_replace` и `on_insert`** (как в Bevy). `on_replace` (перед перезаписью значения insert'ом и перед удалением) и `on_remove` (перед удалением) вызываются ДО того, как значение уйдёт, на всех дорогах: `remove`, `despawn`, каскад despawn'а родителя, команды, `clear_entities`; значение читается `world.get`, при despawn entity жива. `on_insert` — после любой записи значения (после `on_add` для нового). Хук может менять мир структурно; та же операция над той же парой из собственного хука его не зовёт повторно. **Миграция:** хук `on_remove`, полагавшийся на «компонента уже нет / entity мертва», теперь видит их на месте; обход «remove + insert заново ради хуков» — пара `on_replace` + `on_insert`.
-- **`system!` не зависит от прелюдии.** Макрос называл `ResRead`/`ResWrite`/`Listen`/`Emit` без пути — `system!` с ресурсом или событием не компилировался без `use apex_core::prelude::*`.
-- **Прелюдия: `QueryParam`/`CommandsParam` убраны** (их применение — только небезопасный `SystemParam::fetch`). **Миграция:** `use apex_core::{CommandsParam, QueryParam};`. Мерило прелюдии: всё в ней применимо без `unsafe` (`docs/CONVENTIONS.md` §2).
-- Документация `fn_system` больше не упоминает несуществующие `CachedQuery<Q>` и `Local<T>`.
+- **A system sees a resource change.** `Res<T>`/`ResMut<T>` answer `is_changed()`/`is_added()` in the
+  system's own window (since its last run, like its `Changed<T>` queries); `Res::last_changed()`,
+  `ResMut::set_changed()`. A resource has an added tick: `insert_resource` over a present value is a
+  replacement (a change), not an addition. New parameters `Option<Res<T>>`/`Option<ResMut<T>>`. On the
+  world: `is_resource_changed::<T>()`, `is_resource_added::<T>()`, `resource_added_tick::<T>()`. The
+  conditions `resource_changed::<T>()` (panics naming the resource if it is absent),
+  `resource_exists_and_changed::<T>()` and `resource_added::<T>()` declare a read of `T` and are in
+  the scheduler's prelude. **Migration:** a hand-written
+  `resource_changed_tick(..).is_newer_than(world.last_run_tick())` becomes `res.is_changed()`,
+  `world.is_resource_changed::<T>()` or a condition; `Res` is no longer a tuple struct (`res.0` is now
+  a field of the resource itself, through `Deref`).
+- **Hooks: `on_remove` sees what is removed; `on_replace` and `on_insert` are added** (as in Bevy).
+  `on_replace` (before an insert overwrites the value, and before a removal) and `on_remove` (before a
+  removal) run BEFORE the value goes, on every road: `remove`, `despawn`, the cascade of a parent's
+  despawn, commands, `clear_entities`. The value is read with `world.get`, and on a despawn the entity
+  is alive. `on_insert` runs after any write of the value (after `on_add` for a new one). A hook may
+  change the world structurally; the same operation on the same pair from its own hook does not call
+  it again. **Migration:** an `on_remove` hook that relied on the component being gone or the entity
+  dead now sees them in place; the workaround "remove and insert again for the hooks" is the pair
+  `on_replace` + `on_insert`.
+- **`system!` does not depend on the prelude.** The macro named `ResRead`/`ResWrite`/`Listen`/`Emit`
+  without a path, so a `system!` with a resource or an event did not compile without
+  `use apex_core::prelude::*`.
+- **Prelude: `QueryParam`/`CommandsParam` removed** (they are only used by the unsafe
+  `SystemParam::fetch`). **Migration:** `use apex_core::{CommandsParam, QueryParam};`. The rule of the
+  prelude: everything in it is usable without `unsafe` (`docs/CONVENTIONS.md` §2).
+- The docs of `fn_system` no longer mention the nonexistent `CachedQuery<Q>` and `Local<T>`.
 
-### Fixed — скриптинг: авто-commit, print/log, хот-релоад (2026-12-14)
+### Fixed — scripting: auto-commit, print/log, hot reload (2026-12-14)
 
-- **Авто-commit больше не теряет последнюю строку.** При `set_auto_commit(true)` строка `query`-итератора коммитилась только при запросе следующей, и `break`/`return` из `for` молча теряли запись последней строки. Теперь `query()` отдаёт `for` четвёртым значением закрывающее значение Lua 5.4: строка коммитится ровно один раз — при переходе к следующей или при выходе из цикла, как бы он ни закончился. Строка, тело цикла которой бросило ошибку, не коммитится (предупреждение называет entity). Итератор, вызванный руками вне `for`, коммитит последнюю строку в конце прогона (`run()` / прогон скрипт-системы), если прогон не кончился ошибкой. **Миграция:** не нужна; `local a, b, c, d = query(...)` теперь видит лишние значения.
-- **`print`/`log`/`log_debug`/`log_warn`/`log_error` принимают любые значения**, как `print` в Lua: любое число аргументов любого типа, каждый через `tostring`, через табуляцию. Раньше аргумент-не-строка (`print({1,2})`, `print(nil)`) был ошибкой времени выполнения и обрывал скрипт.
-- **Хот-релоад не теряет правку внутри окна 50 мс.** Изменение файла, пришедшее в течение 50 мс после перезагрузки скрипта, раньше пропускалось навсегда (редактор, сохраняющий в две записи, оставлял загруженной первую, неполную). Теперь оно откладывается, и первый `poll_hot_reload()` после окна перечитывает файл.
+- **Auto-commit no longer loses the last row.** With `set_auto_commit(true)` a row of a `query`
+  iterator was committed only when the next one was asked for, so a `break` or `return` out of a `for`
+  silently lost the write to the last row. `query()` now gives `for` a Lua 5.4 closing value as its
+  fourth value: a row is committed exactly once, when the loop moves to the next row or leaves the
+  loop, however it ends. A row whose loop body raised an error is not committed (a warning names the
+  entity). An iterator called by hand outside a `for` commits its last row at the end of the run
+  (`run()`, or the run of a script system), unless the run ended in an error. **Migration:** none;
+  `local a, b, c, d = query(...)` now sees the extra values.
+- **`print`/`log`/`log_debug`/`log_warn`/`log_error` take any values**, like Lua's `print`: any number
+  of arguments of any type, each through `tostring`, separated by tabs. An argument that was not a
+  string (`print({1,2})`, `print(nil)`) used to be a runtime error that stopped the script.
+- **Hot reload no longer loses an edit inside the 50 ms window.** A file change that arrived within
+  50 ms of a script reload was skipped forever (an editor that saves in two writes left the first,
+  incomplete one loaded). It is now postponed, and the first `poll_hot_reload()` after the window reads
+  the file again.
 
-### Fixed — префабы, шаблоны, изолированные миры (2026-12-14)
+### Fixed — prefabs, templates, isolated worlds (2026-12-14)
 
-- **Префабы: параметры шаблона применяются в `PrefabLoader::instantiate`.** Раньше `params` (5-й аргумент) только передавались вниз по рекурсии и игнорировались: `TemplateParam` с `component_type_name()` молча не менял префаб. Теперь параметр, называющий компонент корня префаба, заменяет его значение. Действует только на корень (дети сохраняют свои значения). Приоритет на корне: префаб → `params` → per-copy `overrides`. Параметр, назвавший компонент, которого у корня нет, пропускается с предупреждением. **Миграция:** спавн префаба-шаблона (`spawn_template_with`) с таким параметром раньше ДОБАВЛЯЛ компонент — теперь предупреждение и пропуск; добавлять компонент — через `overrides`.
-- **`IsolatedWorld::tick` продвигает тик как `Scheduler::run`.** Раньше перед `run` стоял лишний `world.tick()`: +1 тик на кадр изолированного мира (на `Changed<T>` не влиял, но часы расходились с обычным планировщиком). **Миграция:** не требуется; код, сравнивающий абсолютные тики изолированного мира между кадрами, увидит на 1 меньше за кадр.
-- **`CloneableBridge::pair()` / `pair_with_config(config)`.** Два клонируемых конца, каждый шлёт другому: конец кладётся ресурсом в мир, системы шлют через `Res<CloneableBridge>`, `sync_bridge_cloneable` в `First` применяет пришедшее. `CloneableBridge::new(outgoing, incoming)` из сырых каналов остаётся (направления легко перепутать — предпочтительнее `pair()`). Реестр типизированных событий — у каждого конца свой (`register_event` — на принимающем). Книга «Isolated worlds», раздел «Sending from systems».
-- **Документация шаблонов:** примеры `template.rs` стали компилируемыми doctest'ами; ссылки на несуществующий `World::spawn_from_template` заменены на `World::spawn_template[_with]`; книга «Serialization» описывает overrides и параметры префабов; руководство §9, §10.4, §12 исправлено.
+- **Prefabs: template parameters are applied in `PrefabLoader::instantiate`.** `params` (the fifth
+  argument) used to be passed down the recursion and ignored: a `TemplateParam` with
+  `component_type_name()` silently did not change the prefab. Now a parameter that names a component
+  of the prefab's root replaces its value. It acts on the root only (the children keep their values).
+  Precedence on the root: the prefab, then `params`, then the per-copy `overrides`. A parameter that
+  names a component the root lacks is skipped with a warning. **Migration:** spawning a prefab
+  template (`spawn_template_with`) with such a parameter used to ADD the component; now it is a warning
+  and a skip; add a component through `overrides`.
+- **`IsolatedWorld::tick` advances the tick as `Scheduler::run` does.** An extra `world.tick()` before
+  `run` added one tick per frame of an isolated world (`Changed<T>` was not affected, but its clock
+  drifted from an ordinary scheduler's). **Migration:** none; code comparing absolute ticks of an
+  isolated world between frames sees one less per frame.
+- **`CloneableBridge::pair()` / `pair_with_config(config)`.** Two cloneable ends, each sending to the
+  other: an end is put into a world as a resource, systems send through `Res<CloneableBridge>`, and
+  `sync_bridge_cloneable` in `First` applies what arrived. `CloneableBridge::new(outgoing, incoming)`
+  from raw channels stays (its directions are easy to mix up; prefer `pair()`). Each end has its own
+  registry of typed events (`register_event` on the receiving end). The book, "Isolated worlds",
+  section "Sending from systems".
+- **Template docs:** the examples of `template.rs` are compiled doctests; references to the
+  nonexistent `World::spawn_from_template` are replaced by `World::spawn_template[_with]`; the book's
+  "Serialization" chapter describes prefab overrides and parameters.
 
-### Changed — чтения через контекст системы сверяются с её объявленным доступом; `Related<R>` (2026-12-14)
+### Changed — reads through a system's context are checked against its declared access; `Related<R>` (2026-12-14)
 
-- Безопасные читатели `SystemContext` (`query`, `query_changed`, `query_relation`, `query_wildcard`,
-  `resource`, `try_resource`) в теле, которое получает контекст само, — ручной `AutoSystem`, замыкание
-  `par`/`par_access`, динамическая система (`add_dynamic_system`, `add_dynamic_nonsend_system`), —
-  **сверяют читаемый тип с объявленным доступом** и паникуют с именами системы и типа (`CTX-READS`).
-  Раньше необъявленное чтение шло рядом с параллельной системой, которая этот тип пишет: гонка из
-  безопасного кода (подтверждено пробой). Фильтры `With`/`Without`, `entity_count` и чтение связей
-  объявления не требуют. **Миграция:** объявить читаемое (`type Resources`/`type Query`,
-  `access_desc!(read<T>)`) или весь мир (`NEEDS_WHOLE_WORLD`, `AccessDescriptor::whole_world()`).
-- `ctx: Ctx` в `system!` объявляет весь мир **где бы ни стоял** (последним параметром он не объявлял
-  ничего и шёл рядом с писателями) и **отказывается при регистрации рядом с пишущим параметром**
-  (`ResMut<T>`, `(&mut T,)`): тело читало через `ctx` то, что параметр держал как `&mut` (как `&World`
-  рядом с изменяемым параметром в Bevy). **Миграция:** брать читаемое параметрами — `Res<T>`, запросом,
-  связи — `Related<R>`.
-- Новое: `Related<R>` — параметр чтения связей (`targets_of`, `target_of`, `has_relation`) для `system!` и
-  plain-fn систем, без объявления доступа (связи меняются только через `&mut World`); в прелюдии.
-  `AutoSystem::CONTEXT_READS` (`#[doc(hidden)]`, ставит `system!`) и `ContextReads`;
-  `access::ParamAccess::reads_world`/`read_world`, `ParamOverlap::World`; `world::DeclaredReads` и
-  `SystemContext::with_declared_reads` (`#[doc(hidden)]`, шов планировщика).
-- `SystemContext::world_ref` — `unsafe fn` (отдавал `&World` мимо проверки). Безопасные читатели
-  запросов требуют `Q: WorldQuerySystemAccess` (её реализуют все формы запроса).
-- Скриптинг: скрипт-система объявляет чтение всех ресурсов, привязанных к моменту `register_systems`
-  (`read_resource` может назвать любой из них; раньше скрипт читал ресурс рядом с Rust-системой, которая
-  его пишет). Ресурс, привязанный позже, читается из неё как `nil` с предупреждением.
-  `ResourceBinding` получил поле `type_id`.
+- The safe readers of `SystemContext` (`query`, `query_changed`, `query_relation`, `query_wildcard`,
+  `resource`, `try_resource`), in a body that receives the context itself (a hand-written
+  `AutoSystem`, a `par`/`par_access` closure, a dynamic system from `add_dynamic_system` or
+  `add_dynamic_nonsend_system`), **check the type read against the declared access** and panic naming
+  the system and the type (`CTX-READS`). An undeclared read used to run beside a parallel system that
+  wrote the type: a race from safe code (confirmed by a probe). The `With`/`Without` filters,
+  `entity_count` and reading relations need no declaration. **Migration:** declare what is read
+  (`type Resources`/`type Query`, `access_desc!(read<T>)`) or the whole world (`NEEDS_WHOLE_WORLD`,
+  `AccessDescriptor::whole_world()`).
+- `ctx: Ctx` in `system!` declares the whole world **wherever it stands** (as the last parameter it
+  declared nothing and ran beside writers), and **is refused at registration beside a writing
+  parameter** (`ResMut<T>`, `(&mut T,)`): the body read through `ctx` what the parameter held as `&mut`
+  (like `&World` beside a mutable parameter in Bevy). **Migration:** take what is read through
+  parameters: `Res<T>`, a query, and `Related<R>` for relations.
+- New: `Related<R>`, a parameter that reads relations (`targets_of`, `target_of`, `has_relation`) for
+  `system!` and plain-fn systems, with no access declaration (relations change only through
+  `&mut World`); in the prelude. `AutoSystem::CONTEXT_READS` (`#[doc(hidden)]`, set by `system!`) and
+  `ContextReads`; `access::ParamAccess::reads_world`/`read_world`, `ParamOverlap::World`;
+  `world::DeclaredReads` and `SystemContext::with_declared_reads` (`#[doc(hidden)]`, a seam of the
+  scheduler).
+- `SystemContext::world_ref` is an `unsafe fn` (it handed out `&World` past the check). The safe query
+  readers require `Q: WorldQuerySystemAccess` (every query shape implements it).
+- Scripting: a script system declares a read of every resource bound by the time of
+  `register_systems` (`read_resource` may name any of them; a script used to read a resource beside a
+  Rust system writing it). A resource bound later reads as `nil` from it, with a warning.
+  `ResourceBinding` has a new field `type_id`.
 
-### Changed — параметры одной системы сверяются друг с другом; снята роль `Transformer` конвейера (2026-12-14)
+### Changed — the parameters of one system are checked against each other; the pipeline's `Transformer` role is removed (2026-12-14)
 
-- Система, два параметра которой берут одно значение и хоть один его пишет (два `ResMut<T>`, `Res<T>` +
-  `ResMut<T>`, `Query<&mut A>` + `Query<&A>`, читатель и писатель одного типа событий или два читателя,
-  `&mut Commands` дважды), **отказывается при регистрации** паникой с именами системы, обоих параметров
-  и общего значения (`PARAM-SELF-CONFLICT`; как `error[B0001]` в Bevy). Раньше такая система
-  запускалась с двумя живыми заимствованиями одного значения. Запросы, разведённые фильтрами
-  (`With<M>` или терм `&M` у одного, `Without<M>` у другого), проходят. **Миграция:** добавить
-  `Without<…>` во второй запрос или слить запросы; событие, превращаемое в другое, — другим типом.
-- Новое: `access::ParamAccess`, `SystemParam::param_accesses`, `WorldQuerySystemAccess::param_access`,
-  `ResourceAccessList::resource_param_accesses`, `EventAccessList::event_param_accesses` (у всех есть
-  умолчание), `system_param::assert_system_params_disjoint`/`assert_auto_system_params_disjoint`.
-- `SystemContext::commands` — `unsafe fn` (два вызова отдавали два `&mut` одного буфера). Второй
-  `cmd: Cmd` в `system!` — ошибка компиляции.
-- **Удалено:** `EventPipelineBuilder::transformed_by`, `PipelineRole::Transformer`,
-  `PipelineValidationError::TransformerIncomplete` — роль требовала `Listen<E>` + `Emit<E>` одного типа,
-  такая система теперь не регистрируется (и перечитывала бы собственные события). Звено между типами —
-  потребитель одного конвейера и производитель следующего (`examples/event_pipeline.rs`).
+- A system two of whose parameters take one value, at least one of them writing it (two `ResMut<T>`,
+  `Res<T>` + `ResMut<T>`, `Query<&mut A>` + `Query<&A>`, a reader and a writer of one event type, or
+  two readers, `&mut Commands` twice), **is refused at registration**, with a panic naming the system,
+  both parameters and the shared value (`PARAM-SELF-CONFLICT`; like `error[B0001]` in Bevy). Such a
+  system used to run with two live borrows of one value. Queries kept apart by filters (`With<M>` or a
+  term `&M` in one, `Without<M>` in the other) pass. **Migration:** add `Without<…>` to the second
+  query or merge the queries; an event turned into another is another type.
+- New: `access::ParamAccess`, `SystemParam::param_accesses`, `WorldQuerySystemAccess::param_access`,
+  `ResourceAccessList::resource_param_accesses`, `EventAccessList::event_param_accesses` (all with
+  defaults), `system_param::assert_system_params_disjoint`/`assert_auto_system_params_disjoint`.
+- `SystemContext::commands` is an `unsafe fn` (two calls handed out two `&mut` of one buffer). A second
+  `cmd: Cmd` in `system!` is a compile error.
+- **Removed:** `EventPipelineBuilder::transformed_by`, `PipelineRole::Transformer`,
+  `PipelineValidationError::TransformerIncomplete`. The role required `Listen<E>` + `Emit<E>` of one
+  type; such a system no longer registers (and would read back its own events). The link between
+  types is the consumer of one pipeline and the producer of the next (`examples/event_pipeline.rs`).
 
-### Changed — выходы без проверки доступа стали `unsafe`; `SystemParam` — `unsafe trait` (2026-12-14)
+### Changed — the ways around the access check are `unsafe`; `SystemParam` is an `unsafe trait` (2026-12-14)
 
 - `SystemContext::query_unchecked`, `resource_mut_unchecked`, `try_resource_mut_unchecked`,
-  `event_reader_unchecked`, `event_reader_persistent_auto`, `event_writer_unchecked`, `fetch_unchecked`,
-  `World::event_reader_unchecked`/`event_writer_unchecked`, `SystemParam::fetch`/`get_param`/`validate` —
-  `unsafe fn`; `SystemParam` — `unsafe trait`. Безопасными они отдавали два живых `&mut` одного значения
-  через общую ссылку (`UNCHECKED-ESCAPES`). **Миграция:** вызов из тела `AutoSystem::run` и `par_access` —
-  в `unsafe {}` с обоснованием, что доступ объявлен системой; своя реализация `SystemParam` — `unsafe impl`.
-  Обычные системы (функции с параметрами, `system!`) не меняются.
+  `event_reader_unchecked`, `event_reader_persistent_auto`, `event_writer_unchecked`,
+  `fetch_unchecked`, `World::event_reader_unchecked`/`event_writer_unchecked`, and
+  `SystemParam::fetch`/`get_param`/`validate` are `unsafe fn`; `SystemParam` is an `unsafe trait`.
+  Being safe, they handed out two live `&mut` of one value through a shared reference
+  (`UNCHECKED-ESCAPES`). **Migration:** a call from the body of `AutoSystem::run` or `par_access` goes
+  in `unsafe {}` with the reason that the system declared the access; an implementation of
+  `SystemParam` of your own is `unsafe impl`. Ordinary systems (functions with parameters, `system!`)
+  do not change.
 
-### Fixed — запрос по связи только читает (2026-12-14)
+### Fixed — a query over a relation only reads (2026-12-14)
 
-- `World::query_relation`/`query_wildcard` и `ctx.query_relation`/`ctx.query_wildcard` требуют
-  `ReadOnlyWorldQuery`: через общую ссылку пишущая форма давала два живых `Mut<T>` на одну компоненту
-  (`RELATION-QUERY-ALIAS`). Писать субъекты — по идентификаторам через `get_mut`/`query_mut`.
+- `World::query_relation`/`query_wildcard` and `ctx.query_relation`/`ctx.query_wildcard` require
+  `ReadOnlyWorldQuery`: through a shared reference, a writing shape gave two live `Mut<T>` of one
+  component (`RELATION-QUERY-ALIAS`). Write the subjects by their ids through `get_mut`/`query_mut`.
 
-### Fixed — у всего, что запускает планировщик, своё окно `Changed`; запрос через мир — окно мира (2026-12-14)
+### Fixed — everything the scheduler runs has its own `Changed` window; a query through the world uses the world's window (2026-12-14)
 
-- `World::query`, `query_mut`, `Query::new`, `new_mut`, `new_unchecked`, `query_relation`,
-  `query_wildcard` сравнивают `Changed<T>`/`Added<T>` с окном мира (`World::last_run_tick`), а не с
-  нулём: вне планировщика — с концом прошлого кадра, до первого кадра — «всё новое». Раньше такой запрос
-  видел все строки изменёнными всегда (`EXCL-CHANGED`).
-- Эксклюзивная система видит в `world.query` то, что изменилось с ЕЁ прошлого запуска, — в том числе
-  проспав под `run_if` и после пересборки плана. Условие `run_if` видит изменения с прошлой своей
-  проверки, включая сделанные поздней стадией прошлого кадра.
-- `ctx.query_relation`/`ctx.query_wildcard` в системе и фильтры Lua `Changed:`/`Added:` — окно своей
-  системы. `SystemContext::last_run()` — публичный.
-- Окно системы, ещё не запускавшейся, — `Tick::first_window` (новое); `Tick::ZERO` после 2³¹ тиков
-  переставал значить «раньше всего». Окна планировщика зажимаются раз в 2²⁶ тиков, как строки мира;
-  `Scheduler::check_change_ticks` — для своего цикла.
+- `World::query`, `query_mut`, `Query::new`, `new_mut`, `new_unchecked`, `query_relation` and
+  `query_wildcard` compare `Changed<T>`/`Added<T>` with the world's window (`World::last_run_tick`),
+  not with zero: outside the scheduler, with the end of the last frame; before the first frame,
+  everything is new. Such a query used to see every row as changed, always (`EXCL-CHANGED`).
+- An exclusive system sees in `world.query` what changed since ITS last run, also after sleeping
+  under `run_if` and after the plan was rebuilt. A `run_if` condition sees the changes since it was
+  last checked, including those made by a late stage of the previous frame.
+- `ctx.query_relation`/`ctx.query_wildcard` in a system, and the Lua filters `Changed:`/`Added:`, use
+  the window of their system. `SystemContext::last_run()` is public.
+- The window of a system that has not run yet is `Tick::first_window` (new); `Tick::ZERO` stopped
+  meaning "before everything" after 2³¹ ticks. The scheduler's windows are clamped every 2²⁶ ticks, as
+  the world's rows are; `Scheduler::check_change_ticks` is for a loop of your own.
 
-### Fixed — явный порядок через цепочку систем больше не даёт ложного цикла; `run_if` на функции — из прелюдии (2026-12-14)
+### Fixed — an explicit order through a chain of systems no longer makes a false cycle; `run_if` on a function comes from the prelude (2026-12-14)
 
-- Конфликт записи (два `ResMut` одного ресурса и т.п.) упорядочивается по регистрации, только если
-  явные порядки ещё не упорядочили пару — в том числе через цепочку (`first -> update -> a`): порядок
-  регистрации систем больше не может сделать полный и непротиворечивый явный порядок циклом
-  (`SCHED-TRANSITIVE-CYCLE`).
-- `apex_scheduler::prelude` экспортирует `FnSystemExt` (`.run_if` на обычной функции) (`PRELUDE-FNSYSTEMEXT`).
+- A write conflict (two `ResMut` of one resource, and the like) is ordered by registration only if
+  the explicit orders have not already ordered the pair, also through a chain (`first -> update -> a`):
+  the registration order of systems can no longer turn a complete, consistent explicit order into a
+  cycle (`SCHED-TRANSITIVE-CYCLE`).
+- `apex_scheduler::prelude` exports `FnSystemExt` (`.run_if` on a plain function)
+  (`PRELUDE-FNSYSTEMEXT`).
 
-### Fixed — перезагрузка скриптов не сбрасывает `Changed`; пересборка плана не сбрасывает его никому (2026-12-14)
+### Fixed — reloading scripts does not reset `Changed`; rebuilding the plan resets it for nobody (2026-12-14)
 
-- `ScriptEngine::register_systems` ничего не делает, пока ни один скрипт не менялся с прошлой
-  регистрации в этот же планировщик: звать его каждый кадр — бесплатно, `Changed:`/`Added:` в Lua
-  больше не видят всё на каждом кадре. В другой планировщик он регистрирует, ничего там не снимая.
-  `poll_hot_reload()` возвращает, был ли перезагружен скрипт. `Scheduler::id()` — новое.
-- Пересборка плана (добавление или удаление любой системы) больше не обнуляет `last_run` систем:
-  раньше на следующем кадре все системы видели все сущности изменёнными (`SCRIPT-RELOAD-LOOP`).
+- `ScriptEngine::register_systems` does nothing while no script has changed since it last registered
+  into the same scheduler: calling it every frame is free, and `Changed:`/`Added:` in Lua no longer see
+  everything on every frame. Into another scheduler it registers without removing anything there.
+  `poll_hot_reload()` returns whether a script was reloaded. `Scheduler::id()` is new.
+- Rebuilding the plan (adding or removing any system) no longer zeroes the `last_run` of the systems:
+  on the next frame every system used to see every entity as changed (`SCRIPT-RELOAD-LOOP`).
 
-### Fixed — `#[derive(Scriptable)]` не требует своей зависимости `mlua` (2026-12-14)
+### Fixed — `#[derive(Scriptable)]` does not need a dependency on `mlua` of its own (2026-12-14)
 
-- `apex_scripting` реэкспортирует `mlua`, деривация называет его `::apex_scripting::mlua`: крейту,
-  который пользуется деривацией, `mlua` в зависимостях больше не нужен — и другой версии VM он не
-  подтянет (`SCRIPTABLE-MLUA-PATH`).
+- `apex_scripting` re-exports `mlua`, and the derive names it `::apex_scripting::mlua`: a crate using
+  the derive no longer needs `mlua` among its dependencies, and does not pull another version of the
+  VM (`SCRIPTABLE-MLUA-PATH`).
 
-### Fixed — иерархия переживает восстановление в свежий мир; пропуск связей неизвестного вида больше не молчит (2026-12-14)
+### Fixed — a hierarchy survives a restore into a fresh world; skipping relations of an unknown kind is no longer silent (2026-12-14)
 
-- Встроенные виды связей (`ChildOf`, `Owns`, `Likes`) регистрирует `World::new`: снимок с иерархией,
-  восстановленный в `World::new()`, больше не приходит плоским. Свой вид — `World::register_relation_kind::<R>()`
-  (новое) или `WorldRegistrar::register_relation_kind`.
-- Связи вида, которого мир не знает, по-прежнему пропускаются (документ со снятым видом читается), но
-  пропуск уходит в `ErrorHandler` мира — один отчёт на вид с числом связей — вместо строки в логе
-  (`SERDE-RELKIND`).
+- `World::new` registers the built-in relation kinds (`ChildOf`, `Owns`, `Likes`): a snapshot with a
+  hierarchy restored into `World::new()` no longer comes back flat. A kind of your own:
+  `World::register_relation_kind::<R>()` (new) or `WorldRegistrar::register_relation_kind`.
+- Relations of a kind the world does not know are still skipped (a document whose kind was removed
+  stays readable), but the skip goes to the world's `ErrorHandler`, one report per kind with the
+  count, instead of a line in the log (`SERDE-RELKIND`).
 
-### Fixed — события доходят до читателей, кто бы их ни прислал и когда бы читатель ни запустился впервые (2026-12-14)
+### Fixed — events reach their readers, whoever sent them and whenever the reader first runs (2026-12-14)
 
-- Событие, присланное не системой-писателем, — `world.send_event` между кадрами, мост
-  `apply_incoming`, `Removed<T>` при применении команд, `emit_event` из Lua — больше не лежит
-  непрочитанным вечно: планировщик делает его читаемым в начале кадра и после каждой стадии
-  (`World::flush_pending_events`; 2,2 нс на очередь за сброс). Обход `flush_all_events` не нужен.
-- Курсор объявленного читателя заводится при сборке плана, а не при первом запуске: читатель,
-  выключенный `run_if` с первого кадра, получает всё накопленное (ADR-010). Удалённая система
-  возвращает свои курсоры; объявленный, но не построенный телом читатель очередь не держит;
-  динамическая система, объявившая чтение, читает каждое событие один раз
-  (`EVENTS-FIRST-RUN`, `EVENTS-OUTSIDE-SEND`).
+- An event sent by something other than a writer system (`world.send_event` between frames, a
+  bridge's `apply_incoming`, `Removed<T>` when commands are applied, `emit_event` from Lua) no longer
+  lies unread forever: the scheduler makes it readable at the start of the frame and after every
+  stage (`World::flush_pending_events`; 2.2 ns per queue per flush). The workaround `flush_all_events`
+  is not needed.
+- The cursor of a declared reader is made when the plan is built, not on its first run: a reader
+  switched off by `run_if` from the first frame gets everything accumulated (ADR-010). A removed system
+  returns its cursors; a reader that is declared but whose body never builds it holds no queue; a
+  dynamic system that declared a read reads each event once (`EVENTS-FIRST-RUN`,
+  `EVENTS-OUTSIDE-SEND`).
 
-### Added — книга ApexForge_ECS: каркас и «Quick start» (2026-12-13)
+### Added — the ApexForge_ECS book: its frame and "Quick start" (2026-12-13)
 
-- Публичная документация переезжает в книгу `book/` (mdBook, английский). Код в главах подключается из
-  тестов `book/code`, которые `cargo test` компилирует и запускает; гейт `book_includes` не пускает в
-  главу код, написанный руками (ADR-026, `plans/active/DOCS_BOOK.md`). Старое руководство заморожено.
-- Книга собирается в CI (джоб `book`, mdBook 0.5.4). Песочница mdBook выключена: она оборачивала куски
-  кода в скрытый `fn main`, которого тесты не компилировали; гейт `book_includes` держит это (2026-12-14).
-- Главы «Core concepts»: Entities and components, The world, Archetypes and storage (2026-12-14).
-- Главы «Queries»: Queries, Filters, Change detection (2026-12-14).
-- Главы «Systems», Resources, Events, Commands (2026-12-14). Найдено по пути: `EVENTS-FIRST-RUN` в реестре долга.
-- Главы The scheduler, Parallelism (2026-12-14). Найдено по пути: `SCHED-TRANSITIVE-CYCLE`, `PRELUDE-FNSYSTEMEXT`.
-- Главы Relations and hierarchies, Serialization, Isolated worlds (2026-12-14). Найдено по пути:
-  `EVENTS-OUTSIDE-SEND` (событие извне систем и `Removed<T>` не доходят до читателей без
-  `flush_all_events`), `SERDE-RELKIND` (`restore` в мир, не знающий вида связи, теряет связи с `Ok`).
-  Глава Events уточнена: какие события планировщик делает читаемыми сам.
-- Главы Hot reload, Scripting with Lua (2026-12-14) — «Beyond the basics» закончен. Найдено по пути:
-  `SCRIPT-RELOAD-LOOP` (перезагрузка скриптов каждый кадр сбрасывает `Changed:`/`Added:` Lua-систем),
-  `SCRIPTABLE-MLUA-PATH` (`#[derive(Scriptable)]` требует своей зависимости `mlua`); `emit_event` из Lua —
-  тот же класс, что `EVENTS-OUTSIDE-SEND`.
+- The public documentation moves into the book `book/` (mdBook, English). The code in its chapters is
+  included from the tests of `book/code`, which `cargo test` compiles and runs; the gate
+  `book_includes` lets no hand-written code into a chapter (ADR-026, `plans/active/DOCS_BOOK.md`).
+  The old guide is frozen.
+- CI builds the book (job `book`, mdBook 0.5.4). mdBook's playground is off: it wrapped snippets in a
+  hidden `fn main` that the tests never compiled; the gate `book_includes` holds that (2026-12-14).
+- Chapters of "Core concepts": Entities and components, The world, Archetypes and storage
+  (2026-12-14).
+- Chapters of "Queries": Queries, Filters, Change detection (2026-12-14).
+- Chapters "Systems", Resources, Events, Commands (2026-12-14). Found on the way: `EVENTS-FIRST-RUN`
+  in the debt registry.
+- Chapters The scheduler, Parallelism (2026-12-14). Found on the way: `SCHED-TRANSITIVE-CYCLE`,
+  `PRELUDE-FNSYSTEMEXT`.
+- Chapters Relations and hierarchies, Serialization, Isolated worlds (2026-12-14). Found on the way:
+  `EVENTS-OUTSIDE-SEND` (an event from outside systems, and `Removed<T>`, did not reach readers
+  without `flush_all_events`), `SERDE-RELKIND` (`restore` into a world that did not know a relation
+  kind lost its relations with `Ok`). The chapter Events now says which events the scheduler makes
+  readable itself.
+- Chapters Hot reload, Scripting with Lua (2026-12-14): "Beyond the basics" is complete. Found on the
+  way: `SCRIPT-RELOAD-LOOP` (reloading scripts every frame reset `Changed:`/`Added:` of Lua systems),
+  `SCRIPTABLE-MLUA-PATH` (`#[derive(Scriptable)]` needed a dependency on `mlua` of its own);
+  `emit_event` from Lua is the same class as `EVENTS-OUTSIDE-SEND`.
 
-### Changed — запрос из `QueryState` одалживает номера компонентов; плотный проход без проверки границ (2026-12-13)
+### Changed — a query from `QueryState` borrows the component numbers; the dense pass has no bounds checks (2026-12-13)
 
-- `QueryState::query[_mut]` больше не копирует номера компонентов в запрос: копия стоила
-  маленькому запросу больше, чем вся его работа. Построение запроса 7,8 → 3,2 нс, чтение одной строки
-  16,8 → 4,2 нс, `changed_iter_static` 15,6 → 6,1 нс.
-- Плотный проход `for_each` берёт сущность из среза, а не индексом: без проверки границ в цикле
-  охраннику закрытия тиков не нужно держать состояние в памяти. `fragmented_iter` 214 → 190 нс,
-  `changed_iter_frag` −19 % (`plans/active/CORE_AUDIT.md`, часть 2).
+- `QueryState::query[_mut]` no longer copies the component numbers into the query: the copy cost a
+  small query more than all its work. Building a query 7.8 → 3.2 ns, reading one row 16.8 → 4.2 ns,
+  `changed_iter_static` 15.6 → 6.1 ns.
+- The dense pass of `for_each` takes the entity from a slice rather than by index: without a bounds
+  check in the loop, the guard that closes the ticks need not keep its state in memory.
+  `fragmented_iter` 214 → 190 ns, `changed_iter_frag` −19 % (`plans/active/CORE_AUDIT.md`, part 2).
 
-### Changed — колонка компонента находится прямым индексом (2026-12-13)
+### Changed — a component's column is found by a direct index (2026-12-13)
 
-- Архетип держит массив «номер компонента → колонка» вместо линейного поиска по списку
-  компонентов (и хэш-таблицы у широких архетипов): `changed_iter` −24 %, `get_component` −10 %,
-  вставка/удаление/спавн −2 %. Цена — два байта памяти на каждый номер компонента до наибольшего в
-  архетипе (`plans/active/CORE_AUDIT.md`, часть 2).
+- An archetype holds an array "component number → column" instead of a linear search through its
+  component list (and a hash table for wide archetypes): `changed_iter` −24 %, `get_component` −10 %,
+  insert/remove/spawn −2 %. The price is two bytes of memory per component number up to the largest
+  in the archetype (`plans/active/CORE_AUDIT.md`, part 2).
 
-### Fixed — добавление связи и статический кадр `propagate_transforms` вернули цену до плоской иерархии (2026-12-13)
+### Fixed — adding a relation and a static frame of `propagate_transforms` are back at their cost from before the flat hierarchy (2026-12-13)
 
-- Эпоха вида связи больше не берётся из глобального атомарного счётчика на каждое добавление пары:
-  правка помечает её устаревшей, новый номер берёт первое чтение. `relations` (10k детей) 650 → 611 мкс.
-- Плоская иерархия лежит в `TransformScratch` за указателем: кадр без изменений больше не копирует
-  её дважды. `propagate_static` 113 → 102,5 нс (`plans/active/CORE_AUDIT.md`, часть 2, сверка criterion).
+- A relation kind's epoch no longer comes from a global atomic counter on every added pair: an edit
+  marks it stale, and the first read takes a new number. `relations` (10k children) 650 → 611 µs.
+- The flat hierarchy lives in `TransformScratch` behind a pointer: a frame without changes no longer
+  copies it twice. `propagate_static` 113 → 102.5 ns (`plans/active/CORE_AUDIT.md`, part 2, checked
+  with criterion).
 
-### Fixed — немногие тяжёлые строки `par_for_each` больше не идут последовательно (2026-12-13)
+### Fixed — a few heavy rows of `par_for_each` no longer run sequentially (2026-12-13)
 
-- Запрос, чьё число строк укладывается в один кусок (меньше 16 строк на поток или 64 строк), раньше
-  всегда шёл последовательно — и 100 строк по 30 мкс на 12 потоках занимали 4,4 мс. Теперь первые
-  строки замеряются, и тяжёлая работа уходит в пул: ×5,3–6,4 (100 × 30 мкс), ×1,9–2,8 (60 × 3 мкс).
-  Лёгкий запрос этого размера платит +0,1–0,2 мкс за замер. `ChunkConfig::par_wake_ns_per_worker`
-  (`APEX_PAR_WAKE_NS`, `0` — без замера) (`plans/active/CORE_AUDIT.md`, часть 2, патч 1).
+- A query whose row count fits in one chunk (fewer than 16 rows per thread, or 64 rows) always ran
+  sequentially: 100 rows of 30 µs each took 4.4 ms on 12 threads. Now the first rows are timed, and
+  heavy work goes to the pool: ×5.3–6.4 (100 × 30 µs), ×1.9–2.8 (60 × 3 µs). A light query of that
+  size pays 0.1–0.2 µs for the timing. `ChunkConfig::par_wake_ns_per_worker` (`APEX_PAR_WAKE_NS`;
+  `0` turns the timing off) (`plans/active/CORE_AUDIT.md`, part 2, patch 1).
 
-### Changed — `Added<T>` пропускает блоки по 256 строк без новых строк (2026-12-13)
+### Changed — `Added<T>` skips blocks of 256 rows with no new rows (2026-12-13)
 
-- Колонка держит границу added-тиков на каждые 256 строк рядом с границей изменений; `Added<T>`
-  читает только блоки, куда что-то дописано: одна новая сущность среди 100k находится за 0,8 мкс
-  вместо 24,5 (×30). Запись ничего не платит, досчёт обоих массивов — один общий проход
-  (`plans/active/CORE_AUDIT.md`, часть 2, патч 2).
+- A column keeps a bound of added ticks for every 256 rows, beside the bound of changes; `Added<T>`
+  reads only the blocks something was added to: one new entity among 100k is found in 0.8 µs instead
+  of 24.5 (×30). A write pays nothing; both arrays are brought up to date in one shared pass
+  (`plans/active/CORE_AUDIT.md`, part 2, patch 2).
 
-### Changed — despawn сущности без связей идёт прямой дорогой (2026-12-13)
+### Changed — despawning an entity without relations takes a direct road (2026-12-13)
 
-- Сущность, которой не касается ни одна связь и чьи компоненты никто не слушает на удаление,
-  снимается без каскада; колонка без деструктора закрывает дыру простой копией. despawn ×1,58–1,66
-  (по порядку, вразброс, с `String`); сущности со связями — прежним каскадом
-  (`plans/active/CORE_AUDIT.md`, часть 2, патч 4).
+- An entity that no relation touches, and whose components nobody listens to for removal, is removed
+  without the cascade; a column without a destructor closes the hole with a plain copy. despawn
+  ×1.58–1.66 (in order, scattered, with `String`); entities with relations take the old cascade
+  (`plans/active/CORE_AUDIT.md`, part 2, patch 4).
 
-### Changed — перемещение сущности между архетипами одним проходом слияния (2026-12-13)
+### Changed — moving an entity between archetypes in one merge pass (2026-12-13)
 
-- `insert`/`remove` компонента сопоставляют колонки двух архетипов одним проходом по отсортированным
-  спискам и копируют мелкие компоненты без вызова `memcpy`: ×1,05 на сущностях из одного компонента,
-  ×1,18 на широких (`plans/active/CORE_AUDIT.md`, часть 2 внешних предложений, патч 3).
+- Inserting or removing a component matches the columns of the two archetypes in one pass over the
+  sorted lists, and copies small components without calling `memcpy`: ×1.05 on entities of one
+  component, ×1.18 on wide ones (`plans/active/CORE_AUDIT.md`, part 2 of the outside proposals,
+  patch 3).
 
-### Changed — `par_for_each` режет строки убывающими кусками (guided self-scheduling) (2026-12-13)
+### Changed — `par_for_each` cuts rows into shrinking chunks (guided self-scheduling) (2026-12-13)
 
-- На трёх потоках и больше листья `par_for_each` — куски `осталось / потоков`, убывающие к концу, их
-  разбирают потоки с общего счётчика; на одном-двух потоках — прежнее деление пополам. Простой,
-  найденный прибором, уходит: `heavy_compute` на 12 потоках ×1,37 (эффективность 0,62 → 0,90),
-  перекос архетипов ×1,04–1,12, тяжёлый хвост строк ×1,5–2,7, лёгкая работа не медленнее
-  (`plans/active/CORE_AUDIT.md`, шаг 6; стенд `par_leaves_ab`).
-- `APEX_PAR_LEAVES=split` возвращает прежнюю нарезку (контроль для A/B).
+- On three threads and more, the leaves of `par_for_each` are chunks of `remaining / threads`,
+  shrinking towards the end, which the threads take from a shared counter; on one or two threads,
+  the old halving. The idle time the probe found goes away: `heavy_compute` on 12 threads ×1.37
+  (efficiency 0.62 → 0.90), skewed archetypes ×1.04–1.12, a heavy tail of rows ×1.5–2.7, light work
+  no slower (`plans/active/CORE_AUDIT.md`, step 6; the stand `par_leaves_ab`).
+- `APEX_PAR_LEAVES=split` brings back the old cutting (the control for an A/B).
 
-### Added — прибор простоя параллельной работы `APEX_IDLE_PROBE=1` (2026-12-13)
+### Added — a probe of idle time in parallel work, `APEX_IDLE_PROBE=1` (2026-12-13)
 
-- `apex_core::idle_probe`: стадии исполнителя и `par_for_each` пишут интервалы задач; регион
-  сворачивается в эффективность и хвост простоя потоков (`take_idle_samples`, сводка в лог раз в
-  ~2 с). Выключенный — одно чтение флага на регион. Стенд `sched_idle`.
-- Замер (`plans/active/CORE_AUDIT.md`): упорядочивание задач стадии (LPT) отклонено — выигрывать
-  нечего; простой ~15 % есть в `par_for_each` из-за зернистости кусков.
+- `apex_core::idle_probe`: the executor's stages and `par_for_each` record the intervals of their
+  tasks; a region folds into an efficiency and a tail of idle threads (`take_idle_samples`, a summary
+  in the log every ~2 s). Switched off, it costs one flag read per region. The stand `sched_idle`.
+- Measured (`plans/active/CORE_AUDIT.md`): ordering a stage's tasks (LPT) is rejected, as there is
+  nothing to win; ~15 % idle time exists in `par_for_each`, from the grain of its chunks.
 
-### Changed — `propagate_transforms` проходит иерархию `ChildOf` плоскими массивами (2026-12-13)
+### Changed — `propagate_transforms` walks the `ChildOf` hierarchy as flat arrays (2026-12-13)
 
-Четвёртый шаг внешних предложений по производительности (`plans/active/CORE_AUDIT.md`).
+The fourth step of the outside performance proposals (`plans/active/CORE_AUDIT.md`).
 
-- Пока иерархия не меняется, она держится массивами «родитель раньше потомка», и кадр пересчитывает
-  трансформы одним линейным проходом (только поддеревья изменившихся узлов, крупная работа —
-  параллельно по поддеревьям). Стенды: риг ~280k узлов с 1000 движущихся костей ×2,6, лес при 10 %
-  движущихся ×1,9, цепочки с движущимися корнями ×1,5, масса с иерархией ×1,2. Результат побитово
-  равен прежнему.
-- Массивы пересобираются после нескольких кадров без правок иерархии; иерархия, которую правят
-  постоянно, остаётся на прежней дороге без доплаты. `APEX_PROP_FLAT=0` выключает плоскую дорогу.
+- While the hierarchy does not change, it is kept as "parent before child" arrays, and a frame
+  recomputes transforms in one linear pass (only the subtrees of changed nodes; large work runs in
+  parallel by subtree). Stands: a rig of ~280k nodes with 1000 moving bones ×2.6, a forest with 10 %
+  moving ×1.9, chains with moving roots ×1.5, a crowd with a hierarchy ×1.2. The result is bit for
+  bit the old one.
+- The arrays are rebuilt after a few frames without hierarchy edits; a hierarchy edited all the time
+  stays on the old road with no extra cost. `APEX_PROP_FLAT=0` turns the flat road off.
 
-### Changed — `Changed<T>` пропускает блоки по 256 строк, где ничего не менялось (2026-12-13)
+### Changed — `Changed<T>` skips blocks of 256 rows where nothing changed (2026-12-13)
 
-Третий шаг внешних предложений по производительности (`plans/active/CORE_AUDIT.md`).
+The third step of the outside performance proposals (`plans/active/CORE_AUDIT.md`).
 
-- Колонка держит границу тиков на каждые 256 строк; `for_each`/`par_for_each` с `Changed<T>` и
-  сканер `propagate_transforms` читают только блоки, где что-то менялось. Стенд
-  `changed_blocks_ab` (100 000 сущностей): 0,1 % изменений ×2,7, кучные изменения ×20,
-  `propagate` при 0,1 % движущихся ×2,2, запись без изменений ×1,6.
-- Цена на записи: `for_each_mut`, записавший лишь первые строки, −10 %; `get_mut` +1 нс;
-  параллельная запись всех строк −6…14 %; `propagate` при 100 % движущихся −3 %.
-- Исправлена гонка данных: лист параллельного `for_each_mut` сводил агрегат тиков по всей колонке,
-  пока соседние листья её писали.
+- A column keeps a bound of ticks for every 256 rows; `for_each`/`par_for_each` with `Changed<T>`, and
+  the scanner of `propagate_transforms`, read only the blocks where something changed. The stand
+  `changed_blocks_ab` (100,000 entities): 0.1 % changed ×2.7, clustered changes ×20, `propagate` with
+  0.1 % moving ×2.2, a write without changes ×1.6.
+- The price on writes: a `for_each_mut` that wrote only the first rows −10 %; `get_mut` +1 ns; a
+  parallel write of all rows −6…14 %; `propagate` with 100 % moving −3 %.
+- Fixed a data race: a leaf of a parallel `for_each_mut` folded the aggregate of ticks over the whole
+  column while neighbouring leaves wrote it.
 
-### Fixed — изменение потомка под узлом без `LocalTransform` больше не теряется (2026-12-13)
+### Fixed — a change of a descendant under a node without `LocalTransform` is no longer lost (2026-12-13)
 
-Если в одном кадре менялись предок и потомок, а между ними стоял узел без `LocalTransform`,
-`propagate_transforms` не пересчитывал `GlobalTransform` потомка: тот считался покрытым каскадом
-предка, а каскад обрывается на узле без трансформа. Теперь такой потомок пересчитывается от
-сохранённой мировой матрицы своего родителя — так же, как если бы предок в этом кадре не менялся.
-Каскад через узел без трансформа по-прежнему не идёт.
+If an ancestor and a descendant changed in the same frame, with a node without `LocalTransform`
+between them, `propagate_transforms` did not recompute the descendant's `GlobalTransform`: it counted
+as covered by the ancestor's cascade, and the cascade stops at a node without a transform. Now such a
+descendant is recomputed from the stored world matrix of its parent, as if the ancestor had not
+changed in this frame. The cascade still does not pass through a node without a transform.
 
-### Changed — спавн пишет компонент размером типа, колонка без drop glue не обходит строки, пакет `Commands` без промежуточного вектора (2026-12-13)
+### Changed — a spawn writes a component by the size of its type, a column without drop glue walks no rows, a `Commands` batch has no intermediate vector (2026-12-13)
 
-Первый шаг внешних предложений по производительности (`plans/active/CORE_AUDIT.md`, «Внеплановая
-работа 2026-12-13»).
+The first step of the outside performance proposals (`plans/active/CORE_AUDIT.md`, "Unplanned work
+2026-12-13").
 
-- Типизированная запись компонента копирует `size_of::<T>()` (известно при компиляции) вместо
-  размера колонки времени выполнения — так же для требуемых компонентов (`#[require]`).
-- **`ComponentInfo::needs_drop`** — новое публичное поле (`std::mem::needs_drop::<T>()`): колонка
-  типа без drop glue при уничтожении не вызывает пустой деструктор на каждую строку. **⚠ Литерал
-  `ComponentInfo { .. }` вне ядра** теперь обязан указать поле; для неизвестного типа безопасное
-  значение — `true`.
-- Пакетный `apply` спавн-команд одного типа переносит бандл из арены прямо в колонки; паника посреди
-  пакета дропает каждый ещё не взятый бандл ровно один раз, как прежде.
-- Стенд `spawn_drop_ab` (поочерёдный A/B): `Commands::spawn` + `apply` ×1,29, уничтожение мира
-  ×1,38, `simple_insert` ×1,14; `despawn` и типы с drop glue — без изменений.
+- A typed component write copies `size_of::<T>()` (known at compile time) instead of the column's
+  runtime size; the same for required components (`#[require]`).
+- **`ComponentInfo::needs_drop`**, a new public field (`std::mem::needs_drop::<T>()`): the column of
+  a type without drop glue does not call an empty destructor on every row when it is destroyed.
+  **⚠ A `ComponentInfo { .. }` literal outside the core** must now give the field; for an unknown type
+  the safe value is `true`.
+- The batched `apply` of spawn commands of one type moves the bundle from the arena straight into the
+  columns; a panic in the middle of a batch drops each bundle not yet taken exactly once, as before.
+- The stand `spawn_drop_ab` (alternating A/B): `Commands::spawn` + `apply` ×1.29, destroying the world
+  ×1.38, `simple_insert` ×1.14; `despawn` and types with drop glue unchanged.
 
-### Added — бинарное сохранение: третий формат нагрузки, MessagePack с именами полей (2026-11-12, ADR-025)
+### Added — binary saves: a third payload format, MessagePack with field names (2026-11-12, ADR-025)
 
-Вопрос потребителя (null-ark) после ADR-024: так ли велик «самоописываемый бинарный формат».
-Замер на его сейве показал, что таблица имён в заголовке на диске ничего не даёт (сжатие само
-убирает повторы), а готовый MessagePack с именами полей даёт то, что нужно сохранению.
+A consumer's question (null-ark) after ADR-024: how big a job is a "self-describing binary format"?
+Measured on its save: a name table in the header gives nothing on disk (compression removes the
+repeats itself), and ready-made MessagePack with field names gives what a save needs.
 
-- **`apex_core::named`** — MessagePack, структура пишется словарём имён полей (`rmp-serde` 1.x).
-  Старую нагрузку читает новый тип: поле добавлено (`#[serde(default)]`), убрано, переставлено,
-  вариант перечисления добавлен или переставлен. Работают `skip_serializing_if`, `flatten`,
-  перечисления без метки; `inf` и `NaN` — числами как есть. Одна дорога: `named::to_vec`,
-  `named::from_slice` (остаток байтов после значения — ошибка). Байты закреплены тестом.
-- **`Payloads::Named`** — все нагрузки снимка в этом формате; с `WorldSnapshot::to_binary` это
-  **формат бинарного сохранения**. `DataFormat::Named`, `ComponentSnapshot::new_named`.
-- Обычная регистрация даёт типу все три пары функций: `PayloadKind { Text, Binary, Named }`,
+- **`apex_core::named`**: MessagePack, a struct written as a map of field names (`rmp-serde` 1.x). A
+  new type reads an old payload when a field was added (`#[serde(default)]`), removed or reordered,
+  or an enum variant was added or reordered. `skip_serializing_if`, `flatten` and untagged enums
+  work; `inf` and `NaN` are numbers as they are. One road: `named::to_vec`, `named::from_slice`
+  (bytes left over after the value are an error). The bytes are pinned by a test.
+- **`Payloads::Named`**: all payloads of a snapshot in this format; with `WorldSnapshot::to_binary`
+  it is **the binary save format**. `DataFormat::Named`, `ComponentSnapshot::new_named`.
+- A plain registration gives a type all three pairs of fns: `PayloadKind { Text, Binary, Named }`,
   `make_serde_fns_named`, `SERDE_FORMAT_MSGPACK`.
-- **⚠ `ComponentInfo::serde_as(bool)` → `serde_as(PayloadKind)`**, `serde_alt` — теперь массив из
-  двух пар, `ResourceSerdeFns::other` → `others` (всё — API ADR-024 дневной давности). Новый
-  вариант `DataFormat::Named` ломает разбор `DataFormat` без ветки по умолчанию.
-- Контейнеры: в бинарном — третья метка формата (последней, прежние документы читаются как
-  читались), в текстовом — `msgpack_components` / `msgpack_resources`. Версия формата не
-  менялась: документ без таких нагрузок — тот же байт в байт.
-- Стенд `serialization_load`, 20 000 сущностей, сохранение целиком (снимок и запись / чтение и
-  restore): текст 7,8 МБ — 46,9 / 61,1 мс; с именами 2,7 МБ — 16,6 / 25,1 мс; `postcard` 1,7 МБ —
-  11,8 / 21,3 мс. Прежние строки стенда не изменились.
-- Новая зависимость: `rmp-serde` 1.3.
+- **⚠ `ComponentInfo::serde_as(bool)` → `serde_as(PayloadKind)`**; `serde_alt` is now an array of two
+  pairs; `ResourceSerdeFns::other` → `others` (all of it the API of ADR-024, a day old). The new
+  variant `DataFormat::Named` breaks a `match` on `DataFormat` without a default arm.
+- Containers: the binary one has a third format tag (last, so earlier documents read as before), the
+  text one `msgpack_components` / `msgpack_resources`. The format version did not change: a document
+  without such payloads is the same byte for byte.
+- The stand `serialization_load`, 20,000 entities, a whole save (snapshot and write / read and
+  restore): text 7.8 MB, 46.9 / 61.1 ms; with names 2.7 MB, 16.6 / 25.1 ms; `postcard` 1.7 MB,
+  11.8 / 21.3 ms. The stand's earlier rows did not change.
+- A new dependency: `rmp-serde` 1.3.
 
-### Changed — формат нагрузки выбирает запись, канонический снимок, не-конечное число — ошибка записи (2026-11-12, ADR-024)
+### Changed — the write chooses the payload format; canonical snapshots; a non-finite number is a write error (2026-11-12, ADR-024)
 
-Полевой отчёт игрового проекта (null-ark, сейв мира): три места, где игра обходила ядро своим кодом.
+A field report from a game project (null-ark, a world save): three places where the game worked
+around the core with code of its own.
 
-- **Формат нагрузки выбирает запись, а не регистрация.** Обычная регистрация
-  (`register_component_serde`, `register_component_serde_json`, то же у ресурсов) даёт типу обе пары
-  функций. `WorldSerializer::snapshot_opts` с `SnapshotOptions { payloads: Payloads::Text | Binary, .. }`
-  пишет все нагрузки в названном формате; `restore` читает нагрузку функциями её формата.
-  **⚠ `restore` больше не отвергает нагрузку «не того» формата** у типа с обычной регистрацией.
-  Тип с контекст-зависимыми функциями существует в одном формате: в другом не пишется
-  (`SerializationError::PayloadFormat`) и не читается (прежняя ошибка).
-  `Payloads::Binary` — `postcard` без имён полей: формат снимка внутри одного запуска, не файла
-  сохранения.
-- **Канонический снимок:** `SnapshotOptions { canonical: Some(&key), .. }` — равные миры дают равные
-  байты, какой бы ни была их история. Сущности — в порядке ключа потребителя и с номерами 0, 1, 2…,
-  ссылки `Entity` в компонентах с `MapEntities` и концы связей — этими номерами, компоненты — по
-  имени типа, связи — по имени вида и цели, такт — 0. Ключ на две сущности — `CanonicalKeyTwice`,
-  ссылка на сущность вне снимка — `CanonicalOutsideRef`.
-- **⚠ Не-конечное число (`inf`, `-inf`, `NaN`) в JSON-нагрузке — ошибка записи.** Раньше
-  `serde_json` писал `null`: документ записывался и не открывался. Новый модуль `apex_core::text` —
-  одна дорога текстовой записи (`to_vec`), как `apex_core::binary` для бинарной. Полю, где такое
-  значение законно, — `#[serde(with = "apex_core::text::non_finite")]`: в тексте `"Infinity"`,
-  `"-Infinity"`, `"NaN"`, в бинарной форме — само число. Потребителю со своими JSON-функциями
-  (`register_component_serde_with`) стоит писать через `apex_core::text::to_vec`.
-- **⚠ Ресурс, чья нагрузка не читается, — ошибка `restore`** (`DeserializeFailed` с именем типа),
-  как у компонента. Раньше — строка в логе, и мир загружался с прежним значением ресурса. Ресурс
-  незарегистрированного типа по-прежнему пропускается с предупреждением.
-- **Новое в API:** `apex_core::text`, `ComponentInfo::{serde_alt, serde_as}`,
-  `ResourceSerdeFns::other`, `ResourceCodec`, `World::snapshot_resources_serde_as`,
-  `apex_serialization::{Payloads, SnapshotOptions}`, `WorldSerializer::snapshot_opts`. Поля
-  `serde_alt` и `other` ломают того, кто строит `ComponentInfo` или `ResourceSerdeFns` литералом.
+- **The write chooses the payload format, not the registration.** A plain registration
+  (`register_component_serde`, `register_component_serde_json`, the same for resources) gives a type
+  both pairs of fns. `WorldSerializer::snapshot_opts` with
+  `SnapshotOptions { payloads: Payloads::Text | Binary, .. }` writes all payloads in the named format;
+  `restore` reads a payload with the fns of its format. **⚠ `restore` no longer rejects a payload of
+  the "wrong" format** for a type with a plain registration. A type with context-dependent fns exists
+  in one format: in another it is not written (`SerializationError::PayloadFormat`) and not read (the
+  old error). `Payloads::Binary` is `postcard` without field names: a format for a snapshot within one
+  run, not for a save file.
+- **Canonical snapshots:** `SnapshotOptions { canonical: Some(&key), .. }`: equal worlds give equal
+  bytes, whatever their history. Entities are in the order of the consumer's key, numbered 0, 1, 2…;
+  `Entity` references in components with `MapEntities` and the ends of relations use these numbers;
+  components are by type name, relations by kind name and target; the tick is 0. A key shared by two
+  entities is `CanonicalKeyTwice`; a reference to an entity outside the snapshot is
+  `CanonicalOutsideRef`.
+- **⚠ A non-finite number (`inf`, `-inf`, `NaN`) in a JSON payload is a write error.** `serde_json`
+  used to write `null`: the document was written and did not open. The new module `apex_core::text`
+  is the one road of text writes (`to_vec`), as `apex_core::binary` is for binary. A field where such
+  a value is legitimate gets `#[serde(with = "apex_core::text::non_finite")]`: `"Infinity"`,
+  `"-Infinity"`, `"NaN"` in text, the number itself in the binary form. A consumer with JSON fns of
+  its own (`register_component_serde_with`) should write through `apex_core::text::to_vec`.
+- **⚠ A resource whose payload does not read is a `restore` error** (`DeserializeFailed`, naming the
+  type), as for a component. It used to be a line in the log, and the world loaded with the
+  resource's old value. A resource of an unregistered type is still skipped with a warning.
+- **New API:** `apex_core::text`, `ComponentInfo::{serde_alt, serde_as}`, `ResourceSerdeFns::other`,
+  `ResourceCodec`, `World::snapshot_resources_serde_as`,
+  `apex_serialization::{Payloads, SnapshotOptions}`, `WorldSerializer::snapshot_opts`. The fields
+  `serde_alt` and `other` break whoever builds a `ComponentInfo` or `ResourceSerdeFns` as a literal.
 
-### Fixed — события эксклюзивной системы доходят до следующей стадии (2026-10-25, ADR-023)
+### Fixed — the events of an exclusive system reach the next stage (2026-10-25, ADR-023)
 
-- **События из `seq(..)` и `system!` с `world: &mut World` никогда не становились читаемыми.**
-  Флаш стадии переключал буферы только объявленных `writes_event`, а у эксклюзивной системы
-  объявлений нет. Найдено при интеграции ядра в игровой проект (Voxelia). Теперь стадия с
-  эксклюзивной системой после выполнения флашит все очереди событий — контракт §5.2
-  руководства («события Stage N видны на Stage N+1») выполняется и для неё.
+- **Events from `seq(..)` and `system!` with `world: &mut World` never became readable.** A stage's
+  flush swapped the buffers only of the declared `writes_event`, and an exclusive system declares
+  nothing. Found when integrating the core into a game project (Voxelia). Now a stage with an
+  exclusive system flushes every event queue after it runs: the contract "events of stage N are
+  visible in stage N+1" holds for it too.
 
-### Fixed — порядок стадий упорядочивает системы (2026-10-16, ADR-021)
+### Fixed — the order of stages orders systems (2026-10-16, ADR-021)
 
-- **Ложный `CircularDependency` между стадиями.** Две системы с перекрёстным чтением-записью в
-  стадиях, которые порядок ранжирует (`configure_stages` или разный приоритет встроенных стадий),
-  компилировались в цикл, хотя исполнитель стадии не перекрывает. Найдено при интеграции ядра в
-  игровой проект. Теперь между ранжированными стадиями нет ни рёбер конфликтов, ни явных рёбер, ни
-  общего барьера эксклюзивных систем: граф строится по стадиям.
-- **Явный порядок против порядка стадий молча не выполнялся.** Теперь это
-  `SchedulerError::OrderingAgainstStages` с именами систем и стадий (новый вариант ошибки).
-- **Стадия больше не дробится** конфликтом или порядком с системой более ранней стадии: раньше её
-  системы, не делящие данных, шли в последовательных подстадиях.
-- `configure_stages` с новым порядком пересобирает граф. Стадии `Custom` без `configure_stages`
-  по-прежнему упорядочивает граф, и строгость там прежняя.
+- **A false `CircularDependency` between stages.** Two systems reading and writing across each other
+  in stages that the order ranks (`configure_stages`, or the different priorities of the built-in
+  stages) compiled into a cycle, though the executor does not overlap stages. Found when integrating
+  the core into a game project. Now there are no conflict edges, no explicit edges and no shared
+  barrier of exclusive systems between ranked stages: the graph is built per stage.
+- **An explicit order against the order of stages was silently not kept.** It is now
+  `SchedulerError::OrderingAgainstStages`, with the names of the systems and stages (a new error
+  variant).
+- **A stage is no longer split** by a conflict or an order with a system of an earlier stage: its
+  systems that shared no data used to run in sequential sub-stages.
+- `configure_stages` with a new order rebuilds the graph. `Custom` stages without `configure_stages`
+  are still ordered by the graph, with the old strictness.
 
-### Changed — `system!`: видимость, атрибуты, форма без состояния — функция (2026-10-16, ADR-022)
+### Changed — `system!`: visibility, attributes, and the stateless form is a function (2026-10-16, ADR-022)
 
-- **Видимость и атрибуты во всех формах:** `system! { /// doc  pub fn name(…) { … } }`,
-  `pub struct …`, `#[cfg]`. Системы можно объявлять в одном модуле, а регистрировать в другом.
-- **⚠ Форма без состояния объявляет `fn name() -> impl AutoSystem`** (эксклюзивная —
-  `impl ExclusiveSystem`) вместо unit-структуры `name`. Имя системы больше не перехватывает привязки
-  `|_, (name,)|` и `let name` в модуле. Регистрация, `sys(…)`, `.before/.after` и строковые имена не
-  меняются. Код, который звал систему как значение (`name.run(ctx)`), вызывает функцию: `name()`.
-- **Новое в API:** `apex_core::{IntoAutoSystem, IntoExclusiveSystem}` (принимают систему или её
-  функцию); эксклюзивная система может быть типизированной целью `.before`/`.after`.
-- Ветка `cmd: Cmd` пишет `$crate::Commands` вместо `apex_core::Commands`.
+- **Visibility and attributes in every form:** `system! { /// doc  pub fn name(…) { … } }`,
+  `pub struct …`, `#[cfg]`. Systems can be declared in one module and registered in another.
+- **⚠ The stateless form declares `fn name() -> impl AutoSystem`** (an exclusive one
+  `impl ExclusiveSystem`) instead of a unit struct `name`. The system's name no longer captures the
+  bindings `|_, (name,)|` and `let name` in the module. Registration, `sys(…)`, `.before/.after` and
+  string names do not change. Code that used the system as a value (`name.run(ctx)`) calls the
+  function: `name()`.
+- **New API:** `apex_core::{IntoAutoSystem, IntoExclusiveSystem}` (they take a system or its
+  function); an exclusive system can be a typed target of `.before`/`.after`.
+- The `cmd: Cmd` arm writes `$crate::Commands` instead of `apex_core::Commands`.
 
-### Fixed — планировщик падал в браузере на первом `run` (2026-10-12, ADR-020)
+### Fixed — the scheduler crashed in the browser on its first `run` (2026-10-12, ADR-020)
 
-- **`std::time::Instant::now()` паникует на `wasm32-unknown-unknown`**, а планировщик вызывал его в каждой стадии
-  (замер модели стоимости ADR-003), так что первый `Scheduler::run` в браузере падал в `unreachable`. CI проверял
-  wasm-срез только `cargo check`, и эта проверка была зелёной.
-- **`apex_core::clock::Instant`** — часы ядра: на всех платформах это `std::time::Instant`, а на
-  `wasm32-unknown-unknown` — часы, которые всегда показывают ноль. Через них время читают планировщик
-  (модель стоимости и `APEX_MAIN_PROF`) и `propagate_transforms` (`APEX_PROP_TRACE`, `APEX_PROP_LADDER`). Без часов
-  модель стоимости не прогревается, и путь стадии выбирает эвристика по числу сущностей.
-- **Новый крейт `apex-wasm-smoke` и шаг CI:** wasm-сборка запускается под Node, и её хеш состояния должен совпасть с
-  нативным (`24eae632e87c2995`): 4000 сущностей, повторное использование id, иерархия трансформов.
+- **`std::time::Instant::now()` panics on `wasm32-unknown-unknown`**, and the scheduler called it in
+  every stage (the cost model's timing, ADR-003), so the first `Scheduler::run` in a browser died in
+  `unreachable`. CI checked the wasm slice with `cargo check` only, and that check was green.
+- **`apex_core::clock::Instant`**, the core's clock: `std::time::Instant` on every platform, and on
+  `wasm32-unknown-unknown` a clock that always reads zero. The scheduler (the cost model and
+  `APEX_MAIN_PROF`) and `propagate_transforms` (`APEX_PROP_TRACE`, `APEX_PROP_LADDER`) read time
+  through it. Without a clock the cost model does not warm up, and a heuristic by entity count picks
+  the stage's road.
+- **A new crate `apex-wasm-smoke` and a CI step:** the wasm build runs under Node, and its state hash
+  must equal the native one (`24eae632e87c2995`): 4000 entities, reused ids, a transform hierarchy.
 
-### Changed — обязательный компонент приходит вместе со спавном и вставкой (2026-10-07, ADR-019)
+### Changed — a required component comes with the spawn and the insert (2026-10-07, ADR-019)
 
-- **Требования сворачиваются в архетип спавна:** бандл без требуемого `R` сразу ложится в архетип с `R`, значение
-  по умолчанию пишется в ту же строку (`spawn`, `spawn_reserved`, `spawn_many`, пакетный спавн команд). Раньше `R`
-  вставлялся после спавна отдельным переездом архетипа — одно требование удваивало спавн (движковый прибор:
-  100 000 сущностей, 10,3 → 20,9 мс).
-- **Вставка** (`insert`, пакетная вставка команд) переносит строку сразу в архетип с компонентом и его недостающими
-  требованиями — один переезд; `on_add` требований срабатывает.
-- **`require_component` идемпотентен** на деле (повтор добавлял второе замыкание, исполнявшееся на каждом появлении).
+- **Requirements fold into the spawn's archetype:** a bundle without the required `R` goes straight
+  into the archetype with `R`, and the default value is written into the same row (`spawn`,
+  `spawn_reserved`, `spawn_many`, the batched spawn of commands). `R` used to be inserted after the
+  spawn by a separate archetype move: one requirement doubled the spawn (the engine's probe: 100,000
+  entities, 10.3 → 20.9 ms).
+- **An insert** (`insert`, the batched insert of commands) moves the row straight into the archetype
+  with the component and its missing requirements, in one move; the requirements' `on_add` runs.
+- **`require_component` is idempotent** in fact (a repeat added a second closure that ran on every
+  appearance).
 
-### Changed — сцену можно прочитать; бинарный формат — postcard (2026-09-17, ADR-018)
+### Changed — a scene can be read; the binary format is postcard (2026-09-17, ADR-018)
 
-- **Wire-версия 4.** Текстовый документ (`to_json`) хранит компонент и ресурс ЗНАЧЕНИЕМ по полному
-  имени типа (`"game::Health": {"hp":50.0}`), байт в байт как их выдал serde; до v4 полезная нагрузка
-  лежала массивом чисел по байту (сцена движка — 640 КБ нечитаемого). Неизвестное поле и дважды
-  названный тип — ошибка.
-- **`bincode` → `postcard`** (RUSTSEC-2025-0141: `bincode` без сопровождения, вся линейка): бинарный
-  снимок и дифф (магия `APXW`/`APXD`, версия первым полем), `register_component_serde`,
-  `register_resource_serde`, события `WorldBridge`/`CloneableBridge`.
-- **API:** `to_bincode`/`from_bincode` → `to_binary`/`from_binary`; `SaveFormat::Bincode` → `Binary`;
-  методы формата возвращают `SerializationError`; новые `register_resource_serde_json`,
-  `ResourceSnapshot { format }` и `ResourceSnapshot::decode::<R>()`, `SERDE_FORMAT_JSON` /
+- **Wire version 4.** The text document (`to_json`) holds a component or resource as a VALUE under its
+  full type name (`"game::Health": {"hp":50.0}`), byte for byte as serde wrote it; before v4 the
+  payload was an array of byte values (the engine's scene: 640 KB of nothing a person could read). An
+  unknown field and a type named twice are errors.
+- **`bincode` → `postcard`** (RUSTSEC-2025-0141: `bincode` is unmaintained, the whole line): the
+  binary snapshot and diff (magic `APXW`/`APXD`, the version as the first field),
+  `register_component_serde`, `register_resource_serde`, the events of
+  `WorldBridge`/`CloneableBridge`.
+- **API:** `to_bincode`/`from_bincode` → `to_binary`/`from_binary`; `SaveFormat::Bincode` →
+  `Binary`; the format methods return `SerializationError`; new `register_resource_serde_json`,
+  `ResourceSnapshot { format }` and `ResourceSnapshot::decode::<R>()`, `SERDE_FORMAT_JSON` /
   `SERDE_FORMAT_POSTCARD`; `snapshot_resources_serde` → `Result<Vec<SerializedResource>, String>`
-  (отсортировано по имени), `restore_resource_serde(name, format, bytes)`. In-memory типы снимка
-  больше не `Serialize`/`Deserialize` — байтовые формы только в `wire`/`legacy`.
-- **Дифф несёт ресурсы** (`changed_resources`, `removed_resources`): раньше инкрементальное
-  сохранение молча оставляло старое значение изменённого ресурса.
-- **Старые документы (v0–v3) читаются** до 2026-12-17: `bincode`-байты ресурсов и бинарных
-  компонентов помечаются `DataFormat::LegacyBincode` и декодируются читателем типа при restore.
-- **`apex_core::binary::to_vec`** — единственная дорога бинарной записи (размер заранее; `to_allocvec` был
-  вдвое медленнее на мелких значениях).
-- **Fixed — float из текстового документа читается до последнего бита:** `serde_json` с `float_roundtrip`.
-  Без него загрузка+сохранение сдвигали f64 на ulp (гейт `a_float_survives_the_text_document_to_the_last_bit`).
+  (sorted by name), `restore_resource_serde(name, format, bytes)`. The in-memory snapshot types are
+  no longer `Serialize`/`Deserialize`: the byte forms live only in `wire`/`legacy`.
+- **A diff carries resources** (`changed_resources`, `removed_resources`): an incremental save used
+  to keep the old value of a changed resource without a word.
+- **Old documents (v0–v3) are read** until 2026-12-17: the `bincode` bytes of resources and binary
+  components are tagged `DataFormat::LegacyBincode` and decoded by the type's reader on restore.
+  (Removed 2026-12-14, LEGACY-BINCODE.)
+- **`apex_core::binary::to_vec`** is the only road of binary writes (the size is known beforehand;
+  `to_allocvec` was twice as slow on small values).
+- **Fixed — a float from a text document reads back to the last bit:** `serde_json` with
+  `float_roundtrip`. Without it a load and save moved an f64 by an ulp (gate
+  `a_float_survives_the_text_document_to_the_last_bit`).
 
-### Fixed — запись сразу после прямого прохода трансформов терялась навсегда (2026-09-14, ADR-016)
+### Fixed — a write right after a direct transform pass was lost forever (2026-09-14, ADR-016)
 
-- **`World::increment_change_tick() -> Tick`** (Bevy 1:1) — текущий тик с закрытым за ним окном.
-  Читатель, отмечающий базу `last_run`, берёт её этим вызовом, и всякая запись после отметки строго
-  новее неё. `propagate_transforms` отмечала базу `current_tick()` и часы не двигала: сущность,
-  заспавненная или сдвинутая на том же тике после прямого вызова (проход обслуживания редактора,
-  правка между кадрами), не получала `GlobalTransform` ни на следующем проходе, ни на каком
-  (apex-engine TD-565: три кадра без мирового трансформа, picking бросал луч из начала координат).
-  Внутри расписания дыры не было — окна стадий двигают часы между системами. Гейт
-  `a_transform_written_right_after_a_pass_is_propagated_by_the_next`; инъекция возврата
-  `current_tick()` даёт `None` вместо `(0, 2, 0)`.
+- **`World::increment_change_tick() -> Tick`** (as in Bevy): the current tick, with the window behind
+  it closed. A reader that marks its `last_run` base takes it with this call, and every write after
+  the mark is strictly newer. `propagate_transforms` marked its base with `current_tick()` and did not
+  move the clock: an entity spawned or moved on the same tick after a direct call (the editor's
+  maintenance pass, an edit between frames) never got a `GlobalTransform`, on the next pass or any
+  other (apex-engine TD-565: three frames without a world transform, and picking cast its ray from
+  the origin). Inside a schedule there was no hole: the stage windows move the clock between systems.
+  Gate `a_transform_written_right_after_a_pass_is_propagated_by_the_next`; injecting a return of
+  `current_tick()` gives `None` instead of `(0, 2, 0)`.
 
-### Added — `apex-test-dir`: каталог теста удаляет его значение (2026-09-14, ADR-017)
+### Added — `apex-test-dir`: a test's directory is removed with its value (2026-09-14, ADR-017)
 
-- **`TestDir::new(label)`** — свежий каталог под `<temp>/apex_test_dirs/`, удаляемый `Drop`, в том
-  числе при панике; неудавшееся удаление валит тест с путём (эталон `tempfile` молчит).
-  `APEX_KEEP_TEST_DIRS=1` оставляет каталоги. **`audit::offenders`** — правило исходника на оба
-  репозитория: сырой `std::env::temp_dir()` вне списка разрешений и `TestDir`, умирающий в своём
-  операторе, отвергаются (гейт ядра `workspace_hygiene`, движковый `source_hygiene`). Тесты
-  `apex-hot-reload` и `apex-serialization` переведены; `watch_fs` копил каталоги с pid (apex-engine
-  TD-564 нашёл 25,5 ГБ таких в `%TEMP%` у движка).
+- **`TestDir::new(label)`**: a fresh directory under `<temp>/apex_test_dirs/`, removed on `Drop`, also
+  on a panic; a failed removal fails the test with the path (the reference, `tempfile`, says
+  nothing). `APEX_KEEP_TEST_DIRS=1` keeps the directories. **`audit::offenders`**: a source rule for
+  both repositories: a bare `std::env::temp_dir()` outside the allow list, and a `TestDir` that dies in
+  its own statement, are rejected (the core's gate `workspace_hygiene`, the engine's
+  `source_hygiene`). The tests of `apex-hot-reload` and `apex-serialization` are moved to it;
+  `watch_fs` piled up directories named by pid (apex-engine TD-564 found 25.5 GB of them in the
+  engine's `%TEMP%`).
 
-### Added — ЗАЁМ РЕСУРСА перестал читаться как его изменение (2026-09-11)
+### Added — a LOAN of a resource no longer reads as a change of it (2026-09-11)
 
-- **`World::insert_resource_with_tick(value, tick)`** — вернуть ресурс в мир с ТЕМ тиком, с
-  которым его забрали, вместо текущего. У обычного `insert_resource` семантика «значение
-  пришло»: новое значение — это изменение, и всякий читатель, гейтнутый на тик, обязан
-  перечитать. У ЗАЙМА её не было вовсе. Скобка, которая забирает ресурс из мира на время
-  вызова (чтобы `&mut World` внутри не алиасил его) и кладёт ТО ЖЕ значение обратно, не
-  изменила ничего — а insert говорил, что изменила, и читатель, вся работа которого состоит
-  в том, чтобы пропускать кадры, пока значение стоит, перестраивался оттого, что на мир
-  кто-то ПОСМОТРЕЛ. Цена этого в движке измерена: у редактора asset-скобка стоит на дороге
-  каждого inspect, и перетаскивание гизмо роняло кадр вьюпорта с 9,5 до 30 мс (apex-engine
-  TD-530). Решение о том, был ли заём записью, остаётся у вызывающего: писал — клади обычным
-  insert. Гейт `a_resource_put_back_as_a_loan_does_not_look_changed` держит обе половины
-  (заём тик не двигает, запись двигает), инъекция «заём штампует текущий тик» даёт Tick(3)
-  против Tick(1).
+- **`World::insert_resource_with_tick(value, tick)`**: puts a resource back into the world with THE
+  tick it was taken with, instead of the current one. A plain `insert_resource` means "a value
+  arrived": a new value is a change, and every reader gated on the tick must read again. A LOAN had no
+  such meaning at all. A bracket that takes a resource out of the world for the length of a call (so
+  that a `&mut World` inside does not alias it) and puts THE SAME value back changed nothing, but the
+  insert said it had, and a reader whose whole job is to skip frames while the value stands rebuilt
+  itself because someone LOOKED at the world. The engine measured the cost: the editor's asset
+  bracket is on the road of every inspect, and dragging a gizmo dropped the viewport frame from 9.5 to
+  30 ms (apex-engine TD-530). Whether the loan was a write stays the caller's call: if it wrote, put
+  it back with a plain insert. The gate `a_resource_put_back_as_a_loan_does_not_look_changed` holds
+  both halves (a loan does not move the tick, a write does); the injection "a loan stamps the current
+  tick" gives Tick(3) against Tick(1).
 
-### Fixed — приложение становилось МЕДЛЕННЕЕ после массового удаления (2026-08-06)
+### Fixed — the application grew SLOWER after a mass removal (2026-08-06)
 
-- **`EntityAllocator::flush` пересобирал аренду на каждом холостом вызове.** Быстрый путь
-  проверял `free_list.is_empty() && lease.free.is_empty()` — и переставал срабатывать
-  навсегда, как только хоть одна сущность была удалена: освобождённые индексы с этого
-  момента живут в аренде, поэтому каждый следующий flush проходил весь пул и выделял новый
-  `Vec` + `Arc`. `Commands::apply` зовёт `World::flush_reserved` для КАЖДОГО командного
-  буфера КАЖДОЙ стадии КАЖДОГО кадра ⇒ установившаяся покадровая цена была пропорциональна
-  числу УДАЛЁННЫХ сущностей: приложение тормозило тем сильнее, чем больше объектов удалили
-  (найдено пользователем в редакторе после удаления нескольких сотен моделей). Условие
-  дополнено «аренда не тронута» (`unconsumed == lease.free.len()`) — тогда возврат+переиздача
-  дали бы байт-идентичную аренду, и их можно пропустить. **20k освобождённых: 87.4 мкс →
-  0.026 мкс на холостой flush (×3400).** Регресс-тест `idle_flush_does_not_rebuild_the_lease`
-  (структурный: `Arc::ptr_eq` — холостой flush не переиздаёт аренду).
-- **Планировщик применял командные слоты сверх текущей стадии** (следствие PE-C4-пула):
-  пул хранит слоты самой широкой стадии, а цикл применения шёл по всему вектору — лишние
-  `flush_reserved` для буферов, в которые ни одна система записать не могла. Теперь строго
-  живой префикс `[..stage_ids.len()]`.
+- **`EntityAllocator::flush` rebuilt the lease on every idle call.** The fast path checked
+  `free_list.is_empty() && lease.free.is_empty()`, and stopped firing forever as soon as a single
+  entity was removed: from then on the freed indices live in the lease, so every flush walked the
+  whole pool and allocated a new `Vec` + `Arc`. `Commands::apply` calls `World::flush_reserved` for
+  EVERY command buffer of EVERY stage of EVERY frame, so the steady per-frame cost grew with the
+  number of REMOVED entities: the more objects were deleted, the slower the application (found by the
+  user in the editor after deleting a few hundred models). The condition gained "the lease is
+  untouched" (`unconsumed == lease.free.len()`): then a return and reissue would give a byte-identical
+  lease, and both can be skipped. **20k freed: 87.4 µs → 0.026 µs per idle flush (×3400).** Regression
+  test `idle_flush_does_not_rebuild_the_lease` (structural: `Arc::ptr_eq`, an idle flush does not
+  reissue the lease).
+- **The scheduler applied command slots beyond the current stage** (a consequence of the PE-C4 pool):
+  the pool keeps the slots of the widest stage, and the apply loop walked the whole vector, with extra
+  `flush_reserved` calls for buffers no system could write to. Now strictly the live prefix
+  `[..stage_ids.len()]`.
 
-### Changed — CORE_ECONOMY: покадровая цена следует изменённому (2026-08-06, ADR-011/012)
+### Changed — CORE_ECONOMY: the per-frame cost follows what changed (2026-08-06, ADR-011/012)
 
-- **Поколонные агрегаты тиков (PE-C2, ADR-011):** `Column::max_change_tick`/`max_added_tick`
-  (верхняя граница построчных тиков, только подъём) + `WorldQuery::skip_archetype` —
-  `Changed<T>`/`Added<T>` пропускают нетронутые архетипы за O(1) во всех петлях итерации
-  и в динамических запросах. Статичный кейс: 2.84 µs → 15.6 нс (×182) на 10k строк.
-  Скип прозрачен семантически; archetype-move поднимает агрегат приёмника (регресс-тест).
-- **`propagate_transforms` (PE-C1):** changed-фаза скипает архетипы по агрегату —
-  статичная иерархия 10k узлов: 2.96 µs → 112.5 нс (×26).
-- **BREAKING: `World::resource_mut`/`try_resource_mut` → ленивый `ResMut<T>` (PE-C6,
-  ADR-012, Bevy-паритет):** взятие ≠ изменение, штамп на `deref_mut`. Новые
-  `ResMut::set_if_neq` (равное значение — тихо) и `ResMut::into_inner` (сознательный
-  выход в `&mut T` = штамп). Миграция вызовов: `let mut` у биндинга; сайтам, отдающим
-  `&mut T` наружу — `.into_inner()`. `FixedTime`/`NextState`/`StateTransitions` больше
-  не «изменены» каждый холостой кадр.
-- **Мелочь:** `any_with_component` — ранний выход (`is_empty`, не `count`); слоты команд
-  планировщика переиспользуют арены (`Commands::reset_for_reuse`); identity-вектора
-  архетипов заменены кэшем; rustdoc интервала клампа тиков переписан формулой (тик
-  двигается по стадиям: ~39 ч @60 FPS/7 стадий, wrap-горизонт ≈ 52 дня).
+- **Per-column tick aggregates (PE-C2, ADR-011):** `Column::max_change_tick`/`max_added_tick` (an
+  upper bound of the per-row ticks, only ever raised) + `WorldQuery::skip_archetype`:
+  `Changed<T>`/`Added<T>` skip untouched archetypes in O(1) in every iteration loop and in dynamic
+  queries. The static case: 2.84 µs → 15.6 ns (×182) on 10k rows. The skip is semantically
+  transparent; an archetype move raises the receiver's aggregate (regression test).
+- **`propagate_transforms` (PE-C1):** the changed phase skips archetypes by the aggregate: a static
+  hierarchy of 10k nodes 2.96 µs → 112.5 ns (×26).
+- **BREAKING: `World::resource_mut`/`try_resource_mut` → a lazy `ResMut<T>` (PE-C6, ADR-012, as in
+  Bevy):** taking is not changing; the stamp is on `deref_mut`. New `ResMut::set_if_neq` (an equal
+  value is quiet) and `ResMut::into_inner` (a deliberate exit to `&mut T`, which stamps). Migrating
+  calls: `let mut` on the binding; sites that hand `&mut T` out use `.into_inner()`.
+  `FixedTime`/`NextState`/`StateTransitions` are no longer "changed" on every idle frame.
+- **Small things:** `any_with_component` exits early (`is_empty`, not `count`); the scheduler's command
+  slots reuse their arenas (`Commands::reset_for_reuse`); the identity vectors of archetypes are
+  replaced by a cache; the rustdoc of the tick clamp interval is rewritten as a formula (the tick moves
+  per stage: ~39 h at 60 FPS with 7 stages; the wrap horizon is about 52 days).
 
-### Added — реактивная обвязка для динамических потребителей (2026-07-14, ADR-009)
+### Added — reactive plumbing for dynamic consumers (2026-07-14, ADR-009)
 
-- **Change-ticks у ресурсов (RT-1):** слот ресурса несёт тик; стемп на `insert_resource`,
-  на `&mut`-acquisition через эксклюзивный мир и на restore; `ResMut<T>` стемпит ЛЕНИВО на
-  `deref_mut` (аналог A13 у `Mut<T>`) — система, не писавшая в кадре, изменения не
-  создаёт. Чтение: `World::resource_changed_tick::<T>()`; клампинг wrap — в общем
-  `check_change_ticks`. Внутренние сигнатуры `Resources::insert/get_mut/try_get_mut` и
-  `ResourceSerdeFns::deserialize` получили `Tick` (внешний `World`-API не менялся).
-- **Ручной тик компонента:** `World::component_tick(entity, id)` /
-  `component_tick_of::<T>(entity)` — для потребителей вне запросов (биндинги, тулинг);
-  внутри систем канон прежний (`Changed<T>`).
-- **JSON-рефлексия ресурсов (RT-2, read-only):** `World::register_resource_reflect::<R>()`,
-  `resource_json_by_name`, `resource_changed_tick_by_name` (полное имя или однозначный
-  последний сегмент; неоднозначность — отказ).
-- **Lua: serde-путь к компонентам:** глобалы `get_component`/`set_component` (partial
-  deep-merge, семантика `edit_setComponent` редактора) через `ComponentSerdeFns`+`insert_dyn`
-  — достаточно `register_component_serde_json`, без per-type `Scriptable`; чтение немедленное,
-  запись отложенная через `Commands`; declared-access phase-B уважается. Канонический
-  `apex_core::json_merge` — один deep-merge на редактор/скрипты/движок. Sandbox дополнен
-  `assert`/`error`/`pcall`. Потребитель-первопроходец — рефлексивный `UiBind` движка (UI.5).
+- **Change ticks on resources (RT-1):** a resource slot carries a tick, stamped by `insert_resource`,
+  by a `&mut` acquisition through the exclusive world, and by restore; `ResMut<T>` stamps LAZILY on
+  `deref_mut` (like `Mut<T>`): a system that did not write in a frame makes no change. Reading:
+  `World::resource_changed_tick::<T>()`; the wrap clamp is in the shared `check_change_ticks`. The
+  internal signatures `Resources::insert/get_mut/try_get_mut` and `ResourceSerdeFns::deserialize` take
+  a `Tick` (the outer `World` API did not change).
+- **A component's tick by hand:** `World::component_tick(entity, id)` /
+  `component_tick_of::<T>(entity)`, for consumers outside queries (bindings, tooling); inside systems
+  the canon is still `Changed<T>`.
+- **JSON reflection of resources (RT-2, read-only):** `World::register_resource_reflect::<R>()`,
+  `resource_json_by_name`, `resource_changed_tick_by_name` (a full name or an unambiguous last
+  segment; an ambiguous one is refused).
+- **Lua: a serde road to components:** the globals `get_component`/`set_component` (a partial deep
+  merge, the semantics of the editor's `edit_setComponent`) through `ComponentSerdeFns` + `insert_dyn`:
+  `register_component_serde_json` is enough, without a per-type `Scriptable`; a read is immediate, a
+  write is deferred through `Commands`; the declared access of phase B is respected. The canonical
+  `apex_core::json_merge` is one deep merge for the editor, scripts and the engine. The sandbox gains
+  `assert`/`error`/`pcall`. The pioneering consumer is the engine's reflective `UiBind` (UI.5).
 
-### Fixed — scheduler: ложный CircularDependency на chain «exclusive до params» (2026-07-13)
+### Fixed — scheduler: a false CircularDependency on the chain "exclusive before params" (2026-07-13)
 
-- **Первый `compile()` игнорировал явные рёбра пользователя при построении
-  sequential-барьера.** `has_existing_edges` снимался ДО добавления
-  `.before/.after/.chain`-рёбер, поэтому барьерные рёбра `par → barrier → seq`
-  добавлялись слепо (без `has_path`-гардов) и цепочка, легально ставящая
-  эксклюзивную систему ПЕРЕД params-системой (`seq → par → seq`), падала со
-  сфабрикованным `CircularDependency` на старте приложения. Снимок перенесён
-  ПОСЛЕ секции явных зависимостей: гарды видят пользовательский порядок и
-  пропускают противоречащие барьерные рёбра. Схемы, компилировавшиеся раньше,
-  получают тот же граф (пропуск срабатывает только там, где раньше был цикл).
-  Найдено UI-цепочкой движка (`ui_sync_viewport(seq) → ui_watch_*(par) →
-  ui_layout/stack(seq)`); регрессионный тест
-  `chained_sequential_before_parallel_compiles_on_first_compile`.
+- **The first `compile()` ignored the user's explicit edges when it built the sequential barrier.**
+  `has_existing_edges` was taken BEFORE the `.before/.after/.chain` edges were added, so the barrier
+  edges `par → barrier → seq` were added blindly (without the `has_path` guards), and a chain that
+  legally put an exclusive system BEFORE a params system (`seq → par → seq`) failed with a fabricated
+  `CircularDependency` at application start. The snapshot moved AFTER the explicit dependencies: the
+  guards see the user's order and skip barrier edges that contradict it. Schedules that compiled
+  before get the same graph (the skip fires only where there used to be a cycle). Found by the
+  engine's UI chain (`ui_sync_viewport(seq) → ui_watch_*(par) → ui_layout/stack(seq)`); regression
+  test `chained_sequential_before_parallel_compiles_on_first_compile`.
 
-### Added — упорядоченные relations: sibling order = публичная гарантия (2026-07-13, ADR-008)
+### Added — ordered relations: sibling order is a public guarantee (2026-07-13, ADR-008)
 
-- **Порядок subjects каждой пары `(kind, target)` — гарантия для ВСЕХ видов связей:**
-  `add_relation` добавляет в конец, удаление сохраняет порядок остальных (был `swap_remove` —
-  последний ребёнок телепортировался в дырку), `targets_of` выдаёт детей ровно в этом порядке,
-  эксклюзивный re-parent добавляет в конец списка нового родителя.
-- **Новые API:** `World::insert_relation_at` (ensure-at-позиции), `World::set_relation_index`
-  (чистая перестановка, без хуков), `World::relation_index` (позиция). Руководство §8.1a.
-- **Snapshot: relations эмитятся target-major детерминированно** (kinds ↑, targets ↑, subjects
-  в sibling-порядке; `World::iter_relations_target_major`) — restore воспроизводит порядок детей
-  точно. Wire-формат не менялся; байтовый порядок relations-секции при пересохранении изменится.
-  Дифф снапшотов к чистой перестановке слеп (edge-set) — долг DIFF-REORDER в `plans/TECH_DEBT.md`.
-- Осознанное исключение: `query_relation`/`query_wildcard` порядок НЕ сохраняют
-  (перегруппировка по архетипам ради скорости) — задокументировано.
-- **Relation-хуки: фан-аут + reorder-событие** (потребитель — retained-UI движка): 
-  `on_relation_add/remove` принимают НЕСКОЛЬКО хуков на kind (порядок регистрации; раньше —
-  паника на втором); новый `World::on_relation_reorder` — вызывается при чистой перестановке
-  (`set_relation_index` / `insert_relation_at` существующей пары); add/remove-хуки при
-  перестановке по-прежнему НЕ вызываются (набор рёбер не меняется). Компонент-хуки
-  (`on_add::<T>`) остаются один-на-тип (fan-out там — через события) — осознанная асимметрия:
-  у relation-хуков несколько независимых подписчиков (UI + редактор) — доказанный кейс.
+- **The order of the subjects of each `(kind, target)` pair is a guarantee for EVERY relation kind:**
+  `add_relation` appends, a removal keeps the order of the rest (it was a `swap_remove`: the last child
+  teleported into the hole), `targets_of` yields the children in exactly this order, and an exclusive
+  re-parent appends to the new parent's list.
+- **New API:** `World::insert_relation_at` (ensure at a position), `World::set_relation_index` (a pure
+  reorder, no hooks), `World::relation_index` (the position).
+- **Snapshots emit relations target-major, deterministically** (kinds ascending, targets ascending,
+  subjects in sibling order; `World::iter_relations_target_major`): a restore reproduces the order of
+  children exactly. The wire format did not change; the byte order of the relations section changes
+  when a document is saved again. A snapshot diff was blind to a pure reorder (it compared edge sets):
+  fixed 2026-12-14 (DIFF-REORDER).
+- A deliberate exception: `query_relation`/`query_wildcard` do NOT keep the order (they regroup by
+  archetype for speed); documented.
+- **Relation hooks: fan-out and a reorder event** (the consumer is the engine's retained UI):
+  `on_relation_add/remove` accept SEVERAL hooks per kind (in registration order; a second one used to
+  panic); the new `World::on_relation_reorder` runs on a pure reorder (`set_relation_index`, or
+  `insert_relation_at` of an existing pair); the add/remove hooks are still NOT called on a reorder
+  (the set of edges does not change). Component hooks (`on_add::<T>`) stay one per type (fan-out
+  there goes through events): a deliberate asymmetry, since relation hooks have several independent
+  subscribers (UI and the editor), a proven case.
 
-### Changed — волна P ADR-004: `Read<T>`/`Write<T>` УДАЛЕНЫ (2026-07-10, пред-релизно — без deprecation)
+### Changed — wave P of ADR-004: `Read<T>`/`Write<T>` REMOVED (2026-07-10, before release, without deprecation)
 
-- **Единственный словарь запросов — канон ADR-004 Р-5: `&T` / `&mut T`.** Маркер-типы
-  `query::Read<T>`/`query::Write<T>` удалены целиком (root- и prelude-экспорты сняты);
-  их `WorldQuery`-реализации перенесены в `&'a T`/`&'a mut T` (инверсия делегации —
-  семантика бит-в-бит та же: `&mut T` даёт `Mut<T>` со change-tick-штампом на `DerefMut`,
-  «нетрекаемого» мутабельного спецификатора не существует).
-- **Associated-type/`QueryState`-позиции** пишутся с `'static`: `&'static T` —
-  каноничное написание, заём перепривязывается к лайфтайму мира в `WorldQuery::Item<'_>`.
-- **`system!`: одиночный запрос — ВСЕГДА 1-кортеж** `q: (&mut T,)`; кортежи запросов
-  принимают `&T`/`&mut T` (макрос дописывает `'static` через `__q_static!`). Bare
-  `q: &T`/`q: &mut T` остаётся громкой compile-ошибкой (ловушка «ресурс», P2) — иначе
-  «ресурсное» намерение тихо становилось бы пустым запросом.
-- **Типизированный system-ordering:** `.before(target)`/`.after(target)` на конфиге
-  принимают САМУ систему (fn-item или `AutoSystem`-значение) через новый трейт
-  `OrderTarget<Marker>` — имя ребра выводится из типа и не может разойтись с
-  зарегистрированным. Строковые цели принимаются тем же методом; динамический
-  строковый API `Scheduler::before/after/chain` не тронут (Р-3).
-- `Ref<T>` НЕ введён — имя остаётся зарезервированным под будущий read-change-detection
-  тип; его добавление аддитивно и переделок не потребует.
+- **The only query vocabulary is the canon of ADR-004: `&T` / `&mut T`.** The marker types
+  `query::Read<T>`/`query::Write<T>` are removed entirely (the root and prelude exports are gone);
+  their `WorldQuery` implementations moved to `&'a T`/`&'a mut T` (the delegation is inverted, the
+  semantics bit for bit the same: `&mut T` gives `Mut<T>` with a change-tick stamp on `DerefMut`, and
+  there is no "untracked" mutable specifier).
+- **Associated types and `QueryState` positions** are written with `'static`: `&'static T` is the
+  canonical spelling, and the borrow is rebound to the world's lifetime in `WorldQuery::Item<'_>`.
+- **`system!`: a single query is ALWAYS a 1-tuple** `q: (&mut T,)`; tuples of queries accept
+  `&T`/`&mut T` (the macro adds `'static` through `__q_static!`). A bare `q: &T`/`q: &mut T` stays a
+  loud compile error (the "resource" trap): otherwise a resource intent would silently become an
+  empty query.
+- **Typed system ordering:** `.before(target)`/`.after(target)` on a config accept THE SYSTEM itself (a
+  fn item or an `AutoSystem` value) through the new trait `OrderTarget<Marker>`: the edge's name is
+  derived from the type and cannot drift from the registered one. String targets are accepted by the
+  same method; the dynamic string API `Scheduler::before/after/chain` is untouched.
+- `Ref<T>` is NOT introduced: the name stays reserved for a future read change-detection type; adding
+  it is additive and will need no rework.
 
-### Changed — ревизия публичного API (2026-06-12, движок не публиковался — без deprecation)
+### Changed — a revision of the public API (2026-06-12, the engine was not published, so without deprecation)
 
-- **`Scheduler::add_systems(label, …)` — единственный вход регистрации систем.**
-  Удалён публичный зоопарк из 15 методов (`add_auto_system[_to_stage]`,
-  `add_system[_to_stage]`, `add_par[_to_stage]`, `add_par_access[_to_stage]`,
-  `add_startup_*`, `add_exclusive_system[_to_stage|_startup]`, `set_default_stage`,
-  `par_for_each_used(id)`, `add_dependency(id,id)`, `system_access(id)`,
-  `set_run_if[_cond]`) — всё выражается `add_systems` + конструкторами
-  `sys`/`seq`/`par`/`par_access`/`SystemConfig::exclusive` + bare-идентификаторами;
-  порядок — `.chain()`/`.before()`/`.after()` на конфигах (по именам — для
-  динамики); `par_for_each` — декларативно через `SystemConfig::par_for_each_used()`.
-- **`staged(label, f)` → `scoped(f)`**: скоуп-условия отделены от стадий (стадия
-  теперь всегда явная в `add_systems`). Попутно закрыты ДВА латентных бага:
-  (1) путь `add_systems` молча терял scope-условия (документированный паттерн
-  §6.0b не работал); (2) scope-условие никогда не сбрасывалось и «прилипало»
-  ко всем последующим регистрациям. Регрессионный тест
+- **`Scheduler::add_systems(label, …)` is the only entry for registering systems.** A public zoo of 15
+  methods is removed (`add_auto_system[_to_stage]`, `add_system[_to_stage]`, `add_par[_to_stage]`,
+  `add_par_access[_to_stage]`, `add_startup_*`, `add_exclusive_system[_to_stage|_startup]`,
+  `set_default_stage`, `par_for_each_used(id)`, `add_dependency(id,id)`, `system_access(id)`,
+  `set_run_if[_cond]`): all of it is `add_systems` with the constructors
+  `sys`/`seq`/`par`/`par_access`/`SystemConfig::exclusive` and bare identifiers; order is
+  `.chain()`/`.before()`/`.after()` on the configs (by name for the dynamic case); `par_for_each` is
+  declared through `SystemConfig::par_for_each_used()`.
+- **`staged(label, f)` → `scoped(f)`**: scope conditions are separated from stages (a stage is now
+  always explicit in `add_systems`). Two latent bugs closed on the way: (1) the `add_systems` road
+  silently lost scope conditions (the documented pattern did not work); (2) a scope condition was
+  never reset and "stuck" to every later registration. Regression test
   `scoped_condition_applies_to_add_systems_and_does_not_leak`.
-- **`App` (apex-app)**: удалены `add_system`/`add_system_with`/`AppSystemBuilder`/
-  `add_startup_system`/`add_sequential_system`/`add_exclusive_system` —
-  остался единый `add_systems` (формы те же, что у Scheduler).
-- **`World::query_typed::<Q>()` → `World::query::<Q>()`** (Bevy 1:1);
-  динамический билдер `World::query()` → `World::query_builder()`.
-- **Удалён `World::try_send_event`** — дубль `send_event` (всегда возвращал true).
-- `add_systems(Startup, …)` после завершения Startup-этапа теперь предупреждает
-  в лог (раньше предупреждали только удалённые `add_startup_*`).
+- **`App` (apex-app)**: removed `add_system`/`add_system_with`/`AppSystemBuilder`/
+  `add_startup_system`/`add_sequential_system`/`add_exclusive_system`; the single `add_systems`
+  remains (the same forms as the Scheduler's).
+- **`World::query_typed::<Q>()` → `World::query::<Q>()`** (as in Bevy); the dynamic builder
+  `World::query()` → `World::query_builder()`.
+- **Removed `World::try_send_event`**, a duplicate of `send_event` (it always returned true).
+- `add_systems(Startup, …)` after the Startup stage has finished now warns in the log (only the
+  removed `add_startup_*` used to warn).
 
-### Changed — API golden path (2026-07-05, ядро не публиковалось — без deprecation-цикла)
+### Changed — the API golden path (2026-07-05, the core was not published, so without a deprecation cycle)
 
-- **Ренеймы под naming-канон** (`docs/CONVENTIONS.md`): `World::insert_raw_pub` →
-  `insert_dyn`; `children_of` → `targets_of`, `get_relation_target` → `target_of`
-  (World, SystemContext, RelationRegistry); `World/Commands::spawn_from_template` →
-  `spawn_template_with` (пара к `spawn_template`); императивный
-  `Scheduler::par_for_each_used_by_name` → декларативный
-  `SystemConfig::par_for_each_used()`. `Ref<T>`-алиас удалён (был semantic-trap
-  синоним `Read<T>`; имя зарезервировано под будущий change-detection-тип).
-  Переходные `#[deprecated]`-алиасы удалены пред-релизно (все внутренние вызовы
-  мигрированы; ядро не публиковалось — снос без major-bump).
-- **`Query`-зоопарк схлопнут в единый `Query<'w, 's, D, F>`** (`CachedQuery` и
-  view-часть `QueryState` убраны); read/write разделены по типам (`&self`-read
-  требует `ReadOnlyWorldQuery`, `*_mut`-write эксклюзивны).
-- **Событийная поверхность сужена**: `EventRegistry` → `pub(crate)`;
-  `Events::{send_sync,send_batch_sync,flush_sync}` → `#[doc(hidden)]` (golden-path —
-  `EventWriter<T>`-параметр).
-- **`ErrorHandler` (§0.2a)**: per-World политика осознанных дропов
-  (`Warn`/`Panic`/`Silent`/`Custom` + счётчики аномалий), `world.set_error_mode(..)`,
-  `APEX_ERROR_MODE`.
+- **Renames to the naming canon** (`docs/CONVENTIONS.md`): `World::insert_raw_pub` → `insert_dyn`;
+  `children_of` → `targets_of`, `get_relation_target` → `target_of` (World, SystemContext,
+  RelationRegistry); `World/Commands::spawn_from_template` → `spawn_template_with` (the pair of
+  `spawn_template`); the imperative `Scheduler::par_for_each_used_by_name` → the declarative
+  `SystemConfig::par_for_each_used()`. The `Ref<T>` alias is removed (it was a semantic-trap synonym of
+  `Read<T>`; the name is reserved for a future change-detection type). The transitional
+  `#[deprecated]` aliases are removed before release (every internal call was migrated; the core was
+  not published, so no major bump).
+- **The `Query` zoo collapsed into one `Query<'w, 's, D, F>`** (`CachedQuery` and the view part of
+  `QueryState` are gone); read and write are split by type (a `&self` read requires
+  `ReadOnlyWorldQuery`, the `*_mut` writes are exclusive).
+- **The event surface is narrowed:** `EventRegistry` → `pub(crate)`;
+  `Events::{send_sync,send_batch_sync,flush_sync}` → `#[doc(hidden)]` (the golden path is the
+  `EventWriter<T>` parameter).
+- **`ErrorHandler`:** a per-World policy for deliberate drops (`Warn`/`Panic`/`Silent`/`Custom`, with
+  anomaly counters), `world.set_error_mode(..)`, `APEX_ERROR_MODE`.
 
 ### Added
 
-- **Самодостаточные иерархические префабы (2026-06-22).** `PrefabChild` стал
-  `#[serde(untagged)] enum { Ref { prefab, overrides } | Inline(PrefabManifest) }`:
-  ребёнок — либо ссылка на именованный под-префаб (как раньше), либо **встроенное**
-  поддерево. `WorldSerializer::hierarchy_to_prefab[_with]` теперь встраивает детей
-  inline (раньше клалось только ИМЯ ребёнка, а суб-манифест терялся ⇒ `instantiate`
-  падал с `SubPrefabNotFound`). Итог: иерархический префаб — один self-contained
-  файл, инстанцируется через `PrefabLoader` без предзагрузки под-префабов. Формат
-  обратно совместим со старыми файлами-ссылками. Тест
-  `hierarchy_to_prefab_is_self_contained`; пример `prefab_isolated` теперь
-  инстанцирует экспортированную иерархию (round-trip).
-- **`for e in reader.read()` — прямая итерация по событиям (1:1 Bevy, TD-24
-  движка, 2026-06-12).** `EventReadGuard` получил `IntoIterator` (владеющий
-  `EventIterator<'q, T>`: отдаёт `&T`, advance курсора до конца буфера на drop —
-  семантика guard'а сохранена, `break` пропускает остаток) и `IntoIterator`
-  по ссылке (`for e in &guard` без потребления). `len()`/`is_empty()` доступны
-  на guard'е через `Deref<[T]>`. `EventIterator`/`EventReadGuard` экспортированы
-  из корня и prelude.
+- **Self-contained hierarchical prefabs (2026-06-22).** `PrefabChild` became
+  `#[serde(untagged)] enum { Ref { prefab, overrides } | Inline(PrefabManifest) }`: a child is either a
+  reference to a named sub-prefab (as before) or an **inline** subtree.
+  `WorldSerializer::hierarchy_to_prefab[_with]` now writes the children inline (only the child's NAME
+  used to be written, and the sub-manifest was lost, so `instantiate` failed with
+  `SubPrefabNotFound`). A hierarchical prefab is now one self-contained file, instantiated through
+  `PrefabLoader` without loading sub-prefabs first. The format is backward compatible with old files
+  of references. Test `hierarchy_to_prefab_is_self_contained`.
+- **`for e in reader.read()`: direct iteration over events (as in Bevy, engine TD-24, 2026-06-12).**
+  `EventReadGuard` got `IntoIterator` (an owning `EventIterator<'q, T>` that yields `&T` and advances
+  the cursor to the end of the buffer on drop: the guard's semantics are kept, and a `break` skips the
+  rest) and `IntoIterator` by reference (`for e in &guard` without consuming it). `len()`/`is_empty()`
+  are on the guard through `Deref<[T]>`. `EventIterator`/`EventReadGuard` are exported from the root
+  and the prelude.
 
 ## [0.1.0] — 2026-05-18
 
 ### Core Stabilization — Phase 0
 
-Выпуск v0.1 замораживает публичный API apex-core. Breaking changes после этого
-релиза — только с major-версией.
+Release v0.1 freezes the public API of apex-core. Breaking changes after this release come only with
+a major version.
 
 ### Added
 
-- **`ComponentMask` расширен до 512 бит (8 × u64)**. `access.rs` — потолок в 256
-  компонентов был реалистичным ограничением для полноценного игрового движка.
-  Размер маски 64 байта = одна кэш-линия, zero-cost.
-- **`FixedUpdate` добавлен в `StageLabel`**. `stage.rs` — для физики и
-  детерминированных систем с фиксированным шагом. Стандартный порядок:
-  `Startup → First → PreUpdate → FixedUpdate → Update → PostUpdate → Last`.
-- **`PrefabManifest::spawn` с `TemplateParams` — конвертация в overrides**.
-  `template.rs` + `prefab.rs` — `TemplateParam` теперь опционально объявляет
-  `component_type_name()`, и параметры автоматически сериализуются в JSON
-  для переопределения компонентов в префабах.
-- **Тесты для `archetype.rs`** — 17 тестов колонок, архетипов и чанков.
-- **Тесты для `commands.rs`** — 14 тестов команд, арены и edge-кейсов.
-- **`TemplateParams::json_overrides_iter()`** — итератор по предсериализованным
-  JSON-переопределениям.
+- **`ComponentMask` grows to 512 bits (8 × u64).** `access.rs`: a ceiling of 256 components was a
+  realistic limit for a full game engine. A 64-byte mask is one cache line, zero cost.
+- **`FixedUpdate` added to `StageLabel`.** `stage.rs`: for physics and deterministic systems with a
+  fixed step. The standard order: `Startup → First → PreUpdate → FixedUpdate → Update → PostUpdate →
+  Last`.
+- **`PrefabManifest::spawn` with `TemplateParams` turns them into overrides.** `template.rs` +
+  `prefab.rs`: a `TemplateParam` may now declare `component_type_name()`, and its parameters are
+  serialized to JSON automatically to override components in prefabs.
+- **Tests for `archetype.rs`**: 17 tests of columns, archetypes and chunks.
+- **Tests for `commands.rs`**: 14 tests of commands, the arena and edge cases.
+- **`TemplateParams::json_overrides_iter()`**: an iterator over the pre-serialized JSON overrides.
 
 ### Changed
 
-- `TemplateParam::Value` теперь требует `Serialize`.
-- `TemplateParam` — добавлен метод `component_type_name()` с default `""`.
-- `TemplateParams` хранит дополнительно `type_names` и `json_overrides`.
-- `ComponentMask::set/get/word_idx/bit_idx` принимают `u16` вместо `u8`.
-- `AccessDescriptor::assign_masks` — параметр `HashMap<TypeId, u16>`.
-- Приоритеты `StageLabel` сдвинуты: `Update=4`, `PostUpdate=5`, `Last=6`, `Custom=7`.
+- `TemplateParam::Value` now requires `Serialize`.
+- `TemplateParam` gains the method `component_type_name()`, with the default `""`.
+- `TemplateParams` also stores `type_names` and `json_overrides`.
+- `ComponentMask::set/get/word_idx/bit_idx` take `u16` instead of `u8`.
+- `AccessDescriptor::assign_masks` takes a `HashMap<TypeId, u16>`.
+- The priorities of `StageLabel` moved: `Update=4`, `PostUpdate=5`, `Last=6`, `Custom=7`.
 
 ### Fixed
 
-- `PrefabManifest::spawn` теперь использует `TemplateParams` для генерации
-  overrides компонентов вместо игнорирования параметров.
+- `PrefabManifest::spawn` now uses `TemplateParams` to make component overrides instead of ignoring
+  the parameters.
 
 ### API Stability
 
-- `apex-core` v0.1 — публичный API заморожен.
-- `apex-scheduler` v0.1 — `StageLabel` расширен без удаления вариантов.
-- Семвер: breaking changes только с major ≥ 1.0.
+- `apex-core` v0.1: the public API is frozen.
+- `apex-scheduler` v0.1: `StageLabel` grew without removing variants.
+- Semver: breaking changes only with major ≥ 1.0.
