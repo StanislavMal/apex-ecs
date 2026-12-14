@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added — the book is published (2026-12-14)
+
+- CI publishes both books on GitHub Pages from `main`, once the tests and the book build are green:
+  the English book at <https://stanislavmal.github.io/apex-ecs/>, the Russian one under `ru/`.
+- Every page links to the same page and section in the other language (`book/lang-switch.js`).
+
 ### Fixed — the core's open debts closed before the first release (2026-12-14)
 
 - **A filtered snapshot names the relations it leaves out.** A relation with one end captured and the

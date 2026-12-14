@@ -78,8 +78,9 @@ Most programs need `apex-core` and `apex-scheduler`; the others are added for wh
 
 - **The book**, in [`book/`](book/src/SUMMARY.md): every part of the library, from a
   [quick start](book/src/quick-start.md) to [coming from Bevy](book/src/coming-from-bevy.md). Its
-  code is the code of tests that `cargo test` runs, so it cannot fall behind the API. Build it with
-  [mdBook](https://rust-lang.github.io/mdBook/): `mdbook build book`.
+  code is the code of tests that `cargo test` runs, so it cannot fall behind the API. Read it at
+  <https://stanislavmal.github.io/apex-ecs/> ([in Russian](https://stanislavmal.github.io/apex-ecs/ru/)),
+  or build it with [mdBook](https://rust-lang.github.io/mdBook/): `mdbook build book`.
 - **The API reference**: `cargo doc --open`.
 - **Examples**, one idea each: [`crates/apex-examples`](crates/apex-examples/README.md).
 - **Performance**: how to measure, and one measurement against `bevy_ecs` and `legion` with

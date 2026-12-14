@@ -72,11 +72,43 @@ jobs:
           msgcmp book/po/ru.po target/book-pot/messages.pot
       - name: Build the Russian book
         run: |
-          MDBOOK_BOOK__LANGUAGE=ru MDBOOK_BOOK__TITLE="Книга ApexForge_ECS" mdbook build book -d target/book-ru
+          MDBOOK_BOOK__LANGUAGE=ru MDBOOK_BOOK__TITLE="Книга ApexForge_ECS" MDBOOK_OUTPUT__HTML__SITE_URL=/apex-ecs/ru/ mdbook build book -d target/book-ru
           # Без препроцессора gettext (optional в book.toml) русская сборка молча вышла бы английской.
           if grep -q "How this book is organised" target/book-ru/introduction.html; then
             echo "the Russian book came out in English: is mdbook-gettext installed?"; exit 1
           fi
+      # The site: the English book at the root, the Russian one under ru/. Both books have the same
+      # page paths and section anchors, which is what the language link (book/lang-switch.js) uses.
+      - name: Put both books into one site
+        run: |
+          mkdir -p target/site
+          cp -r book/book/. target/site/
+          cp -r target/book-ru target/site/ru
+      - name: Hand the site to GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/site
+
+  # Publishes what the book job built, only from main and only when the tests are green too: the
+  # book's code is those tests, so a red main would publish a book whose code does not run.
+  pages:
+    name: Publish the books (GitHub Pages)
+    needs: [test, book]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
 
   wasm:
     name: wasm32 check + run (core crates)

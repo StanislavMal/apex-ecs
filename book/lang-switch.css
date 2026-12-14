@@ -1,0 +1,8 @@
+/* The language link of `lang-switch.js`: a word among the menu bar's icons. */
+.right-buttons .lang-switch {
+    font-size: 1.4rem;
+    font-weight: 600;
+    margin-inline-end: 0.8rem;
+    text-decoration: none;
+    vertical-align: middle;
+}

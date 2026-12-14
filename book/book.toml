@@ -6,6 +6,12 @@ src = "src"
 [output.html]
 git-repository-url = "https://github.com/StanislavMal/apex-ecs"
 edit-url-template = "https://github.com/StanislavMal/apex-ecs/edit/main/book/{path}"
+# Published on GitHub Pages: the English book at the site root, the Russian one under ru/ (CI sets
+# its site-url). site-url is what the 404 page resolves its links against.
+site-url = "/apex-ecs/"
+# The link to the same page in the other language, in the menu bar.
+additional-js = ["lang-switch.js"]
+additional-css = ["lang-switch.css"]
 
 # The book's code compiles against the apex crates, which the Rust playground
 # does not have: a play button would fail, and mdBook would wrap each snippet
