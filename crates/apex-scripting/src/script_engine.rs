@@ -611,6 +611,7 @@ impl ScriptEngine {
                         // `&mut World`; the parallel stage holds only `&World`.
                         unsafe { c.set_world_ptr(world); }
                         c.set_declared_access(read_ids.clone(), write_ids.clone());
+                        c.set_change_window(sys_ctx.last_run());
                     }
 
                     let result = match lua.registry_value::<mlua::Function>(&fn_key) {

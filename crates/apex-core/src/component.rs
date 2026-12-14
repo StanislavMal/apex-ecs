@@ -53,6 +53,15 @@ impl Tick {
     /// pulls old ticks up to this age, preserving the invariant (W2-3).
     pub const MAX_CHANGE_AGE: u32 = 1 << 30;
 
+    /// The window of a reader that has never run, at `current`: older than every tick the
+    /// world can still carry (rows are clamped to `MAX_CHANGE_AGE`, re-checked every 2²⁶
+    /// ticks), so its first run sees every row. `Tick::ZERO` means that only until the tick
+    /// wraps past 2³¹ - after that a reader starting from it would see an arbitrary half.
+    #[inline]
+    pub fn first_window(current: Tick) -> Tick {
+        Tick(current.0.wrapping_sub(i32::MAX as u32))
+    }
+
     #[inline]
     pub fn is_newer_than(self, last_run: Tick) -> bool {
         self.0.wrapping_sub(last_run.0) as i32 > 0

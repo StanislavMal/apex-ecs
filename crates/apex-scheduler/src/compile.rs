@@ -17,9 +17,6 @@ impl Scheduler {
             return Ok(());
         }
 
-        // The plan (and thus execution-stage indices) is rebuilt — reset the per-stage
-        // change-detection baselines (TD-52). One extra "everything changed" next frame is safe.
-        self.stage_last_run.clear();
         // D6: the per-system baselines are KEPT. They are keyed by `SystemId`, which never
         // changes or gets reused (a removed system takes its entry with it), so a rebuilt plan
         // does not invalidate them. Clearing them made every system see every entity as

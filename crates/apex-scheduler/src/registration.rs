@@ -9,7 +9,8 @@ impl Scheduler {
             system_indices: FxHashMap::default(),
             next_id: 0,
             execution_plan: None,
-            stage_last_run: Vec::new(),
+            first_window: apex_core::Tick::ZERO,
+            windows_checked_at: apex_core::Tick::ZERO,
             stage_cost_ema_ns: Vec::new(),
             stage_ran_seq: Vec::new(),
             dependency_graph: Graph::new(),
@@ -57,14 +58,58 @@ impl Scheduler {
     }
 
     /// D6: this system's change-detection baseline — the tick at which it last ran, or
-    /// `Tick::ZERO` if it has not run yet (first run sees everything as new). Read when
+    /// `first_window` if it has not run yet (first run sees everything as new). Read when
     /// building the system's `SystemContext`.
     #[inline]
     pub(crate) fn system_window(&self, sys_id: SystemId) -> apex_core::Tick {
         self.system_last_run
             .get(&sys_id)
             .copied()
-            .unwrap_or(apex_core::Tick::ZERO)
+            .unwrap_or(self.first_window)
+    }
+
+    /// EXCL-CHANGED: evaluate system `idx`'s run condition inside the condition's OWN change
+    /// window, then move that window to now. A condition reads the `&World` it is handed, so
+    /// the world's window is set around the check and restored after it.
+    pub(crate) fn check_run_condition(&mut self, idx: usize, world: &mut World) -> bool {
+        let system = &mut self.systems[idx];
+        if system.run_condition.is_always() {
+            return true;
+        }
+        let now = world.current_tick();
+        let window = system
+            .condition_last_run
+            .unwrap_or_else(|| apex_core::Tick::first_window(now));
+        let outer = world.last_run_tick();
+        world.set_last_run_tick(window);
+        let pass = system.run_condition.evaluate(world);
+        world.set_last_run_tick(outer);
+        system.condition_last_run = Some(now);
+        pass
+    }
+
+    /// Clamp every stored change window into the `Tick::MAX_CHANGE_AGE` range from `current`,
+    /// as [`World::check_change_ticks`] clamps the rows. A system gated off for longer than
+    /// that would otherwise compare against a tick 2³¹ behind and read an arbitrary half of the
+    /// world as changed. [`run`](Self::run) calls it every 2²⁶ ticks; a loop of its own that
+    /// drives the world's tick calls it alongside `World::check_change_ticks`.
+    pub fn check_change_ticks(&mut self, current: apex_core::Tick) {
+        for window in self.system_last_run.values_mut() {
+            window.check_against(current);
+        }
+        for window in self.systems.iter_mut().filter_map(|s| s.condition_last_run.as_mut()) {
+            window.check_against(current);
+        }
+        self.windows_checked_at = current;
+    }
+
+    /// Clamp the windows when 2²⁶ ticks have passed since the last clamp (the world's own
+    /// interval). Called at the frame boundary.
+    pub(crate) fn check_change_ticks_when_due(&mut self, current: apex_core::Tick) {
+        const CHECK_INTERVAL: u32 = 1 << 26;
+        if current.0.wrapping_sub(self.windows_checked_at.0) >= CHECK_INTERVAL {
+            self.check_change_ticks(current);
+        }
     }
 
     /// D6: advance the baseline of every system that RAN this stage (the `enabled` set)
@@ -240,6 +285,7 @@ impl Scheduler {
             before: Vec::new(),
             stage_label,
             run_condition: ConditionTree::default(),
+            condition_last_run: None,
             apply_deferred_after: false,
             has_deferred: false,
         });
@@ -337,6 +383,7 @@ impl Scheduler {
             before: Vec::new(),
             stage_label,
             run_condition: ConditionTree::default(),
+            condition_last_run: None,
             apply_deferred_after: false,
             has_deferred: S::HAS_DEFERRED,
         });
@@ -405,6 +452,7 @@ impl Scheduler {
             before: Vec::new(),
             stage_label,
             run_condition: ConditionTree::default(),
+            condition_last_run: None,
             apply_deferred_after: false,
             has_deferred: false,
         });
@@ -497,6 +545,7 @@ impl Scheduler {
             before: Vec::new(),
             stage_label,
             run_condition: ConditionTree::default(),
+            condition_last_run: None,
             apply_deferred_after: false,
             has_deferred: false,
         });
@@ -635,6 +684,7 @@ impl Scheduler {
             before: Vec::new(),
             stage_label,
             run_condition: ConditionTree::default(),
+            condition_last_run: None,
             apply_deferred_after: false,
             has_deferred,
         });
@@ -1212,6 +1262,7 @@ impl Scheduler {
                     before: Vec::new(),
                     stage_label,
                     run_condition: cfg.condition,
+                    condition_last_run: None,
                     apply_deferred_after: false,
                     has_deferred: cfg.has_deferred,
                 });
@@ -1226,6 +1277,7 @@ impl Scheduler {
                     before: Vec::new(),
                     stage_label,
                     run_condition: cfg.condition,
+                    condition_last_run: None,
                     apply_deferred_after: false,
                     has_deferred: cfg.has_deferred,
                 });
@@ -1244,6 +1296,7 @@ impl Scheduler {
                     before: Vec::new(),
                     stage_label,
                     run_condition: cfg.condition,
+                    condition_last_run: None,
                     apply_deferred_after: false,
                     has_deferred: cfg.has_deferred,
                 });

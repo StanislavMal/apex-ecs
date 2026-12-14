@@ -156,7 +156,8 @@ pub(crate) fn collect_matching_entities(
     ctx: &ScriptContext,
     descs: &[QueryDesc],
 ) -> Vec<Entity> {
-    let mut qb = world.query_builder();
+    // `Changed:`/`Added:` compare against the running system's own window (EXCL-CHANGED).
+    let mut qb = world.query_builder().since(ctx.change_window(world));
     for desc in descs {
         let id = match ctx.binding(&desc.type_name) {
             Some(b) => b.id,

@@ -130,3 +130,8 @@
 - **2026-12-14 — `SCHED-TRANSITIVE-CYCLE` и `PRELUDE-FNSYSTEMEXT` закрыты в ядре.** Глава The scheduler:
   пример явного порядка регистрирует системы в порядке репро (цепочка первой) и говорит, что порядок
   регистрации при заданных порядках не важен; импорт `FnSystemExt` убран — хватает прелюдии.
+- **2026-12-14 — `EXCL-CHANGED` закрыт в ядре.** Глава Change detection: эксклюзивная система и условие
+  видят изменения со своего прошлого запуска (`an_exclusive_system_and_a_condition_see_their_own_changes`,
+  `a_condition_sees_what_changed_since_it_last_looked`), `world.query` вне планировщика — с конца прошлого
+  кадра (`outside_the_scheduler_the_world_query_starts_at_the_last_frame`); из главы Lua убраны ручные
+  `increment_change_tick` между кадрами. Найдено по дороге: `RELATION-QUERY-ALIAS` 🔴 (в реестре).

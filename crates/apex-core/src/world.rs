@@ -442,8 +442,15 @@ impl World {
         self.last_run_tick.check_against(current);
     }
 
-    /// The change-detection base for systems (the tick of the previous frame
-    /// boundary).
+    /// The world's change-detection window: `Changed<T>`/`Added<T>` in a query built from the
+    /// world ([`query`](Self::query), [`Query::new`](crate::query::Query::new), `QueryState`,
+    /// the relation queries) see rows written after it.
+    ///
+    /// Outside a schedule it is the last frame boundary
+    /// ([`advance_change_tick`](Self::advance_change_tick)); `Tick::ZERO` before the first.
+    /// While the scheduler runs an exclusive system or a run condition, it is THAT system's or
+    /// condition's own last run - so a reader sees what changed since it itself last looked,
+    /// whatever ran or was rebuilt in between (Bevy's `last_change_tick_scope`).
     #[inline]
     pub fn last_run_tick(&self) -> Tick {
         self.last_run_tick
@@ -2485,10 +2492,14 @@ impl World {
     /// of `ctx.query` in systems). The archetype list is taken from the
     /// incremental global cache. Write shapes — via
     /// [`query_mut`](Self::query_mut) (exclusive borrow).
+    ///
+    /// `Changed<T>`/`Added<T>` compare against the world's window,
+    /// [`last_run_tick`](Self::last_run_tick): in an exclusive system, what changed since that
+    /// system last ran. An explicit base - [`query_changed`](Self::query_changed).
     pub fn query<Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
         &self,
     ) -> crate::query::Query<'_, '_, Q> {
-        crate::query::Query::from_world_cached(self, Tick::ZERO)
+        crate::query::Query::from_world_cached(self, self.last_run_tick)
     }
 
     /// The same with an explicit change-detection base (`Changed<T>`/`Added<T>`
@@ -2501,9 +2512,11 @@ impl World {
     }
 
     /// A query of any shape (including `&mut T`) under an exclusive world
-    /// borrow.
+    /// borrow. Change filters compare against the world's window, as in
+    /// [`query`](Self::query).
     pub fn query_mut<Q: WorldQuery>(&mut self) -> crate::query::Query<'_, '_, Q> {
-        crate::query::Query::from_world_cached(self, Tick::ZERO)
+        let last_run = self.last_run_tick;
+        crate::query::Query::from_world_cached(self, last_run)
     }
 
     /// [`query_mut`](Self::query_mut) with an explicit change-detection base.
@@ -3155,9 +3168,12 @@ impl<'w> SystemContext<'w> {
         self
     }
 
-    /// D6: this system's change-detection baseline (see the `last_run` field).
+    /// This system's change-detection window: the tick at which it last ran (`Tick::ZERO`
+    /// before its first run). Its `Changed<T>`/`Added<T>` see rows written after it. A runner
+    /// that builds its own queries from [`world_ref`](Self::world_ref) passes it as their base -
+    /// the world's own window is shared by every system of the stage.
     #[inline]
-    pub(crate) fn last_run(&self) -> Tick {
+    pub fn last_run(&self) -> Tick {
         self.last_run
     }
 
@@ -3487,7 +3503,7 @@ impl<'w> SystemContext<'w> {
         _kind: R,
         target: Entity,
     ) -> crate::relations::RelationIter<'_, Q> {
-        self.world().query_relation::<R, Q>(_kind, target)
+        self.world().query_relation_since::<R, Q>(target, self.last_run)
     }
 
     /// Wildcard query: find all entities with any relation of kind `R` that also
@@ -3497,7 +3513,7 @@ impl<'w> SystemContext<'w> {
         &self,
         _kind: R,
     ) -> crate::relations::RelationIter<'_, Q> {
-        self.world().query_wildcard::<R, Q>(_kind)
+        self.world().query_wildcard_since::<R, Q>(self.last_run)
     }
 
     /// Subjects pointing at `parent` via relation `R` (see

@@ -1126,10 +1126,23 @@ impl World {
     /// **Does NOT preserve sibling order** (subjects are re-grouped by
     /// (archetype, row) for fetch efficiency) — deliberate; callers that need
     /// order AND data iterate [`targets_of`](Self::targets_of) + per-entity get.
+    ///
+    /// `Changed<T>`/`Added<T>` in `Q` compare against the world's window
+    /// ([`last_run_tick`](Self::last_run_tick)), as in [`query`](Self::query).
     pub fn query_relation<'w, R: RelationKind, Q: WorldQuery>(
         &'w self,
         _kind: R,
         target: Entity,
+    ) -> RelationIter<'w, Q> {
+        self.query_relation_since::<R, Q>(target, self.last_run_tick())
+    }
+
+    /// [`query_relation`](Self::query_relation) with an explicit change-detection base (a
+    /// system's own window).
+    pub(crate) fn query_relation_since<'w, R: RelationKind, Q: WorldQuery>(
+        &'w self,
+        target: Entity,
+        last_run: Tick,
     ) -> RelationIter<'w, Q> {
         let kind_idx = match self.relations.get_idx::<R>() {
             Some(idx) => idx,
@@ -1139,26 +1152,36 @@ impl World {
             return RelationIter::empty(self);
         }
         let subjects = self.target_index.subjects(kind_idx, target.index);
-        self.relation_iter_for_subjects(subjects.iter().copied())
+        self.relation_iter_for_subjects(subjects.iter().copied(), last_run)
     }
 
     /// All subjects that have a relation of kind `R` (wildcard `(R, *)`).
-    /// A subject with several targets of one kind is yielded once per pair.
+    /// A subject with several targets of one kind is yielded once per pair. Change filters
+    /// compare against the world's window, as in [`query_relation`](Self::query_relation).
     pub fn query_wildcard<'w, R: RelationKind, Q: WorldQuery>(
         &'w self,
         _kind: R,
+    ) -> RelationIter<'w, Q> {
+        self.query_wildcard_since::<R, Q>(self.last_run_tick())
+    }
+
+    /// [`query_wildcard`](Self::query_wildcard) with an explicit change-detection base.
+    pub(crate) fn query_wildcard_since<'w, R: RelationKind, Q: WorldQuery>(
+        &'w self,
+        last_run: Tick,
     ) -> RelationIter<'w, Q> {
         let kind_idx = match self.relations.get_idx::<R>() {
             Some(idx) => idx,
             None => return RelationIter::empty(self),
         };
         let subjects: Vec<Entity> = self.target_index.all_subjects(kind_idx).collect();
-        self.relation_iter_for_subjects(subjects.into_iter())
+        self.relation_iter_for_subjects(subjects.into_iter(), last_run)
     }
 
     fn relation_iter_for_subjects<'w, Q: WorldQuery>(
         &'w self,
         subjects: impl Iterator<Item = Entity>,
+        last_run: Tick,
     ) -> RelationIter<'w, Q> {
         let mut data_ids = crate::query::IdBuf::new();
         Q::fill_ids(self, &mut data_ids);
@@ -1184,7 +1207,7 @@ impl World {
                 let arch = &self.archetypes[arch_id as usize];
                 cur_group = if Q::matches_archetype(arch, &data_ids) {
                     let state =
-                        unsafe { Q::fetch_state(arch, &data_ids, Tick::ZERO, self.current_tick()) };
+                        unsafe { Q::fetch_state(arch, &data_ids, last_run, self.current_tick()) };
                     groups.push(RelationArchState {
                         arch_idx: arch_id as usize,
                         state,

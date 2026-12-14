@@ -21,21 +21,28 @@ impl Scheduler {
     ///
     /// The Startup stage runs only on the first `run()` call.
     /// Open a stage's change-detection window (TD-52 cross-stage fix). Advances `current_tick` so this
-    /// stage's writes get a fresh, higher tick, then sets the base (`last_run_tick`) to the tick at
-    /// which this stage last ran. A `Changed<T>`/`Added<T>` reader in the stage therefore sees
-    /// everything written since the stage **itself** last ran — including writes by later stages of the
-    /// previous frame, which the old per-frame tick missed. Hot path is untouched (the per-row change
-    /// comparison is unchanged); this is O(1) per stage.
+    /// stage's writes get a fresh, higher tick. Each system then reads its OWN window (D6), which
+    /// reaches back to when it last ran — including writes by later stages of the previous frame,
+    /// which the old per-frame tick missed.
+    ///
+    /// EXCL-CHANGED: the world's window follows. A system run on its own gets the world in its own
+    /// window (Bevy's `last_change_tick_scope` for an exclusive system); a parallel dispatch, where
+    /// one world is shared, gets the OLDEST window of the systems in it (`oldest_window`) - a
+    /// superset for each, seen only by a runner that reads the shared world directly. Nothing is
+    /// stored per stage, so a rebuilt plan has nothing to reset.
     #[inline]
-    fn open_stage_change_window(&mut self, stage_idx: usize, world: &mut World) {
+    fn open_stage_change_window(&mut self, world: &mut World) {
         world.tick();
-        let this_run = world.current_tick();
-        if self.stage_last_run.len() <= stage_idx {
-            self.stage_last_run.resize(stage_idx + 1, apex_core::Tick::ZERO);
-        }
-        let base = self.stage_last_run[stage_idx];
-        world.set_last_run_tick(base);
-        self.stage_last_run[stage_idx] = this_run;
+        self.first_window = apex_core::Tick::first_window(world.current_tick());
+    }
+
+    /// The oldest window of the `enabled` systems - the world's window for a parallel dispatch.
+    fn oldest_window(&self, enabled: &FxHashSet<SystemId>, now: apex_core::Tick) -> apex_core::Tick {
+        enabled
+            .iter()
+            .map(|&id| self.system_window(id))
+            .max_by_key(|window| now.0.wrapping_sub(window.0))
+            .unwrap_or(self.first_window)
     }
 
     /// Sh2: cost-model verdict — should this parallel-eligible stage run sequentially?
@@ -144,6 +151,7 @@ impl Scheduler {
         // Frame boundary: advance the change-tick so `Changed<T>` in systems
         // next frame detects only this frame's mutations (TD-9).
         world.advance_change_tick();
+        self.check_change_ticks_when_due(world.current_tick());
 
         // After the first run() Startup no longer runs
         self.startup_completed = true;
@@ -230,17 +238,16 @@ impl Scheduler {
             // whose internal counter advances on every `check`) must not be evaluated
             // twice per frame. Matches the documented contract: conditions run on the
             // main thread BEFORE the stage.
+            // EXCL-CHANGED: each condition reads `Changed<T>` against its own window.
             let mut enabled: FxHashSet<SystemId> = FxHashSet::default();
             for &sys_id in system_ids {
                 if let Some(&idx) = self.system_indices.get(&sys_id) {
-                    if self.systems[idx].run_condition.evaluate(unsafe { &*world_ptr }) {
+                    if self.check_run_condition(idx, unsafe { &mut *world_ptr }) {
                         enabled.insert(sys_id);
                     }
                 }
             }
-            // D6: skip the stage (and the change window) when every system is
-            // disabled by run_if, so stage_last_run doesn't advance past changes
-            // made during the pause.
+            // D6: skip the stage when every system is disabled by run_if.
             if enabled.is_empty() {
                 continue;
             }
@@ -255,7 +262,7 @@ impl Scheduler {
                 unsafe { apex_core::SubWorld::from_raw(world_ptr as *const World, all_indices) };
             {
                 // TD-52: per-execution-stage change-detection window (cross-stage `Changed<T>`).
-                self.open_stage_change_window(stage_idx, unsafe { &mut *world_ptr });
+                self.open_stage_change_window(unsafe { &mut *world_ptr });
                 // D6: the tick this stage runs at (see `run_hybrid_parallel`).
                 let this_run = unsafe { &*world_ptr }.current_tick();
                 for &sys_id in system_ids {
@@ -265,6 +272,10 @@ impl Scheduler {
                     if let Some(&index) = self.system_indices.get(&sys_id) {
                         // D6: per-system baseline (Copy — ends before `&mut systems`).
                         let window = self.system_window(sys_id);
+                        // EXCL-CHANGED: run on its own, the system reads the world in its own
+                        // window - an exclusive one through `World::query`, a runner through
+                        // `world_ref`.
+                        unsafe { &mut *world_ptr }.set_last_run_tick(window);
                         let system = &mut self.systems[index];
                         let prof_t = main_prof_enabled().then(apex_core::clock::Instant::now);
                         match &mut system.kind {
@@ -314,6 +325,7 @@ impl Scheduler {
 
         // Frame boundary: advance the change-tick (TD-9).
         unsafe { &mut *world_ptr }.advance_change_tick();
+        self.check_change_ticks_when_due(unsafe { &*world_ptr }.current_tick());
 
         self.startup_completed = true;
     }
@@ -857,26 +869,21 @@ impl Scheduler {
             // sequential, and `run_stage_parallel`). A stateful condition
             // (`run_until`/`every_n_frames`) must not be evaluated more than once per
             // frame. Contract: conditions run on the main thread BEFORE the stage.
+            // EXCL-CHANGED: each condition reads `Changed<T>` against its own window.
             let mut enabled: FxHashSet<SystemId> = FxHashSet::default();
             for &sys_id in stage_ids {
                 if let Some(&idx) = self.system_indices.get(&sys_id) {
-                    if self.systems[idx]
-                        .run_condition
-                        .evaluate(unsafe { &*const_ptr })
-                    {
+                    if self.check_run_condition(idx, unsafe { &mut *world_ptr }) {
                         enabled.insert(sys_id);
                     }
                 }
             }
-            // D6: skip the whole stage — including opening the change window — when
-            // every system is disabled by its run_condition. Otherwise the window
-            // would advance stage_last_run past changes made during a run_if pause,
-            // and a system resuming later would miss Changed<T> from those frames.
+            // D6: skip the whole stage when every system is disabled by its run_condition.
             if enabled.is_empty() {
                 continue;
             }
             // TD-52: per-execution-stage change-detection window (cross-stage `Changed<T>`).
-            self.open_stage_change_window(stage_idx, unsafe { &mut *world_ptr });
+            self.open_stage_change_window(unsafe { &mut *world_ptr });
             // D6: the tick this stage runs at. Each enabled system reads its OWN
             // `system_window` baseline when building its context, and its baseline is
             // advanced to `this_run` after it runs (below) — so a gated system sees
@@ -957,6 +964,9 @@ impl Scheduler {
                             // D6: this system's per-system change-detection baseline
                             // (Copy, so the immutable borrow ends before `&mut systems`).
                             let window = self.system_window(sys_id);
+                            // EXCL-CHANGED: run on its own, the system reads the world in its
+                            // own window (see `run_sequential`).
+                            unsafe { &mut *world_ptr }.set_last_run_tick(window);
                             let system = &mut self.systems[sys_idx];
                             let prof_t = main_prof_enabled().then(apex_core::clock::Instant::now);
                             match &mut system.kind {
@@ -1070,6 +1080,9 @@ impl Scheduler {
                             }
                             // D6: per-system change-detection baseline (see branch above).
                             let window = self.system_window(sys_id);
+                            // EXCL-CHANGED: run on its own, the system reads the world in its
+                            // own window (see `run_sequential`).
+                            unsafe { &mut *world_ptr }.set_last_run_tick(window);
                             let system = &mut self.systems[sys_idx];
                             let prof_t = main_prof_enabled().then(apex_core::clock::Instant::now);
                             match &mut system.kind {
@@ -1125,6 +1138,9 @@ impl Scheduler {
                 }
                 // No reset needed here: `reset_for_reuse` runs at the top of each stage (PE-C4).
             } else {
+                // EXCL-CHANGED: one world shared by the dispatch - the oldest window of its systems.
+                let oldest = self.oldest_window(&enabled, this_run);
+                unsafe { &mut *world_ptr }.set_last_run_tick(oldest);
                 self.run_stage_parallel(
                     &stage.label,
                     stage_pos,

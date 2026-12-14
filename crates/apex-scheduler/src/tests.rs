@@ -3914,3 +3914,114 @@
         assert_eq!(world.events::<Tick9>().reader_count(), 0);
         assert_eq!(world.events::<Tick9>().retained_ticks(), 0);
     }
+
+    /// EXCL-CHANGED: a stored window older than `Tick::MAX_CHANGE_AGE` is clamped once the
+    /// check is due (every 2^26 ticks, like the world's rows) - and not before. A system gated
+    /// off for that long would otherwise compare against a tick 2^31 behind.
+    #[test]
+    fn a_stale_window_is_clamped_when_the_check_is_due() {
+        use apex_core::Tick;
+        let mut world = World::new();
+        let mut sched = Scheduler::new();
+        sched.add_systems(
+            StageLabel::Update,
+            crate::config::seq("gated", |_: &mut World| {}).run_if(|_: &World| false),
+        );
+        let id = sched.last_added_system_id.expect("the system was added");
+        sched.run(&mut world);
+        let stale = |now: Tick| Tick(now.0.wrapping_sub(Tick::MAX_CHANGE_AGE + 5));
+
+        // Not due: the stale window stays.
+        let now = world.current_tick();
+        sched.system_last_run.insert(id, stale(now));
+        sched.windows_checked_at = Tick(now.0.wrapping_sub(1));
+        sched.run(&mut world);
+        assert_eq!(sched.system_window(id), stale(now));
+
+        // Due: clamped at the frame boundary.
+        sched.windows_checked_at = Tick(world.current_tick().0.wrapping_sub(1 << 26));
+        sched.run(&mut world);
+        let after = world.current_tick();
+        assert_eq!(sched.system_window(id), Tick(after.0.wrapping_sub(Tick::MAX_CHANGE_AGE)));
+        assert_eq!(sched.windows_checked_at, after);
+
+        // The conditions' windows too.
+        let idx = sched.system_indices[&id];
+        sched.systems[idx].condition_last_run = Some(stale(after));
+        sched.check_change_ticks(after);
+        assert_eq!(
+            sched.systems[idx].condition_last_run,
+            Some(Tick(after.0.wrapping_sub(Tick::MAX_CHANGE_AGE)))
+        );
+    }
+
+    /// EXCL-CHANGED: a system that has not run yet starts from `Tick::first_window` of the
+    /// stage's tick, not `Tick::ZERO` - which stops meaning "before everything" past 2^31.
+    #[test]
+    fn a_system_that_has_not_run_starts_older_than_every_live_tick() {
+        use apex_core::Tick;
+        let mut world = World::new();
+        let mut sched = Scheduler::new();
+        sched.add_systems(StageLabel::Update, crate::config::seq("any", |_: &mut World| {}));
+        sched.run(&mut world);
+        let stage_tick = Tick(world.current_tick().0 - 1); // the frame boundary adds one
+        assert_eq!(sched.system_window(SystemId(9999)), Tick::first_window(stage_tick));
+    }
+
+    /// EXCL-CHANGED: in a real parallel dispatch one world is shared, so its window is the
+    /// oldest window of the systems dispatched - a runner reading the shared world never misses
+    /// a change, and one that has never run sees everything.
+    #[test]
+    fn a_parallel_dispatch_gives_the_shared_world_the_oldest_window() {
+        use apex_core::world::SystemContext;
+        use apex_core::AccessDescriptor;
+        use std::sync::{Arc, Mutex};
+        #[derive(apex_macros::Component)]
+        struct P9;
+        struct Awake9(bool);
+        const N: usize = 60_000; // past the 2-system threshold of 25 000 per system
+        fn changed(ctx: &SystemContext<'_>) -> usize {
+            ctx.world_ref().query::<(&P9, Changed<P9>)>().iter().count()
+        }
+        let mut world = World::new();
+        for _ in 0..N {
+            world.spawn((P9,));
+        }
+        world.insert_resource(Awake9(false));
+        let seen: Arc<Mutex<Vec<(&str, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut sched = Scheduler::new();
+        sched.set_parallel_policy(ParallelPolicy::Fixed);
+        let log = seen.clone();
+        sched.add_systems(
+            StageLabel::Update,
+            crate::config::par_access("steady", AccessDescriptor::new().read::<P9>(), move |ctx| {
+                let n = changed(&ctx);
+                log.lock().unwrap().push(("steady", n));
+            }),
+        );
+        let log = seen.clone();
+        sched.add_systems(
+            StageLabel::Update,
+            crate::config::par_access("sleeper", AccessDescriptor::new().read::<P9>(), move |ctx| {
+                let n = changed(&ctx);
+                log.lock().unwrap().push(("sleeper", n));
+            })
+            .run_if(|w: &World| w.resource::<Awake9>().0),
+        );
+
+        sched.run(&mut world);
+        sched.run(&mut world);
+        world.resource_mut::<Awake9>().0 = true;
+        seen.lock().unwrap().clear();
+        sched.run(&mut world);
+
+        assert!(
+            !sched.stage_ran_seq.is_empty() && sched.stage_ran_seq.iter().all(|seq| !seq),
+            "the stage must dispatch in parallel: {:?}",
+            sched.stage_ran_seq
+        );
+        let mut third = seen.lock().unwrap().clone();
+        third.sort();
+        // The sleeper's first run sees everything; the steady system, sharing the world, a superset.
+        assert_eq!(third, vec![("sleeper", N), ("steady", N)]);
+    }

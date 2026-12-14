@@ -1889,12 +1889,16 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
     /// exclusive borrow proves no aliasing), or receive the query from the
     /// scheduler as a system parameter — cross-system exclusivity is validated
     /// there from the declared access.
+    ///
+    /// `Changed<T>`/`Added<T>` compare against the world's window,
+    /// [`World::last_run_tick`] (in an exclusive system: what changed since it last ran); an
+    /// explicit base - [`Query::new_with_tick`].
     pub fn new(world: &'w World) -> Self
     where
         D: ReadOnlyWorldQuery,
         F: ReadOnlyWorldQuery,
     {
-        Self::build_owned(world, Tick::ZERO)
+        Self::build_owned(world, world.last_run_tick())
     }
 
     /// [`Query::new`] with an explicit change-detection base tick.
@@ -1909,8 +1913,10 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
     /// Any-shape query (including writes) over an exclusive world borrow.
     /// The `&mut World` receiver proves no other world view is live, so the
     /// yielded `Mut<T>` items cannot alias anything.
+    /// Change filters compare against the world's window, as in [`Query::new`].
     pub fn new_mut(world: &'w mut World) -> Self {
-        Self::build_owned(world, Tick::ZERO)
+        let last_run = world.last_run_tick();
+        Self::build_owned(world, last_run)
     }
 
     /// [`Query::new_mut`] with an explicit change-detection base tick.
@@ -1926,8 +1932,11 @@ impl<'w, 's, D: WorldQuery, F: WorldQuery> Query<'w, 's, D, F> {
     /// accessed by no other view, components it reads — by no mutable view. The
     /// scheduler upholds this for systems by validating the declared accesses of
     /// everything that runs concurrently.
+    ///
+    /// Change filters compare against the world's window, as in [`Query::new`].
     pub unsafe fn new_unchecked(world: UnsafeWorldCell<'w>) -> Self {
-        Self::build_owned(world.world(), Tick::ZERO)
+        let world = world.world();
+        Self::build_owned(world, world.last_run_tick())
     }
 
     /// [`Query::new_unchecked`] with an explicit change-detection base tick.

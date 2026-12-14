@@ -524,3 +524,49 @@ fn register_systems_follows_the_scheduler_it_is_given() {
     assert_eq!(world.resource::<RustRuns>().0, 2, "the second scheduler keeps its own systems");
     assert_eq!(world.get::<Position>(e).unwrap().x, 2.0, "and runs the script system");
 }
+
+fn idle(_: Query<&Position>) {}
+
+/// A Lua `Changed:` filter reads the script system's OWN window. It read the world's, which
+/// inside a stage is shared by the stage: a rebuilt plan reset it, so on the frame after ANY
+/// system was added the script saw every entity changed - and a system newly added beside the
+/// script, whose first run sees everything, still widens it (EXCL-CHANGED).
+#[test]
+fn a_lua_changed_filter_reads_its_own_window() {
+    let mut world = World::new();
+    let mut engine = ScriptEngine::new();
+    world.register_scriptable::<Position>(&mut engine);
+    world.register_scriptable_resource::<Score>(&mut engine);
+    world.insert_resource(Score { value: -1 });
+    let moved = world.spawn(Position { x: 0.0, y: 0.0 });
+    world.spawn(Position { x: 5.0, y: 0.0 });
+    engine
+        .load_script_str(
+            "watch",
+            r#"
+            system{ name = "watch", query = {"Read:Position", "Changed:Position"}, fn = function()
+                local n = 0
+                for e in query({"Read:Position", "Changed:Position"}) do n = n + 1 end
+                write_resource("Score", Score.new(n))
+            end }
+            "#,
+        )
+        .expect("script must compile");
+    let mut sched = Scheduler::new();
+    engine.register_systems(&mut sched);
+
+    let mut seen = Vec::new();
+    sched.run(&mut world);
+    seen.push(world.resource::<Score>().value);
+    sched.run(&mut world);
+    seen.push(world.resource::<Score>().value);
+    // The plan is rebuilt, and the new system shares the script's stage.
+    sched.add_systems(apex_scheduler::StageLabel::Update, idle);
+    sched.run(&mut world);
+    seen.push(world.resource::<Score>().value);
+    world.get_mut::<Position>(moved).unwrap().x = 1.0;
+    sched.run(&mut world);
+    seen.push(world.resource::<Score>().value);
+
+    assert_eq!(seen, vec![2, 0, 0, 1]);
+}

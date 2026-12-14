@@ -171,6 +171,12 @@ pub struct ScriptContext {
     /// running (`None` for the monolithic `run()` fallback). `query`/`commit`
     /// refuse any component not in this set.
     pub(crate) declared: Option<DeclaredAccess>,
+
+    /// The change window of the phase-B script system currently running - the tick at which it
+    /// last ran (`None` for the monolithic `run()` fallback, which reads the world's). Its
+    /// `Changed:`/`Added:` filters compare against it: the world's window inside a stage is the
+    /// stage's, shared with every other system there (EXCL-CHANGED).
+    pub(crate) change_window: Option<apex_core::Tick>,
 }
 
 impl ScriptContext {
@@ -191,6 +197,7 @@ impl ScriptContext {
             auto_commit:             false,
             script_systems:          Vec::new(),
             declared:                None,
+            change_window:           None,
         }
     }
 
@@ -237,6 +244,19 @@ impl ScriptContext {
     /// Clear the declared access (back to the unrestricted monolith default).
     pub(crate) fn clear_declared_access(&mut self) {
         self.declared = None;
+        self.change_window = None;
+    }
+
+    /// Install the running script system's change window (see `change_window`); cleared with
+    /// the declared access.
+    pub(crate) fn set_change_window(&mut self, window: apex_core::Tick) {
+        self.change_window = Some(window);
+    }
+
+    /// The base `Changed:`/`Added:` compare against: the running script system's window, or
+    /// the world's for the monolithic `run()` fallback.
+    pub(crate) fn change_window(&self, world: &World) -> apex_core::Tick {
+        self.change_window.unwrap_or_else(|| world.last_run_tick())
     }
 
     /// Whether component `id` may be READ by the running script system. `true`

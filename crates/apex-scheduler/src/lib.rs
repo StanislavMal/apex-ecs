@@ -316,6 +316,12 @@ pub enum ConditionTree {
 }
 
 impl ConditionTree {
+    /// True for the empty AND every system starts with: no condition to check.
+    #[inline]
+    pub(crate) fn is_always(&self) -> bool {
+        matches!(self, ConditionTree::And(conds) if conds.is_empty())
+    }
+
     /// Evaluate the condition tree for the given world.
     pub fn evaluate(&self, world: &World) -> bool {
         match self {
@@ -759,6 +765,12 @@ struct SystemDescriptor {
     /// Run condition: the system runs only if the condition tree returns true.
     /// Defaults to `ConditionTree::And(Vec::new())` — always true (an empty AND = true).
     run_condition: ConditionTree,
+    /// EXCL-CHANGED: the window of the run condition - the tick at which it was last checked
+    /// (`None` before the first check: `Tick::first_window`). A condition reads the world it is
+    /// handed; the scheduler sets the world's window to this one around the check, so
+    /// `Changed<T>` in a condition sees what changed since IT last looked, including writes
+    /// made late in the previous frame. Kept here, not in a map: no hashing on the frame path.
+    condition_last_run: Option<apex_core::Tick>,
     /// True = apply Commands after this system, splitting the stage into sub-stages.
     /// Set via `sched.apply_deferred()`.
     apply_deferred_after: bool,
@@ -896,11 +908,22 @@ pub struct Scheduler {
     /// `StageLabel`) because the planner splits conflicting systems of one label into several execution
     /// stages — keying by label would let them clobber one another's base. So a `Changed<T>` reader sees
     /// writes made since ITS OWN stage last ran, including later stages of the previous frame (and it is
-    /// effectively per-system for systems the planner sequenced into their own stage). Cleared on
-    /// `compile` (the plan — and thus indices — can change).
-    stage_last_run: Vec<apex_core::Tick>,
+    /// effectively per-system for systems the planner sequenced into their own stage).
+    ///
+    /// EXCL-CHANGED: the stage no longer keeps a window of its own. Every system reads its own
+    /// (`system_last_run`), and the world's window follows: a system run on its own gets the world
+    /// in its own window, a parallel dispatch the OLDEST window of its systems (see
+    /// `open_stage_change_window`). The stage window this replaced was reset by every `compile`, so
+    /// the frame after any system was added the world's window was `Tick::ZERO` and everything read
+    /// through it changed.
+    ///
+    /// The window of a system that has not run yet: `Tick::first_window` of the stage's tick, set
+    /// when the stage opens (`Tick::ZERO` would stop meaning "before everything" past 2³¹ ticks).
+    first_window: apex_core::Tick,
+    /// The world tick at which `check_change_ticks` last clamped the windows below.
+    windows_checked_at: apex_core::Tick,
 
-    // ── Sh2: cost-model telemetry (per-execution-stage), keyed like stage_last_run ──
+    // ── Sh2: cost-model telemetry (per-execution-stage), keyed by stage index ──
     /// EMA of measured stage dispatch time (ns). Drives the cost-based SEQ/PAR
     /// decision (D1/D2): a parallel-eligible stage whose EMA is below the threshold
     /// is run sequentially, because rayon scope + per-task overhead exceeds the
@@ -1052,7 +1075,7 @@ pub struct Scheduler {
     /// see everything written since the system itself last ran, even when it shares an
     /// execution stage with systems that ran while it was skipped (Bevy
     /// `SystemMeta::last_run` parity; the per-execution-stage `stage_last_run` window
-    /// was correct only for solo-gated systems). Absent key ⇒ `Tick::ZERO` (first run
+    /// was correct only for solo-gated systems). Absent key ⇒ `first_window` (first run
     /// sees everything as new). Survives `compile` (ids are stable); `remove_system`
     /// drops the removed system's entry.
     system_last_run: FxHashMap<SystemId, apex_core::Tick>,

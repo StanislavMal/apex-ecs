@@ -419,7 +419,6 @@ fn changed_in_lua() -> Result<(), ScriptError> {
 
     scheduler.run(&mut world);
     assert_eq!(world.resource::<Score>().value, 2); // both new since the system's last run
-    world.increment_change_tick();
     world.get_mut::<Position>(ship).unwrap().x = 1.0;
     scheduler.run(&mut world);
     assert_eq!(world.resource::<Score>().value, 1); // only the one that changed
@@ -451,7 +450,6 @@ fn registering_again_without_a_change_costs_nothing() -> Result<(), ScriptError>
         engine.register_systems(&mut scheduler); // nothing changed since the last call: no-op
         scheduler.run(&mut world);
         seen.push(world.resource::<Score>().value);
-        world.increment_change_tick();
     }
     assert_eq!(seen, vec![2, 0, 0]); // nothing changed after the first frame
 

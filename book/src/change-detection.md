@@ -109,6 +109,33 @@ run sees everything as new; each later run sees what changed since the run befor
 {{#include ../code/tests/change_detection.rs:system_run}}
 ```
 
+An exclusive system reads the world directly, and the same holds for it: `world.query` inside it
+compares against the tick at which that system last ran. A sleeping system - one whose run
+condition said no - catches up on what changed while it slept:
+
+```rust
+{{#include ../code/tests/change_detection.rs:exclusive}}
+```
+
+```rust
+{{#include ../code/tests/change_detection.rs:exclusive_run}}
+```
+
+A run condition has a starting tick of its own, the moment it was last checked. It sees each
+change once, including one made late in the previous frame, after it had already been checked:
+
+```rust
+{{#include ../code/tests/change_detection.rs:condition}}
+```
+
+Outside the scheduler, `world.query` and `Query::new` start at the end of the last frame:
+
+```rust
+{{#include ../code/tests/change_detection.rs:outside}}
+```
+
+Before the first frame that is the beginning of the world, so everything is new.
+
 ## What it costs
 
 Reading changes is cheap: besides the tick of each row, the world keeps the newest tick of each

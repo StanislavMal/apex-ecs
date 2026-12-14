@@ -2,7 +2,7 @@
 //! Every claim the chapter makes about behaviour is an `assert` here.
 
 use apex_core::prelude::*;
-use apex_scheduler::{Scheduler, StageLabel};
+use apex_scheduler::prelude::*;
 
 #[derive(Component, Debug, PartialEq)]
 struct Health(u32);
@@ -168,4 +168,77 @@ fn a_system_sees_what_changed_since_it_last_ran() {
     scheduler.run(&mut world); // nothing changed
     assert!(world.resource::<Healed>().0.is_empty());
     // ANCHOR_END: system_run
+}
+
+#[derive(Default)]
+struct Seen(Vec<usize>);
+
+struct Awake(bool);
+
+#[test]
+fn an_exclusive_system_and_a_condition_see_their_own_changes() {
+    let mut world = World::new();
+    let a = world.spawn(Health(10));
+    world.spawn(Health(20));
+    world.insert_resource(Seen::default());
+    world.insert_resource(Awake(true));
+    let mut scheduler = Scheduler::new();
+    // ANCHOR: exclusive
+    scheduler.add_systems(
+        StageLabel::Update,
+        seq("count_changed", |world: &mut World| {
+            let n = world.query::<(&Health, Changed<Health>)>().iter().count();
+            world.resource_mut::<Seen>().0.push(n);
+        })
+        .run_if(|world: &World| world.resource::<Awake>().0),
+    );
+    // ANCHOR_END: exclusive
+
+    // ANCHOR: exclusive_run
+    scheduler.run(&mut world); // first run: everything is new
+    scheduler.run(&mut world); // nothing changed since
+    world.resource_mut::<Awake>().0 = false;
+    world.get_mut::<Health>(a).unwrap().0 = 15;
+    scheduler.run(&mut world); // asleep
+    world.resource_mut::<Awake>().0 = true;
+    scheduler.run(&mut world); // sees the change made while it slept
+    assert_eq!(world.resource::<Seen>().0, vec![2, 0, 1]);
+    // ANCHOR_END: exclusive_run
+}
+
+#[test]
+fn a_condition_sees_what_changed_since_it_last_looked() {
+    let mut world = World::new();
+    let a = world.spawn(Health(10));
+    world.insert_resource(Seen::default());
+    let mut scheduler = Scheduler::new();
+    // ANCHOR: condition
+    let anything_changed =
+        |world: &World| world.query::<(&Health, Changed<Health>)>().iter().next().is_some();
+    scheduler.add_systems(
+        StageLabel::Update,
+        seq("react", |world: &mut World| world.resource_mut::<Seen>().0.push(1))
+            .run_if(anything_changed),
+    );
+    // ANCHOR_END: condition
+    scheduler.run(&mut world); // the spawn is a change
+    scheduler.run(&mut world); // nothing
+    world.get_mut::<Health>(a).unwrap().0 = 15;
+    scheduler.run(&mut world); // the write
+    assert_eq!(world.resource::<Seen>().0.len(), 2);
+}
+
+#[test]
+fn outside_the_scheduler_the_world_query_starts_at_the_last_frame() {
+    let mut world = World::new();
+    let a = world.spawn(Health(10));
+    world.spawn(Health(20));
+    let mut scheduler = Scheduler::new();
+    scheduler.add_systems(StageLabel::Update, seq("frame", |_: &mut World| {}));
+    // ANCHOR: outside
+    scheduler.run(&mut world); // a frame ends
+    world.get_mut::<Health>(a).unwrap().0 = 15;
+    let changed = world.query::<(Entity, Changed<Health>)>().iter().count();
+    assert_eq!(changed, 1); // written since the frame ended
+    // ANCHOR_END: outside
 }
