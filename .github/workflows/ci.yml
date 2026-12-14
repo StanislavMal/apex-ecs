@@ -13,12 +13,18 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The gates run on the toolchain the core is developed on, not on whatever stable the runner has:
+  # the compile-fail tests compare the compiler's text byte for byte, and clippy grows lints with
+  # every release. On `stable` this job was red from 2026-06-15 to 2026-12-14 - rustc 1.100 words its
+  # diagnostics differently and lints what 1.95 does not - and a red job that is always red guards
+  # nothing. Moving to a newer toolchain is a step of its own (core TECH_DEBT, TOOLCHAIN-PIN): the
+  # local toolchain, the `.stderr` files (`TRYBUILD=overwrite`) and the new lints, in one commit.
   test:
-    name: Test + Clippy (ubuntu)
+    name: Test + Clippy (ubuntu, rustc 1.95.0)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -32,6 +38,18 @@ jobs:
         run: cargo clippy -p apex-bench --features "bevy legion" --all-targets -- -D warnings
       - name: frag_world guard (структурный assert архетипов; тайминги информативно)
         run: cargo run --release -p apex-bench --bin frag_world
+
+  # What a user of the published crates compiles with: the newest stable. Build only - its
+  # compile-fail texts and lints are the business of the pinned job above.
+  latest-stable:
+    name: Build on the latest stable
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build every target of the workspace
+        run: cargo build --workspace --all-targets
 
   # What the dependency graph of the published crates may contain: known vulnerabilities, yanked
   # versions, licences from an explicit list, crates.io only (`deny.toml`). It runs on every push,
