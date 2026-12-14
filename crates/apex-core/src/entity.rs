@@ -262,10 +262,10 @@ impl EntityReserver {
     /// — those ids advanced the shared high-water / consumed lease slots but were
     /// never materialized, so without this they leak the id-space (TD-40 fixed only
     /// the count). `PLACEHOLDER`s (standalone `Commands` with no reserver) carry no
-    /// reservation and are skipped. The allocator drains the queue in [`flush`](EntityAllocator::flush) AFTER
+    /// reservation and are skipped. The allocator drains the queue in its flush AFTER
     /// growing `records`, pushing the indices back to `free_list` WITHOUT a generation
     /// bump (they were never alive — same rationale as
-    /// [`reclaim_block_tail`](EntityAllocator::reclaim_block_tail)).
+    /// the tail of a deterministic id block).
     pub fn abandon(&self, entities: &[Entity]) {
         let mut guard = self
             .abandoned
@@ -299,7 +299,7 @@ impl EntityReserver {
     /// D8b: the unused tail of the block (`ids[next..]`) — reserved but NOT
     /// materialized ids (the system spawned fewer than the block size). Their generations are
     /// untouched (never were alive), so the scheduler returns them to the reuse pool
-    /// after the stage ([`EntityAllocator::reclaim_block_tail`]) → the id-space stays bounded
+    /// after the stage → the id-space stays bounded
     /// under churn. Empty if there is no block or it is exhausted (overflow).
     pub fn unused_block_ids(&self) -> Vec<Entity> {
         self.block
@@ -396,7 +396,7 @@ pub struct EntityAllocator {
 
 impl EntityAllocator {
     /// An empty allocator: no entity allocated or reserved.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let lease = Arc::new(ReserveLease {
             cursor: AtomicI64::new(0),
             free: Box::new([]),
@@ -431,7 +431,7 @@ impl EntityAllocator {
     /// cursor `fetch_sub`), then tops up with fresh ones from high-water. Called by the scheduler
     /// on the main thread in stage system-rank order → each block's lease slice and fresh indices
     /// are deterministic, and reuse of freed slots keeps the
-    /// id-space bounded under churn (see [`reclaim_block_tail`](Self::reclaim_block_tail)).
+    /// id-space bounded under churn (the scheduler returns unused block tails).
     /// `&self`: both the lease cursor and high-water are atomic (main thread, no system running).
     pub fn reserve_block(&self, size: u32) -> EntityReserver {
         let lease = read_lease(&self.lease);
@@ -463,7 +463,7 @@ impl EntityAllocator {
     ///
     /// Call AFTER the stage `flush` (records grown up to high-water, so all
     /// `unused` indices are covered by records and `refresh_lease` will read their generation).
-    pub fn reclaim_block_tail(&mut self, unused: &[Entity]) {
+    pub(crate) fn reclaim_block_tail(&mut self, unused: &[Entity]) {
         for e in unused {
             debug_assert!(
                 (e.index as usize) < self.records.len(),
@@ -506,7 +506,7 @@ impl EntityAllocator {
     /// Reconciliation at the apply boundary (`&mut World`): (1) return UN-consumed lease slots to free_list;
     /// (2) grow `records` up to high-water (fresh slots, generation 0); (3) re-lease. After
     /// this `spawn_reserved` sets components/location on the reserved entities.
-    pub fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         // (2) Fresh indices (reserve/allocate advanced high-water) — materialize records.
         let hw = self.high_water.load(Ordering::Relaxed) as usize;
         if self.records.len() < hw {
@@ -588,7 +588,7 @@ impl EntityAllocator {
     /// Allocate one entity. First reuses a NEW free (`free_list`, immediately), otherwise
     /// a lease slot or a fresh one (via the shared cursor/high-water — coordinated with the reserver; lease
     /// and free_list slots are disjoint ⇒ no collision).
-    pub fn allocate(&mut self) -> Entity {
+    pub(crate) fn allocate(&mut self) -> Entity {
         if let Some(index) = self.free_list.pop() {
             let generation = self.records[index as usize].generation;
             Entity { index, generation }
@@ -642,7 +642,7 @@ impl EntityAllocator {
     /// are shared with the reserver; the lease consumption order is the same descending one as in `reserve_n`),
     /// but 2 atomics + 1 resize per batch instead of 2×N atomics + N resizes. On `simple_insert`
     /// (10k) this removed ~150µs of "tax" from 20,000 lock instructions.
-    pub fn allocate_batch(&mut self, count: usize) -> Vec<Entity> {
+    pub(crate) fn allocate_batch(&mut self, count: usize) -> Vec<Entity> {
         let mut entities = Vec::with_capacity(count);
         // 1. Drain new frees (free_list) — immediately available.
         let from_free = count.min(self.free_list.len());
@@ -693,7 +693,7 @@ impl EntityAllocator {
     ///
     /// Called from `spawn_many` after a batch allocate.
     /// `entities[i]` gets `EntityLocation { archetype_id, row: start_row + i }`.
-    pub fn set_locations_batch(
+    pub(crate) fn set_locations_batch(
         &mut self,
         entities: &[Entity],
         archetype_id: crate::archetype::ArchetypeId,
@@ -720,7 +720,7 @@ impl EntityAllocator {
     /// Returns `false`, and changes nothing, when the handle is stale (its slot already has
     /// another generation) or its index was never allocated. A slot whose generation reaches
     /// `u32::MAX` is retired instead of reused, so no generation of a slot is handed out twice.
-    pub fn free(&mut self, entity: Entity) -> bool {
+    pub(crate) fn free(&mut self, entity: Entity) -> bool {
         let record = match self.records.get_mut(entity.index as usize) {
             Some(r) => r,
             None => return false,
@@ -774,7 +774,7 @@ impl EntityAllocator {
     /// The allocator does not check the location: a wrong one makes the world read another
     /// entity's row.
     #[inline]
-    pub fn set_location(&mut self, entity: Entity, location: EntityLocation) {
+    pub(crate) fn set_location(&mut self, entity: Entity, location: EntityLocation) {
         let mut became_live = false;
         if let Some(record) = self.records.get_mut(entity.index as usize) {
             if record.generation == entity.generation {

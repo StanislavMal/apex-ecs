@@ -448,7 +448,7 @@ impl Scheduler {
                     // Check the edge does not already exist
                     if !self.has_edge_between(from, to) {
                         self.dependency_graph
-                            .add_edge(from, to, ConflictKind::Explicit);
+                            .add_edge(from, to);
                         self.edge_set.insert((from, to));
                         self.edge_info.push(GraphEdgeInfo {
                             from_id: after_id,
@@ -470,7 +470,7 @@ impl Scheduler {
                 ) {
                     if !self.has_edge_between(from, to) {
                         self.dependency_graph
-                            .add_edge(from, to, ConflictKind::Explicit);
+                            .add_edge(from, to);
                         self.edge_set.insert((from, to));
                         self.edge_info.push(GraphEdgeInfo {
                             from_id: system.id,
@@ -534,11 +534,7 @@ impl Scheduler {
                                 && !self.dependency_graph.has_path(barrier_node, par_node)
                                 || !has_existing_edges)
                         {
-                            self.dependency_graph.add_edge(
-                                par_node,
-                                barrier_node,
-                                ConflictKind::SequentialBarrier,
-                            );
+                            self.dependency_graph.add_edge(par_node, barrier_node);
                             self.edge_set.insert((par_node, barrier_node));
                             self.edge_info.push(GraphEdgeInfo {
                                 from_id: par_id,
@@ -557,11 +553,7 @@ impl Scheduler {
                                 && !self.dependency_graph.has_path(seq_node, barrier_node)
                                 || !has_existing_edges)
                         {
-                            self.dependency_graph.add_edge(
-                                barrier_node,
-                                seq_node,
-                                ConflictKind::SequentialBarrier,
-                            );
+                            self.dependency_graph.add_edge(barrier_node, seq_node);
                             self.edge_set.insert((barrier_node, seq_node));
                             self.edge_info.push(GraphEdgeInfo {
                                 from_id: barrier_sys_id,
@@ -643,7 +635,7 @@ impl Scheduler {
                         ) {
                             if !self.has_edge_between(from_a, to_a) && !explicit_rev {
                                 self.dependency_graph
-                                    .add_edge(from_a, to_a, conflict_kind.clone());
+                                    .add_edge(from_a, to_a);
                                 self.edge_set.insert((from_a, to_a));
                                 self.edge_info.push(GraphEdgeInfo {
                                     from_id: system_i.id,
@@ -659,7 +651,7 @@ impl Scheduler {
                         ) {
                             if !self.has_edge_between(from_b, to_b) && !explicit_fwd {
                                 self.dependency_graph
-                                    .add_edge(from_b, to_b, conflict_kind.clone());
+                                    .add_edge(from_b, to_b);
                                 self.edge_set.insert((from_b, to_b));
                                 self.edge_info.push(GraphEdgeInfo {
                                     from_id: system_j.id,
@@ -713,7 +705,7 @@ impl Scheduler {
                             && !self.dependency_graph.has_path(to, from)
                         {
                             self.dependency_graph
-                                .add_edge(from, to, conflict_kind.clone());
+                                .add_edge(from, to);
                             self.edge_set.insert((from, to));
                             self.edge_info.push(GraphEdgeInfo {
                                 from_id,

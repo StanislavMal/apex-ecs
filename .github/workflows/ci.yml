@@ -60,7 +60,7 @@ jobs:
       # apex-scripting (mlua/C) и apex-hot-reload (notify) — нативные, в wasm-срез не входят.
       # ⚠ Авторегистрация компонентов (linkme) на wasm отключена — TD-25 в apex-engine/plans/TECH_DEBT.md.
       - name: cargo check (wasm32-unknown-unknown)
-        run: cargo check --target wasm32-unknown-unknown -p apex-core -p apex-scheduler -p apex-graph -p apex-isolated -p apex-serialization
+        run: cargo check --target wasm32-unknown-unknown -p apex-core -p apex-scheduler -p apex-isolated -p apex-serialization
       # Проверка сборки не видит API, который паникует только при исполнении (std::time::Instant —
       # ADR-020). Свидетель исполняется под Node и сверяет хеш с нативным.
       - uses: actions/setup-node@v4

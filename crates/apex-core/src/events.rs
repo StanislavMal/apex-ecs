@@ -1027,21 +1027,13 @@ impl<T> Default for DelayedQueue<T> {
 // ── AnyEventQueue (trait object) ─────────────────────────────────
 
 /// Trait object for storing queues of different types in the EventRegistry.
-pub trait AnyEventQueue: Any + Send + Sync {
+pub(crate) trait AnyEventQueue: Any + Send + Sync {
     /// Make the events sent since the last update readable (see [`Events::update`]).
     fn update(&mut self);
     /// The queue as `&dyn Any`, to downcast it to its `Events<T>`.
     fn as_any(&self) -> &dyn Any;
     /// The queue as `&mut dyn Any`, to downcast it to its `Events<T>`.
     fn as_any_mut(&mut self) -> &mut dyn Any;
-    /// Number of events across both buffers (see [`Events::len`]).
-    fn len(&self) -> usize;
-    /// Whether [`len`](Self::len) is zero.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    /// Raw mutable pointer for EventWriter in SystemContext.
-    fn as_ptr_mut(&mut self) -> *mut u8;
     /// Register a reader — returns an EventCursor (as u32).
     fn add_reader(&mut self) -> u32;
     /// Remove a reader.
@@ -1065,14 +1057,6 @@ impl<T: Send + Sync + 'static> AnyEventQueue for Events<T> {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
-    }
-
-    fn len(&self) -> usize {
-        Events::len(self)
-    }
-
-    fn as_ptr_mut(&mut self) -> *mut u8 {
-        self as *mut Events<T> as *mut u8
     }
 
     fn add_reader(&mut self) -> u32 {

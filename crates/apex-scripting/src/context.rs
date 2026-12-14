@@ -324,11 +324,6 @@ impl ScriptContext {
 
     // ── API for Lua functions ─────────────────────────────────
 
-    /// The frame's delta time, as the Lua function `delta_time()` returns it.
-    pub fn delta_time(&self) -> f32 {
-        self.delta_time
-    }
-
     /// The number of entities in the world, counted when the world was installed for the current run;
     /// the Lua function `entity_count()` returns it.
     pub fn entity_count(&self) -> usize {

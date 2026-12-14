@@ -114,7 +114,7 @@ pub struct Stage {
 impl Stage {
     /// Creates a group of `system_ids` in stage `label`; `all_parallel` says whether they are
     /// all conflict-free parallel systems. The scheduler builds its groups itself.
-    pub fn new(label: StageLabel, system_ids: Vec<SystemId>, all_parallel: bool) -> Self {
+    pub(crate) fn new(label: StageLabel, system_ids: Vec<SystemId>, all_parallel: bool) -> Self {
         Self {
             label,
             system_ids,

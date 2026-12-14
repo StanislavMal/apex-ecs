@@ -50,8 +50,6 @@
 )]
 
 pub mod conditions;
-/// Event pipelines: explicit producer-to-consumer order for one event type.
-pub mod pipeline;
 /// Stage labels ([`StageLabel`]) and the groups of a compiled plan ([`Stage`]).
 pub mod stage;
 
@@ -95,6 +93,7 @@ use crate::config::SystemConfigKind;
 // `impl Scheduler` is split across these modules (child modules see the crate
 // root's private items). Each contributes one `impl Scheduler` block:
 mod compile;
+mod graph;
 mod debug;
 mod executor;
 mod registration;
@@ -104,7 +103,7 @@ use apex_core::{
     system_param::WorldQuerySystemAccess, world::World,
     AccessDescriptor,
 };
-use apex_graph::Graph;
+use graph::Graph;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::any::TypeId;
@@ -188,7 +187,6 @@ pub use apex_core::system_param::{
 };
 pub use apex_core::world::SystemContext;
 pub use apex_core::AccessDescriptor as Access;
-pub use pipeline::{EventPipelineBuilder, PipelineRole, PipelineValidationError};
 pub use stage::{Stage, StageLabel};
 
 // ── ConflictKind ───────────────────────────────────────────────
@@ -200,7 +198,7 @@ pub use stage::{Stage, StageLabel};
 /// systems ended up in different groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConflictKind {
-    /// An explicit order: `.before()`, `.after()`, `.chain()`, an event pipeline, or the
+    /// An explicit order: `.before()`, `.after()`, `.chain()`, or the
     /// deterministic order [`Scheduler::independent`] lays down.
     Explicit,
     /// Both write the same component or resource — a Write+Write conflict.
@@ -302,7 +300,7 @@ pub enum SchedulerError {
     /// or a name given to `.before()`/`.after()` and resolved at compile).
     #[error("System '{0}' not found")]
     SystemNotFound(String),
-    /// An explicit ordering (`before`/`after`/`chain`/a pipeline) asks
+    /// An explicit ordering (`before`/`after`/`chain`) asks
     /// `earlier` to run before `later`, but `earlier`'s stage runs after `later`'s in the stage
     /// order (`configure_stages`, or the stage priority) — no plan can honour both.
     #[error("'{earlier}' is ordered before '{later}', but its stage {earlier_stage} runs after {later_stage}: move one of the systems to another stage, reorder the stages (configure_stages), or drop the ordering")]
@@ -386,9 +384,6 @@ impl Default for ConditionTree {
     }
 }
 
-/// A boxed run-condition closure, the form a [`ConditionTree::Leaf`] stores.
-pub type RunCondition = Box<dyn Fn(&World) -> bool + Send + Sync>;
-
 // ── Condition Trait ────────────────────────────────────────────
 
 /// A ready-made run condition that declares what it reads.
@@ -471,7 +466,7 @@ impl_condition_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 // ── IntoConditionLeaf — internal dispatch trait ─────────────────
 
 /// The boxed body of an exclusive system: a closure over the whole `&mut World`.
-pub type SystemFn = Box<dyn FnMut(&mut World) + Send>;
+pub(crate) type SystemFn = Box<dyn FnMut(&mut World) + Send>;
 
 // ── SendPtr ────────────────────────────────────────────────────
 
@@ -1199,7 +1194,7 @@ pub struct Scheduler {
     // ── Incremental graph ────────────────────────────────────
     /// Dependency graph: nodes = SystemId, edges = ConflictKind.
     /// Persisted between compile() calls for incremental updates.
-    dependency_graph: Graph<SystemId, ConflictKind>,
+    dependency_graph: Graph<SystemId>,
     /// Maps SystemId → Index in dependency_graph (for fast lookup).
     graph_nodes: FxHashMap<SystemId, Index>,
     /// O(1) edge lookup: (from, to) → exists. Kept in sync with dependency_graph.
@@ -1208,7 +1203,7 @@ pub struct Scheduler {
     edge_info: Vec<GraphEdgeInfo>,
     /// True if systems/dependencies were added since the last compile().
     graph_dirty: bool,
-    /// Pairs of systems with an explicit order (from a pipeline, `.before` / `.after` / `.chain`).
+    /// Pairs of systems with an explicit order (`.before` / `.after` / `.chain`).
     /// The edge points from "earlier" to "later": (a, b) means a before b.
     explicit_orderings: FxHashSet<(SystemId, SystemId)>,
     /// The subset of `explicit_orderings` laid down by `independent()` — a deterministic order

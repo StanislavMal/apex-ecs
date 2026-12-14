@@ -49,6 +49,7 @@ impl<'w> SubWorld<'w> {
     /// live access conflicts with the accesses performed through it (the
     /// scheduler guarantees this by validating declared system accesses).
     #[inline]
+    #[doc(hidden)]
     pub unsafe fn new(world: &'w World, archetype_indices: &'w [usize]) -> Self {
         Self {
             world: world as *const World,
@@ -68,6 +69,7 @@ impl<'w> SubWorld<'w> {
     /// # Safety
     /// Same contract as [`new`](Self::new).
     #[inline]
+    #[doc(hidden)]
     pub unsafe fn with_ranges(
         world: &'w World,
         archetype_indices: &'w [usize],

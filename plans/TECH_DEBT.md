@@ -21,39 +21,38 @@
 
 ---
 
-## 🟡 PUBLIC-SURFACE — что из публичного API не должно им быть (найдено при rustdoc, 2026-12-14)
+## ✅ PUBLIC-SURFACE — ЗАКРЫТ (2026-12-14): публичный API сужен до первого выпуска
 
-Документирование всего публичного API (DOCS_BOOK Д.8) описало честно и пометило кандидатов на
-сужение; видимость не менялась — это решение о форме API до первого выпуска (после него сужение —
-major). Кандидаты, с причиной:
-- **Диагностика:** модуль `apex_core::idle_probe` (публичен ради планировщика и `apex-bench`) — в
-  `#[doc(hidden)]` или за фичу.
-- **Внутренности запроса:** константы ключа кэша (`KEY_ROLE_*`, `KEY_OR_*`, `KEY_MARKER_BIT`,
-  `IdBuf`), состояния `MaybeState`/`ChangedState`/`AddedState`/`WriteState`, методы `WorldQuery`
-  (`fill_ids`, `fetch_state`, `fetch_item`, …) — пользователю `WorldQuery` нужен только как граница:
-  запечатать; `WorldQuery::is_filter` нигде не вызывается.
-- **Внутренности хранения:** публичные поля `Archetype` (их правка рассинхронизирует частный индекс
-  колонок) и `Archetype::new`, большая часть `Column`, `ArchetypeChunk`/`archetype_chunks` (без
-  вызывающих), мутаторы `EntityAllocator`; `ComponentId(pub u32)` и `Tick(pub u32)` позволяют подделать
-  id и тик.
-- **Связи и ресурсы:** `RelationPair`, `RelationRegistry::new/get_or_register`,
-  `World::relation_registry_mut`, `Resources::new`, `ParallelWorld`/`as_parallel_world` (без
-  пользователей), `AnyEventQueue`, `SystemContext::new` и `unsafe`-конструкторы `SubWorld`.
-- **Планировщик и граф:** `RunCondition` (без пользователей), `SystemFn`, `Stage::new`,
-  `FixedTime::drain_steps`, `Graph::compute_topological_sort`; весь `apex-graph` (единственный
-  пользователь — планировщик; наружу торчит `thunderdome::Index` без реэкспорта).
-  `EventPipelineBuilder` (`Scheduler::event_pipeline`, найдено при Д.9): «отправители до читателей»
-  планировщик и так даёт автоматически (`enable_event_ordering`, по умолчанию вкл.), а читателей одного
-  события конвейер между собой не упорядочивает — остаётся только порядок нескольких отправителей, то
-  есть `.before/.after`. Пользователей вне собственных тестов нет — кандидат на удаление.
-- **Скрипты и горячая загрузка:** `ScriptContext` и его методы, `ComponentBinding` (с `unsafe fn`
-  указателями), `SpawnRequest`, `ResourceBinding`, `EventBinding`, `DeferredWorldOp`, разбор
-  `iterators::{QueryMode, QueryDesc, parse_query_descs}`, `lua_api::register_globals`, пустой публичный
-  модуль `reflect`; `JsonConfigLoader` и `FileChange` публичны, но не реэкспортированы;
-  `TemplateRegistry` (у мира свой, частный; отдельный реестр ни одна часть API не принимает).
-- **Варианты ошибок, которые никто не создаёт:** `ComponentSerdeError::FormatMismatch`,
-  `SerializationError::DiffError`, `ScriptError::Watcher` — описаны как «сейчас не возвращается»;
-  убрать или начать возвращать.
+Найдено при rustdoc (DOCS_BOOK Д.8), закрыто тем же днём. Метод — сужать пробно и собирать ядро и
+движок (`check --workspace --all-targets --all-features`): что нужно другому крейту, всплывает ошибкой.
+- **Убрано (мёртвое или дублирующее):** `EventPipelineBuilder`/`Scheduler::event_pipeline` (порядок
+  «отправители до читателей» планировщик даёт сам, остальное — `.before/.after`); `ParallelWorld` и
+  `World::as_parallel_world`; `ArchetypeChunk`/`archetype_chunks`; `Archetype::get_component_mut`/
+  `set_change_tick`, `Column::write_typed_at`; `TemplateRegistry::spawn_from_template/len/is_empty`;
+  методы `AnyEventQueue` без вызовов; `RunCondition`; варианты ошибок, которые никто не создавал
+  (`ComponentSerdeError::FormatMismatch`, `SerializationError::DiffError`, `ScriptError::Watcher`);
+  в графе — ~20 методов без вызовов и вес ребра (дублировал список рёбер планировщика).
+- **`apex-graph` — частный модуль планировщика.** Единственный пользователь; наружу торчал
+  `thunderdome::Index`. Попутно: у крейта стояло `publish = false` при публикуемом зависимом
+  `apex-scheduler` — публикация планировщика упала бы. Публикуемых крейтов 7.
+- **Частное (`pub(crate)` / частные модули):** поля `Archetype` (+ доступ `id()`, `component_ids()`),
+  `Archetype::new` (безопасный конструктор с непроверяемым контрактом) и пишущие `unsafe`-методы
+  архетипа и колонки, мутаторы `EntityAllocator`, `RelationPair`, `RelationRegistry::new`,
+  `Resources::new`, `AnyEventQueue`, `TemplateRegistry` (вместо доступа — `World::has_template`),
+  `Stage::new`, `FixedTime::drain_steps`, `SystemFn`; в `apex-scripting` все модули частные (наружу —
+  `ScriptEngine`, `ScriptError`, `Scriptable`, `ScriptableRegistrar`, `ScriptVm`, `WorldScriptingExt`,
+  `mlua`); в `apex-hot-reload` модули частные, `FileChange` реэкспортирован (его отдаёт
+  `FileWatcher::poll`), `JsonConfigLoader` частный (его покрывает `watch_config`).
+- **Запечатано:** `WorldQuery` (supertrait `sealed::Sealed`) — реализуют только формы ядра; его методы
+  и служебные типы (`IdBuf`, `KEY_*`, `*State`) — `#[doc(hidden)]`: их можно менять без major.
+- **Скрыто, но публично (`#[doc(hidden)]`) — нужно другому крейту ядра:** `idle_probe` (планировщик,
+  `apex-bench`), `SystemContext::new` и `unsafe`-конструкторы `SubWorld` (планировщик).
+- **Оставлено публичным осознанно:** `ComponentId(pub u32)` и `Tick(pub u32)` — редактор движка
+  передаёт id компонента через UI как число; подделанный id или тик ничего не открывает (поиск по
+  нему возвращает `None`, тик только сравнивается). `World::relation_registry_mut` и
+  `RelationRegistry::get_or_register` — их зовут сессия редактора и код `#[derive]`.
+
+---
 
 ## 🟢 DOC-INTERNAL-REFS — внутренние ссылки в старой документации (2026-12-14)
 

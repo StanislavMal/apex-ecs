@@ -24,7 +24,7 @@
 падает по двум жёстким причинам (ни у одного крейта нет `description`; path-зависимости без `version`).
 Плюс нет LICENSE-файла, README, продуктовых метаданных (keywords/categories/repository). Кампания
 доводит метаданные до publish-ready, резервирует бренд-имена (`apexforge-ecs`, `apexforge`, `apex-ecs`)
-и публикует 8 крейтов ядра в топологическом порядке. **crates.io-имена проверены свободными 2026-07-05**
+и публикует 7 крейтов ядра в топологическом порядке. **crates.io-имена проверены свободными 2026-07-05**
 (Р-2): `apexforge-ecs`, `apexforge`, `apex-ecs`, `apex-core`, `apex-scheduler`, `apex-serialization`,
 `apex-macros`, `apex-isolated`, `apex-scripting`, `apex-hot-reload`, `apex-graph` — все 404/FREE.
 
@@ -63,26 +63,25 @@
 
 ```
 apex-macros  (proc-macro, без внутр. deps)   ─┐
-apex-graph   (без внутр. deps)               ─┤
-apex-core        → apex-graph, apex-macros    │
+apex-core        → apex-macros                │
 apex-serialization → apex-core                │
-apex-scheduler   → apex-core, apex-graph      │
+apex-scheduler   → apex-core                  │
 apex-scripting   → apex-core, apex-macros     │
 apex-isolated    → apex-core, apex-scheduler  │
 apex-hot-reload  → apex-core, apex-serialization
 apex-examples / apex-bench → publish = false (НЕ публикуются)
 ```
 
-**Линейный порядок публикации (8 крейтов):**
+**Линейный порядок публикации (7 крейтов; `apex-graph` 2026-12-14 стал частным модулем
+планировщика — PUBLIC-SURFACE; до того стоял `publish = false` при зависимом публикуемом планировщике):**
 1. `apex-macros`
-2. `apex-graph`
-3. `apex-core`
-4. `apex-serialization`
-5. `apex-scheduler`
-6. `apex-scripting`
-7. `apex-isolated`
-8. `apex-hot-reload`
-9. *(опц.)* умбрелла `apexforge-ecs` / `apex-ecs` — последней (зависит от всех).
+2. `apex-core`
+3. `apex-serialization`
+4. `apex-scheduler`
+5. `apex-scripting`
+6. `apex-isolated`
+7. `apex-hot-reload`
+8. *(опц.)* умбрелла `apexforge-ecs` / `apex-ecs` — последней (зависит от всех).
 
 После каждого publish — пауза ~30–60с (индексация crates.io), иначе следующий крейт не найдёт свежую
 зависимость.
@@ -100,7 +99,6 @@ apex-examples / apex-bench → publish = false (НЕ публикуются)
 - **A-2. `description` на каждый публикуемый крейт** (уникальный, ≤ ~120 симв., EN — это код-метадата).
   Черновики (на утверждение B-4):
   - `apex-macros` — "Derive macros for the Apex ECS (Component, Bundle)."
-  - `apex-graph` — "Directed-graph primitives used by the Apex ECS scheduler."
   - `apex-core` — "Archetypal ECS core: entities, components, queries, relations, events, snapshots."
   - `apex-serialization` — "World snapshot/restore and prefab serialization for the Apex ECS."
   - `apex-scheduler` — "Cost-model system scheduler for the Apex ECS."
@@ -122,7 +120,7 @@ apex-examples / apex-bench → publish = false (НЕ публикуются)
   метадату и что в архив не попадает лишнее (проверить `cargo package --list`). Ошибки чиню на месте.
   Это финальный гейт готовности Части A. `--dry-run` НЕ загружает ничего и не требует токена.
 
-**Результат Части A:** `cargo publish --dry-run` зелёный для всех 8 крейтов; репозиторий publish-ready.
+**Результат Части A:** `cargo publish --dry-run` зелёный для всех 7 крейтов; репозиторий publish-ready.
 Реальная загрузка — Часть C (пользователь).
 
 ---
@@ -179,7 +177,6 @@ cargo publish -p apex-macros --dry-run
 ```
 cargo publish -p apex-macros
 # подождать индексации, затем:
-cargo publish -p apex-graph
 cargo publish -p apex-core
 cargo publish -p apex-serialization
 cargo publish -p apex-scheduler

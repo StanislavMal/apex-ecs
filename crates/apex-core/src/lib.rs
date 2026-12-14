@@ -135,6 +135,7 @@ pub mod entity;
 pub mod error;
 pub mod events;
 pub mod fn_system;
+#[doc(hidden)]
 pub mod idle_probe;
 /// How parallel iteration cuts the rows of a query into chunks for the worker threads.
 pub mod par_utils;
@@ -197,7 +198,7 @@ pub use transform::IndexStamp;
 pub use visibility::Visibility;
 pub use unsafe_world_cell::UnsafeWorldCell;
 pub use world::{
-    ArchetypeStats, Bundle, EventCursors, ParallelWorld, QueryState, SystemContext, World,
+    ArchetypeStats, Bundle, EventCursors, QueryState, SystemContext, World,
 };
 
 /// Shortcut for `Default::default()`, handy in struct-update literals:

@@ -345,13 +345,6 @@ pub enum SerializationError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// A diff could not be computed or applied. No function of this crate returns it at present.
-    #[error("diff error: {reason}")]
-    DiffError {
-        /// What went wrong.
-        reason: String,
-    },
-
     /// Migrating a snapshot to the current version failed, or [`WorldSerializer::read_from_file`]
     /// could not tell the format of a file with an unknown extension. Holds the message.
     #[error("migration error: {0}")]

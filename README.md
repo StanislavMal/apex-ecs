@@ -71,7 +71,6 @@ fn main() {
 | `apex-isolated` | worlds run apart, and the bridge between them |
 | `apex-scripting` | systems written in Lua |
 | `apex-hot-reload` | reloading data files while the program runs |
-| `apex-graph` | the directed graph the scheduler orders systems with |
 
 Most programs need `apex-core` and `apex-scheduler`; the others are added for what they do.
 

@@ -57,7 +57,7 @@ pub trait ConfigLoader: Send + Sync + 'static {
 }
 
 /// JSON-config loader → resource `T`.
-pub struct JsonConfigLoader<T: serde::de::DeserializeOwned + Send + Sync + 'static> {
+pub(crate) struct JsonConfigLoader<T: serde::de::DeserializeOwned + Send + Sync + 'static> {
     _marker: std::marker::PhantomData<T>,
 }
 

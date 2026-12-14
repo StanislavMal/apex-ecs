@@ -5,7 +5,7 @@
 //! The `(kind, target)` pair is NOT a component and does not participate in
 //! archetype identity. The truth about relations lives in two world indexes:
 //!
-//! - `SubjectIndex`: `entity.index` → set of [`RelationPair`] (kind + target
+//! - `SubjectIndex`: `entity.index` → set of `RelationPair` (kind + target
 //!   **in full**, with generation) — backs `has_relation`,
 //!   `target_of`, serialization;
 //! - `TargetIndex`: `(kind, target.index)` → subjects — backs
@@ -59,7 +59,7 @@ use crate::{
 
 /// A single relation of a subject: kind + target in full (index + generation).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct RelationPair {
+pub(crate) struct RelationPair {
     /// The index of the relation kind in the world's [`RelationRegistry`].
     pub kind_idx: u32,
     /// The target entity.
@@ -668,7 +668,7 @@ pub struct RelationRegistry {
 
 impl RelationRegistry {
     /// An empty registry, without even the built-in kinds.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             type_to_idx: FxHashMap::default(),
             cascade_flags: Vec::new(),

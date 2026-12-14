@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/apex-core",
-    "crates/apex-graph",
     "crates/apex-scheduler",
     "crates/apex-serialization",
     "crates/apex-hot-reload",

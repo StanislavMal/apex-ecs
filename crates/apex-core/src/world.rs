@@ -1128,18 +1128,6 @@ impl World {
         self.insert_raw(entity, component_id, data, tick);
     }
 
-    // ── Parallel access ────────────────────────────────────────
-
-    /// # Safety
-    /// The caller guarantees the absence of structural changes and the
-    /// correctness of the AccessDescriptor of all parallel systems.
-    pub unsafe fn as_parallel_world(&self) -> ParallelWorld<'_> {
-        ParallelWorld {
-            world: self as *const World,
-            _marker: std::marker::PhantomData,
-        }
-    }
-
     pub(crate) unsafe fn archetype_ptr(&self, idx: usize) -> *mut Archetype {
         &self.archetypes[idx] as *const Archetype as *mut Archetype
     }
@@ -3518,6 +3506,7 @@ impl<'w> SystemContext<'w> {
     ///
     /// The context reads the world of the first sub-world; most of its methods panic if
     /// `sub_worlds` is empty.
+    #[doc(hidden)]
     pub fn new(sub_worlds: &'w [crate::sub_world::SubWorld<'w>]) -> Self {
         Self {
             last_run: Self::default_last_run(sub_worlds),
@@ -4045,29 +4034,6 @@ impl<'w> SystemContext<'w> {
         kind: R,
     ) -> Option<Entity> {
         self.world().target_of(subject, kind)
-    }
-}
-
-// ── ParallelWorld ──────────────────────────────────────────────
-
-/// A shared view of a world for read-only access from several threads, made by
-/// [`World::as_parallel_world`].
-pub struct ParallelWorld<'w> {
-    pub(crate) world: *const World,
-    pub(crate) _marker: std::marker::PhantomData<&'w World>,
-}
-
-unsafe impl Send for ParallelWorld<'_> {}
-unsafe impl Sync for ParallelWorld<'_> {}
-
-impl<'w> ParallelWorld<'w> {
-    /// # Safety
-    /// The caller must ensure no `&mut World` to the same world is live for the
-    /// duration of the returned `&'w World` (the scheduler guarantees this for
-    /// read-only parallel access).
-    #[inline]
-    pub unsafe fn get(&self) -> &'w World {
-        &*self.world
     }
 }
 
@@ -5100,9 +5066,9 @@ impl World {
         self.spawn_template_with(name, &crate::template::TemplateParams::new())
     }
 
-    /// Access to the template registry (read-only).
-    pub fn template_registry(&self) -> &crate::template::TemplateRegistry {
-        &self.templates
+    /// Whether a template is registered under `name`.
+    pub fn has_template(&self, name: &str) -> bool {
+        self.templates.has(name)
     }
 }
 

@@ -113,11 +113,6 @@ pub enum ComponentSerdeError {
     SerializationFailed(String),
     /// The bytes could not be read as the type; the text is the decoder's message.
     DeserializationFailed(String),
-    /// The bytes are in another format than the reader expects.
-    FormatMismatch {
-        /// The name of the format the reader expected.
-        expected: &'static str,
-    },
 }
 
 impl std::fmt::Display for ComponentSerdeError {
@@ -125,9 +120,6 @@ impl std::fmt::Display for ComponentSerdeError {
         match self {
             Self::SerializationFailed(s) => write!(f, "serialize failed: {}", s),
             Self::DeserializationFailed(s) => write!(f, "deserialize failed: {}", s),
-            Self::FormatMismatch { expected } => {
-                write!(f, "format mismatch, expected {}", expected)
-            }
         }
     }
 }

@@ -12,30 +12,43 @@ use crate::{
 
 // ── WorldQuery ─────────────────────────────────────────────────
 
+#[doc(hidden)]
 /// Inline buffer of ComponentId for a query shape: up to 8 components with NO
 /// heap allocation (W2-0 — `fill_ids` on the hot path `ctx.query`, every call).
 pub type IdBuf = smallvec::SmallVec<[ComponentId; 8]>;
 
+#[doc(hidden)]
 /// Component roles in the query cache key (high bits above ComponentId).
 pub const KEY_ROLE_WITHOUT: u64 = 1 << 32;
+#[doc(hidden)]
 /// Role of an optional component (`Maybe`/`MaybeWrite`) in the query cache key.
 pub const KEY_ROLE_OPTIONAL: u64 = 2 << 32;
+#[doc(hidden)]
 /// Structural markers for an `Or<>` group in the cache key (W2-5). They carry no
 /// ComponentId and are SKIPPED when reconstructing ids from the key (see
 /// [`KEY_MARKER_BIT`]): `(Or<(With<A>,)>, With<B>)` and `Or<(With<A>, With<B>)>`
 /// must produce different cache entries — they have different match semantics
 /// for the same ids.
 pub const KEY_OR_OPEN: u64 = 4 << 32;
+#[doc(hidden)]
 /// Structural marker that closes an `Or<>` group in the cache key (see [`KEY_OR_OPEN`]).
 pub const KEY_OR_CLOSE: u64 = 5 << 32;
+#[doc(hidden)]
 /// Bit "the key entry is a structural marker, not a component".
 pub const KEY_MARKER_BIT: u64 = 4 << 32;
+
+/// The seal of [`WorldQuery`]: only this crate's shapes implement it, so its methods - the
+/// iteration machinery - can change without breaking code that names the trait as a bound.
+mod sealed {
+    pub trait Sealed {}
+}
 
 /// The shape of a query: what it reads or writes for each entity, and which entities it keeps.
 ///
 /// Implemented for `&T`, `&mut T`, `Entity`, `Maybe<T>`, `MaybeWrite<T>`, the filters `With`,
 /// `Without`, `Changed`, `Added` and `Or`, `()` and tuples of all of these. Code that is generic
-/// over queries names it as a bound; implementing it is for the crate's own shapes.
+/// over queries names it as a bound. The trait is sealed - no other crate can implement it - and
+/// its methods are the crate's iteration machinery, hidden from these docs and free to change.
 ///
 /// # Safety
 ///
@@ -50,10 +63,11 @@ pub const KEY_MARKER_BIT: u64 = 4 << 32;
 ///   filter out a row must return `has_row_filter() == true`.
 /// - `component_count()` = the number of entries that `fill_ids`/`fill_cache_key`
 ///   push, and equals the number of segments `fetch_state` expects.
-pub unsafe trait WorldQuery: Sized {
+pub unsafe trait WorldQuery: Sized + sealed::Sealed {
     /// What the shape yields for one entity: `&T` for `&T`, `Mut<T>` for `&mut T`, `()` for a
     /// filter, a tuple of items for a tuple.
     type Item<'w>;
+    #[doc(hidden)]
     /// What the shape takes from an archetype once, before its rows: column pointers and the
     /// ticks it compares. Valid only until the next structural change.
     type State: Copy;
@@ -66,11 +80,13 @@ pub unsafe trait WorldQuery: Sized {
     /// no mutable component access.
     type ReadOnly: ReadOnlyWorldQuery;
 
+    #[doc(hidden)]
     /// How many entries the shape takes in the query's component-id list: 1 for each
     /// component it names, filters included; 0 for `Entity` and `()`; the sum for a tuple or an
     /// `Or`.
     fn component_count() -> usize;
 
+    #[doc(hidden)]
     /// Fills the ComponentId of the shape. INVARIANT (W2): every shape pushes
     /// EXACTLY `component_count()` entries — an unregistered component is encoded
     /// with the [`ComponentId::INVALID`] sentinel. This guarantees the alignment
@@ -79,12 +95,14 @@ pub unsafe trait WorldQuery: Sized {
     /// `has_component(INVALID)` matches nowhere.
     fn fill_ids(world: &World, ids: &mut IdBuf);
 
+    #[doc(hidden)]
     /// Fills only the "positive" (non-Without) component IDs.
     /// By default — the same as fill_ids.
     fn fill_positive_ids(world: &World, ids: &mut IdBuf) {
         Self::fill_ids(world, ids);
     }
 
+    #[doc(hidden)]
     /// Fills only the REQUIRED component IDs — those without which an archetype
     /// definitely cannot match (Read/Write/Ref/With/Changed). Unlike
     /// `fill_positive_ids` it does NOT include optionals (`Maybe`/`MaybeWrite`).
@@ -95,6 +113,7 @@ pub unsafe trait WorldQuery: Sized {
         Self::fill_positive_ids(world, ids);
     }
 
+    #[doc(hidden)]
     /// Query cache key (CR-M2b): one `u64` per component — ComponentId in the low
     /// 32 bits, the role in the high bits ([`KEY_ROLE_WITHOUT`]/[`KEY_ROLE_OPTIONAL`];
     /// required — 0). Unambiguously encodes the match semantics of the query shape
@@ -105,6 +124,7 @@ pub unsafe trait WorldQuery: Sized {
     /// pass, no heap allocations up to 8 components.
     fn fill_cache_key(world: &World, key: &mut smallvec::SmallVec<[u64; 8]>);
 
+    #[doc(hidden)]
     /// Reports this form's DATA borrows for the runtime self-alias check (C2):
     /// pushes `(component_id, exclusive)` for every component whose data this
     /// form hands out as a reference. Pure filters (`With`/`Without`/`Changed`/
@@ -117,12 +137,14 @@ pub unsafe trait WorldQuery: Sized {
         let _ = (world, out);
     }
 
+    #[doc(hidden)]
     /// Whether the archetype can hold entities of this shape, decided by its component set
     /// alone. `ids` is this shape's segment of the query's id list (see
     /// [`fill_ids`](Self::fill_ids)). Per-row filters (`Changed`, `Added`) only require their
     /// component here and decide row by row later.
     fn matches_archetype(arch: &Archetype, ids: &[ComponentId]) -> bool;
 
+    #[doc(hidden)]
     /// Captures per-archetype state for iteration.
     ///
     /// `last_run` — the tick of the previous run (for `Changed<T>` filtering).
@@ -140,6 +162,7 @@ pub unsafe trait WorldQuery: Sized {
         this_run: Tick,
     ) -> Self::State;
 
+    #[doc(hidden)]
     /// # Safety
     /// `state` must come from [`fetch_state`](Self::fetch_state) on the same
     /// archetype and `row` must be a valid row of it. For write-forms the row
@@ -162,6 +185,7 @@ pub unsafe trait WorldQuery: Sized {
     /// the only thing that calls it, so a driver cannot forget. A no-op for
     /// every shape that defers nothing.
     #[inline(always)]
+    #[doc(hidden)]
     fn flush_scoped(state: &mut Self::State) {
         let _ = state;
     }
@@ -181,6 +205,7 @@ pub unsafe trait WorldQuery: Sized {
     /// `Maybe`/`Entity`/`()`) are infallible. Only per-row filters and the
     /// combinators over them override it.
     #[inline(always)]
+    #[doc(hidden)]
     fn has_row_filter() -> bool {
         false
     }
@@ -199,6 +224,7 @@ pub unsafe trait WorldQuery: Sized {
     /// EVERY matching branch skips. Default: never skip (data shapes and
     /// archetype-level filters carry no tick semantics).
     #[inline(always)]
+    #[doc(hidden)]
     fn skip_archetype(_arch: &Archetype, _ids: &[ComponentId], _last_run: Tick) -> bool {
         false
     }
@@ -210,6 +236,7 @@ pub unsafe trait WorldQuery: Sized {
     /// with a neighbouring leaf's writes. Purely a perf step: without it the bounds of rows
     /// appended or moved since the last catch-up answer "may pass". Default: nothing to do.
     #[inline(always)]
+    #[doc(hidden)]
     fn prepare_block_bounds(_arch: &Archetype, _ids: &[ComponentId]) {}
 
     /// Block-level early-out inside a matched archetype: `false` proves no row of the 256-row
@@ -222,6 +249,7 @@ pub unsafe trait WorldQuery: Sized {
     /// `state` must come from [`fetch_state`](Self::fetch_state) on the archetype being
     /// iterated, and `block` must hold a row of it.
     #[inline(always)]
+    #[doc(hidden)]
     unsafe fn block_may_pass(_state: &Self::State, _block: usize) -> bool {
         true
     }
@@ -231,6 +259,7 @@ pub unsafe trait WorldQuery: Sized {
     /// rows it could have stamped. Required of a parallel leaf - a settle over the whole column
     /// would read the ticks a neighbouring leaf is writing. Default: nothing to narrow.
     #[inline(always)]
+    #[doc(hidden)]
     fn set_scope(_state: &mut Self::State, _lo: usize, _hi: usize) {}
 
     /// Infallible variant of [`fetch_item`](Self::fetch_item) for
@@ -245,15 +274,18 @@ pub unsafe trait WorldQuery: Sized {
     /// [`has_row_filter`](Self::has_row_filter) must be `false` for this shape —
     /// otherwise the internal `unwrap_unchecked` hits a `None` (UB).
     #[inline(always)]
+    #[doc(hidden)]
     unsafe fn fetch_item_unchecked<'w, const SCOPED: bool>(state: &mut Self::State, row: usize) -> Self::Item<'w> {
         Self::fetch_item::<SCOPED>(state, row).unwrap_unchecked()
     }
 
+    #[doc(hidden)]
     /// Whether the shape is a pure filter that yields no data (`With`, `Without`, `Changed`,
     /// `Added`, `Or`). Default `false`.
     fn is_filter() -> bool {
         false
     }
+    #[doc(hidden)]
     /// Returns true for components that MUST be present.
     /// For `Without<T>` returns false.
     fn is_positive() -> bool {
@@ -533,6 +565,7 @@ impl<T: std::fmt::Debug + 'static> std::fmt::Debug for Mut<'_, T> {
     }
 }
 
+#[doc(hidden)]
 /// Per-archetype state of `&mut T`: base data pointer + pointer to the
 /// change-ticks array + current world tick.
 pub struct WriteState<T> {
@@ -587,6 +620,7 @@ unsafe impl ReadOnlyWorldQuery for () {}
 
 /// `&T` as a query specifier (the read canon): yields `&T`, no change-tick
 /// bookkeeping — plain shared access to the component data.
+impl<T: Component> sealed::Sealed for &T {}
 unsafe impl<'a, T: Component> WorldQuery for &'a T {
     type Item<'w> = &'w T;
     type State = *const T;
@@ -641,6 +675,7 @@ impl<T: Component + 'static> WorldQuerySystemAccess for &T {
 /// `&mut T` as a query specifier (the write canon): yields [`Mut<T>`],
 /// stamping the change-tick on `DerefMut` — change detection is inherent to
 /// mutable access, there is no untracked mutable specifier.
+impl<T: Component> sealed::Sealed for &mut T {}
 unsafe impl<'a, T: Component> WorldQuery for &'a mut T {
     type Item<'w> = Mut<'w, T>;
     type State = WriteState<T>;
@@ -750,6 +785,7 @@ impl<T: Component + 'static> WorldQuerySystemAccess for &mut T {
 /// entity id as part of the item. After P1, `iter()`/the for-loop yield ONLY the
 /// item — entity is no longer forced; if you need it, request it explicitly (as
 /// in Bevy).
+impl sealed::Sealed for Entity {}
 unsafe impl WorldQuery for Entity {
     type Item<'w> = Entity;
     /// Pointer to the `Archetype::entities` array (valid as long as the world is
@@ -794,6 +830,7 @@ impl WorldQuerySystemAccess for Entity {
 /// Decided by archetype. A `T` the world has never registered matches nothing.
 pub struct With<T: Component>(std::marker::PhantomData<T>);
 
+impl<T: Component> sealed::Sealed for With<T> {}
 unsafe impl<T: Component> WorldQuery for With<T> {
     type Item<'w> = ();
     type State = ();
@@ -847,6 +884,7 @@ impl<T: Component + 'static> WorldQuerySystemAccess for With<T> {
 /// Decided by archetype. A `T` the world has never registered matches everything.
 pub struct Without<T: Component>(std::marker::PhantomData<T>);
 
+impl<T: Component> sealed::Sealed for Without<T> {}
 unsafe impl<T: Component> WorldQuery for Without<T> {
     type Item<'w> = ();
     type State = ();
@@ -919,6 +957,7 @@ pub struct Maybe<T: Component>(std::marker::PhantomData<T>);
 /// The per-archetype [`WorldQuery::State`] of [`Maybe`]: where `T`'s column is, if the archetype
 /// has one.
 #[derive(Clone, Copy)]
+#[doc(hidden)]
 pub struct MaybeState {
     data: *const u8,
     item_size: usize,
@@ -938,6 +977,7 @@ impl MaybeState {
     }
 }
 
+impl<T: Component> sealed::Sealed for Maybe<T> {}
 unsafe impl<T: Component> WorldQuery for Maybe<T> {
     type Item<'w> = Option<&'w T>;
     type State = MaybeState;
@@ -1029,6 +1069,7 @@ pub struct MaybeWrite<T: Component>(std::marker::PhantomData<T>);
 /// The per-archetype [`WorldQuery::State`] of [`MaybeWrite`]: where `T`'s column and its change
 /// ticks are, if the archetype has them.
 #[derive(Clone, Copy)]
+#[doc(hidden)]
 pub struct MaybeMutState {
     data: *mut u8,
     ticks: *mut Tick,
@@ -1061,6 +1102,7 @@ impl MaybeMutState {
     }
 }
 
+impl<T: Component> sealed::Sealed for MaybeWrite<T> {}
 unsafe impl<T: Component> WorldQuery for MaybeWrite<T> {
     type Item<'w> = Option<Mut<'w, T>>;
     type State = MaybeMutState;
@@ -1197,6 +1239,7 @@ pub struct Changed<T: Component>(std::marker::PhantomData<T>);
 /// The per-archetype [`WorldQuery::State`] of [`Changed`]: the change ticks of `T`'s column and
 /// the tick they are compared with.
 #[derive(Clone, Copy)]
+#[doc(hidden)]
 pub struct ChangedState {
     ticks: *const Tick,
     /// Block bounds of the column and how many of them are exact (as of the fetch).
@@ -1208,6 +1251,7 @@ pub struct ChangedState {
 unsafe impl Send for ChangedState {}
 unsafe impl Sync for ChangedState {}
 
+impl<T: Component> sealed::Sealed for Changed<T> {}
 unsafe impl<T: Component> WorldQuery for Changed<T> {
     type Item<'w> = ();
     type State = ChangedState;
@@ -1317,6 +1361,7 @@ pub struct Added<T: Component>(std::marker::PhantomData<T>);
 /// The per-archetype [`WorldQuery::State`] of [`Added`]: the added ticks of `T`'s column and the
 /// tick they are compared with.
 #[derive(Clone, Copy)]
+#[doc(hidden)]
 pub struct AddedState {
     added: *const Tick,
     blocks: *const crate::archetype::TickAggregate,
@@ -1327,6 +1372,7 @@ pub struct AddedState {
 unsafe impl Send for AddedState {}
 unsafe impl Sync for AddedState {}
 
+impl<T: Component> sealed::Sealed for Added<T> {}
 unsafe impl<T: Component> WorldQuery for Added<T> {
     type Item<'w> = ();
     type State = AddedState;
@@ -1444,6 +1490,7 @@ pub struct Or<T>(std::marker::PhantomData<T>);
 
 macro_rules! impl_or_query {
     ( $( ($F:ident, $idx:tt) ),+ ) => {
+        impl< $($F: WorldQuery),+ > sealed::Sealed for Or<( $($F,)+ )> {}
         unsafe impl< $($F: WorldQuery),+ > WorldQuery for Or<( $($F,)+ )> {
             type Item<'w> = ();
             /// Per-arch state of a branch: `Some(state)` — the branch matches
@@ -1644,6 +1691,7 @@ impl_or_query!(
 
 macro_rules! impl_world_query_tuple {
     ( $( ($Q:ident, $idx:tt) ),+ ) => {
+        impl< $($Q: WorldQuery),+ > sealed::Sealed for ( $($Q,)+ ) {}
         unsafe impl< $($Q: WorldQuery),+ > WorldQuery for ( $($Q,)+ ) {
             type Item<'w> = ( $($Q::Item<'w>,)+ );
             type State    = ( $($Q::State,)+ );
@@ -1780,6 +1828,7 @@ macro_rules! impl_world_query_tuple {
 
 // ── () — empty query (for AutoSystem without component access) ─
 
+impl sealed::Sealed for () {}
 unsafe impl WorldQuery for () {
     type Item<'w> = ();
     type State = ();

@@ -291,7 +291,7 @@ impl<'a> ColumnView<'a> {
 impl Column {
     /// An empty column for the component type `info` describes. It allocates nothing until the
     /// first row.
-    pub fn new(info: &ComponentInfo) -> Self {
+    pub(crate) fn new(info: &ComponentInfo) -> Self {
         Self {
             component_id: info.id,
             data: std::ptr::null_mut(),
@@ -494,7 +494,7 @@ impl Column {
     /// `row < self.len`, and no other reference to this row's change-tick may be
     /// live (interior mutation through `&self`).
     #[inline]
-    pub unsafe fn set_change_tick(&self, row: usize, tick: Tick) {
+    pub(crate) unsafe fn set_change_tick(&self, row: usize, tick: Tick) {
         debug_assert!(row < self.len);
         // The elements are `TickCell` (interior-mutable), so a `*mut Tick` cast
         // from the buffer base carries cell provenance — writing is legal (A2).
@@ -513,7 +513,7 @@ impl Column {
     /// # Safety
     /// `end <= self.len`; no other reference to these rows' ticks exists.
     #[inline]
-    pub unsafe fn stamp_range(&self, start: usize, end: usize, tick: Tick) {
+    pub(crate) unsafe fn stamp_range(&self, start: usize, end: usize, tick: Tick) {
         debug_assert!(end <= self.len);
         // Cell-interior provenance (see `set_change_tick`); the plain loop still
         // lowers to a vectorized fill.
@@ -535,7 +535,7 @@ impl Column {
     /// `row < self.len` (for ZST columns the returned pointer is a non-null
     /// dangling sentinel and must not be dereferenced). The pointer aliases
     /// column storage and is invalidated by `grow`/reallocation.
-    pub unsafe fn get_ptr(&self, row: usize) -> *mut u8 {
+    pub(crate) unsafe fn get_ptr(&self, row: usize) -> *mut u8 {
         if self.item_size == 0 {
             self.item_align as *mut u8
         } else {
@@ -544,7 +544,8 @@ impl Column {
     }
 
     /// # Safety
-    /// Same contract as [`get_ptr`](Self::get_ptr).
+    /// `row < self.len()`. For a zero-sized component the pointer is a dangling sentinel and must
+    /// not be dereferenced; any pointer is invalidated when the column grows.
     #[inline]
     pub unsafe fn get_raw_ptr(&self, row: usize) -> *const u8 {
         self.get_ptr(row)
@@ -562,7 +563,7 @@ impl Column {
     /// `row < self.len` and `T` must be the column's component type. Returns an
     /// exclusive reference — no other reference to the row may be live.
     #[inline]
-    pub unsafe fn get_mut<T>(&mut self, row: usize) -> &mut T {
+    pub(crate) unsafe fn get_mut<T>(&mut self, row: usize) -> &mut T {
         &mut *(self.get_ptr(row) as *mut T)
     }
 
@@ -576,7 +577,7 @@ impl Column {
     /// `src` must point to an initialized value of the column's component type
     /// (`item_size` bytes); ownership is moved into the column (the caller must
     /// not drop the source). Ignored for ZST columns.
-    pub unsafe fn push(&mut self, src: *const u8, tick: Tick) {
+    pub(crate) unsafe fn push(&mut self, src: *const u8, tick: Tick) {
         if self.len >= self.capacity {
             self.grow();
         }
@@ -634,26 +635,6 @@ impl Column {
         self.len += 1;
     }
 
-    /// Write a typed value into the column at the given row and increment `len`.
-    ///
-    /// Used by the [`#[derive(Bundle)]`](apex_macros::Bundle) derive macro to
-    /// write components into an archetype.
-    ///
-    /// # Safety
-    /// The caller guarantees that `T` matches `self.component_id`, and that
-    /// `row == self.len` (writes are always at the end of the column).
-    #[inline]
-    pub unsafe fn write_typed_at<T>(&mut self, value: T, row: usize, tick: Tick) {
-        debug_assert!(
-            row == self.len,
-            "write_typed_at: row {} != len {}",
-            row,
-            self.len
-        );
-        self.push(&value as *const T as *const u8, tick);
-        std::mem::forget(value);
-    }
-
     /// Write an element into an already existing row and update the tick.
     ///
     /// Does NOT drop the previous value — for rows whose contents were already
@@ -665,7 +646,7 @@ impl Column {
     /// component type (`item_size` bytes), whose ownership is moved in. The row's
     /// previous value is NOT dropped — the caller must ensure it was already
     /// moved out or is trivially droppable.
-    pub unsafe fn write_at(&mut self, row: usize, src: *const u8, tick: Tick) {
+    pub(crate) unsafe fn write_at(&mut self, row: usize, src: *const u8, tick: Tick) {
         if self.item_size > 0 {
             std::ptr::copy_nonoverlapping(src, self.get_ptr(row), self.item_size);
         }
@@ -685,7 +666,7 @@ impl Column {
     /// `row < self.len`; the row currently holds a live, initialized value of
     /// the column's component type (it is dropped here); `src` points to an
     /// initialized replacement value of that type, moved in.
-    pub unsafe fn replace_at(&mut self, row: usize, src: *const u8, tick: Tick) {
+    pub(crate) unsafe fn replace_at(&mut self, row: usize, src: *const u8, tick: Tick) {
         debug_assert!(row < self.len);
         (self.drop_fn)(self.get_ptr(row));
         self.write_at(row, src, tick);
@@ -713,7 +694,7 @@ impl Column {
 
     /// # Safety
     /// `row < self.len`. The removed value is dropped exactly once.
-    pub unsafe fn swap_remove_and_drop(&mut self, row: usize) {
+    pub(crate) unsafe fn swap_remove_and_drop(&mut self, row: usize) {
         debug_assert!(row < self.len);
         let last = self.len - 1;
         if !self.needs_drop {
@@ -753,7 +734,7 @@ impl Column {
     /// # Safety
     /// `row < self.len`. The removed value is NOT dropped — its ownership is
     /// considered moved out and the caller is responsible for it.
-    pub unsafe fn swap_remove_no_drop(&mut self, row: usize) {
+    pub(crate) unsafe fn swap_remove_no_drop(&mut self, row: usize) {
         debug_assert!(row < self.len);
         let last = self.len - 1;
         if row != last && self.item_size > 0 {
@@ -946,13 +927,13 @@ const NO_COLUMN: u16 = u16::MAX;
 /// all its entities stays allocated and is reused when the set appears again.
 pub struct Archetype {
     /// The archetype's id: its index in the world's archetype list.
-    pub id: ArchetypeId,
+    pub(crate) id: ArchetypeId,
     /// The component types of the archetype, sorted by id.
-    pub component_ids: SmallVec<[ComponentId; 8]>,
+    pub(crate) component_ids: SmallVec<[ComponentId; 8]>,
     /// One column per component type, in the order of [`component_ids`](Self::component_ids).
-    pub columns: Vec<Column>,
+    pub(crate) columns: Vec<Column>,
     /// The entity of every row, in row order.
-    pub entities: Vec<Entity>,
+    pub(crate) entities: Vec<Entity>,
     /// `ComponentId.0` -> its column, [`NO_COLUMN`] where the archetype has no such component;
     /// sized to the largest id present + 1, so an id past the end is absent too.
     ///
@@ -964,10 +945,10 @@ pub struct Archetype {
     column_of: Box<[u16]>,
     /// The archetype an entity moves to when the component is added: a cache the world fills
     /// on the first such move, so later ones do not search.
-    pub add_edges: FxHashMap<ComponentId, ArchetypeId>,
+    pub(crate) add_edges: FxHashMap<ComponentId, ArchetypeId>,
     /// The archetype an entity moves to when the component is removed; the same cache as
     /// [`add_edges`](Self::add_edges).
-    pub remove_edges: FxHashMap<ComponentId, ArchetypeId>,
+    pub(crate) remove_edges: FxHashMap<ComponentId, ArchetypeId>,
 }
 
 impl Archetype {
@@ -980,7 +961,7 @@ impl Archetype {
     /// # Panics
     ///
     /// If there are 65535 component types or more.
-    pub fn new(
+    pub(crate) fn new(
         id: ArchetypeId,
         component_ids: SmallVec<[ComponentId; 8]>,
         component_infos: &[&ComponentInfo],
@@ -1005,6 +986,19 @@ impl Archetype {
             add_edges: FxHashMap::default(),
             remove_edges: FxHashMap::default(),
         }
+    }
+
+    /// The archetype's id: its index in the world's archetype list.
+    #[inline]
+    pub fn id(&self) -> ArchetypeId {
+        self.id
+    }
+
+    /// The component types of the archetype, sorted by id; [`columns`](Self::columns) are in the
+    /// same order.
+    #[inline]
+    pub fn component_ids(&self) -> &[ComponentId] {
+        &self.component_ids
     }
 
     /// The number of entities (rows) in the archetype.
@@ -1037,22 +1031,9 @@ impl Archetype {
     /// `row < self.len` and `T` must be the component type registered under
     /// `component_id`. Returns a shared reference; no exclusive reference to the
     /// row may be live. `None` if the archetype lacks the component.
-    pub unsafe fn get_component<T>(&self, row: usize, component_id: ComponentId) -> Option<&T> {
+    pub(crate) unsafe fn get_component<T>(&self, row: usize, component_id: ComponentId) -> Option<&T> {
         let col_idx = self.column_index(component_id)?;
         Some(self.columns[col_idx].get::<T>(row))
-    }
-
-    /// # Safety
-    /// `row < self.len` and `T` must be the component type registered under
-    /// `component_id`. Returns an exclusive reference; no other reference to the
-    /// row may be live. `None` if the archetype lacks the component.
-    pub unsafe fn get_component_mut<T>(
-        &mut self,
-        row: usize,
-        component_id: ComponentId,
-    ) -> Option<&mut T> {
-        let col_idx = self.column_index(component_id)?;
-        Some(self.columns[col_idx].get_mut::<T>(row))
     }
 
     /// The change tick of one component in the given row (`None` if the
@@ -1063,20 +1044,6 @@ impl Archetype {
         Some(self.columns[col_idx].get_tick(row))
     }
 
-    /// Update the change tick for a component in the given row.
-    ///
-    /// Uses raw pointers for interior mutation through `&self`, which allows
-    /// updating the tick without `&mut self`.
-    ///
-    /// # Safety
-    /// - `row` must be < the column's len
-    /// - No other mutable reference to the column may exist
-    pub unsafe fn set_change_tick(&self, row: usize, component_id: ComponentId, tick: Tick) {
-        if let Some(col_idx) = self.column_index(component_id) {
-            self.columns[col_idx].set_change_tick(row, tick);
-        }
-    }
-
     /// Reserve a fresh entity row (columns are filled separately). Returns the
     /// new row index.
     ///
@@ -1084,7 +1051,7 @@ impl Archetype {
     /// The caller must initialise every column at the returned row (via
     /// [`write_component`](Self::write_component)) before the row is read, so the
     /// archetype's parallel `entities`/columns stay length-consistent.
-    pub unsafe fn allocate_row(&mut self, entity: Entity) -> usize {
+    pub(crate) unsafe fn allocate_row(&mut self, entity: Entity) -> usize {
         let row = self.entities.len();
         self.entities.push(entity);
         row
@@ -1095,7 +1062,7 @@ impl Archetype {
     /// under `component_id`, moved into the column; `row` is either `col.len`
     /// (append) or `< col.len` (overwrite of an already moved-out/trivial slot —
     /// the old value is NOT dropped). No-op if the archetype lacks the component.
-    pub unsafe fn write_component(
+    pub(crate) unsafe fn write_component(
         &mut self,
         row: usize,
         component_id: ComponentId,
@@ -1120,7 +1087,7 @@ impl Archetype {
     /// under `component_id`, moved in. For `row < col.len` the existing live
     /// value is dropped and replaced; for `row == col.len` it is appended.
     /// No-op if the archetype lacks the component.
-    pub unsafe fn write_or_replace_component(
+    pub(crate) unsafe fn write_or_replace_component(
         &mut self,
         row: usize,
         component_id: ComponentId,
@@ -1143,7 +1110,7 @@ impl Archetype {
     ///
     /// # Safety
     /// `row < self.len` and all columns share that length (row-consistent).
-    pub unsafe fn remove_row(&mut self, row: usize) -> Option<Entity> {
+    pub(crate) unsafe fn remove_row(&mut self, row: usize) -> Option<Entity> {
         let last = self.entities.len() - 1;
         for col in &mut self.columns {
             col.swap_remove_and_drop(row);
@@ -1176,47 +1143,6 @@ impl Archetype {
     pub fn entities(&self) -> &[Entity] {
         &self.entities
     }
-}
-
-/// Description of a single archetype chunk for chunk-level parallelism.
-///
-/// A range of rows `[start_row, start_row + len)` of one archetype, with the entities of those
-/// rows. It borrows the archetype's entity list and holds no pointer to the columns.
-pub struct ArchetypeChunk<'a> {
-    /// The entities of the chunk's rows.
-    pub entities: &'a [Entity],
-    /// The archetype the rows belong to.
-    pub arch_id: ArchetypeId,
-    /// Index of the start row within the archetype (for column_index lookup)
-    pub start_row: usize,
-    /// The number of rows in the chunk.
-    pub len: usize,
-}
-
-/// Split an archetype into fixed-size chunks.
-///
-/// Returns chunks of `chunk_size` rows in row order; the last may be smaller, and an empty
-/// archetype gives none.
-///
-/// # Panics
-///
-/// If `chunk_size` is 0.
-pub fn archetype_chunks(
-    arch: &Archetype,
-    chunk_size: usize,
-) -> impl Iterator<Item = ArchetypeChunk<'_>> {
-    let total = arch.entities.len();
-    let num_chunks = total.div_ceil(chunk_size);
-    (0..num_chunks).map(move |i| {
-        let start = i * chunk_size;
-        let end = (start + chunk_size).min(total);
-        ArchetypeChunk {
-            entities: &arch.entities[start..end],
-            arch_id: arch.id,
-            start_row: start,
-            len: end - start,
-        }
-    })
 }
 
 // ── Tests ────────────────────────────────────────────────────────
@@ -1673,39 +1599,6 @@ mod tests {
             arch.remove_edges.get(&ComponentId(0)),
             Some(&ArchetypeId(7))
         );
-    }
-
-    // ── ArchetypeChunk tests ──────────────────────────────────
-
-    #[test]
-    fn chunk_exact_size() {
-        let mut arch = make_arch(0, &[0]);
-        for i in 0..10 {
-            unsafe {
-                arch.allocate_row(make_entity(0, i));
-            }
-        }
-        let chunks: Vec<_> = archetype_chunks(&arch, 5).collect();
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].entities.len(), 5);
-        assert_eq!(chunks[0].start_row, 0);
-        assert_eq!(chunks[1].entities.len(), 5);
-        assert_eq!(chunks[1].start_row, 5);
-    }
-
-    #[test]
-    fn chunk_uneven() {
-        let mut arch = make_arch(0, &[0]);
-        for i in 0..7 {
-            unsafe {
-                arch.allocate_row(make_entity(0, i));
-            }
-        }
-        let chunks: Vec<_> = archetype_chunks(&arch, 3).collect();
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0].entities.len(), 3);
-        assert_eq!(chunks[1].entities.len(), 3);
-        assert_eq!(chunks[2].entities.len(), 1);
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //!
 //! Run: cargo run -p apex-bench --bin d8b_spike --release
 
-use apex_core::entity::EntityAllocator;
+use apex_core::World;
 use rayon::prelude::*;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -112,11 +112,11 @@ fn main() {
     // Contrast: the shared-atomic scheme is order-nondeterministic. Show that the
     // per-logical-position id assignment VARIES run to run (this is what D8b fixes).
     {
-        let alloc = EntityAllocator::new();
-        let rv = alloc.reserver();
+        let alloc = World::new();
+        let rv = alloc.entity_allocator().reserver();
         let a = run_shared_atomic_stage(&rv, &tasks);
-        let alloc2 = EntityAllocator::new();
-        let rv2 = alloc2.reserver();
+        let alloc2 = World::new();
+        let rv2 = alloc2.entity_allocator().reserver();
         let b = run_shared_atomic_stage(&rv2, &tasks);
         // Both are permutations of [0,total); but positionally they usually differ.
         let positional_same = a == b;
@@ -139,16 +139,16 @@ fn main() {
     }
     let block_ns = t0.elapsed().as_nanos() as f64 / PERF_ITERS as f64;
 
-    let alloc = EntityAllocator::new();
-    let rv = alloc.reserver();
+    let alloc = World::new();
+    let rv = alloc.entity_allocator().reserver();
     for _ in 0..20 {
         let _ = run_shared_atomic_stage(&rv, &tasks);
     }
     // fresh allocator each iter to avoid unbounded high_water growth skewing cache
     let t1 = Instant::now();
     for _ in 0..PERF_ITERS {
-        let alloc = EntityAllocator::new();
-        let rv = alloc.reserver();
+        let alloc = World::new();
+        let rv = alloc.entity_allocator().reserver();
         let r = run_shared_atomic_stage(&rv, &tasks);
         std::hint::black_box(&r);
     }

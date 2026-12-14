@@ -1438,36 +1438,6 @@ impl Scheduler {
         self
     }
 
-    /// Create an event pipeline for type E: an explicit order from the systems that send `E`
-    /// to the systems that read it, by registered name.
-    ///
-    /// # Example
-    /// ```ignore
-    /// sched.add_systems(StageLabel::Update, (physics, armor, health));
-    /// // physics sends Hit; armor reads Hit and sends Wound; health reads Wound
-    ///
-    /// Scheduler::event_pipeline::<Hit>()
-    ///     .produced_by("physics")
-    ///     .consumed_by("armor")
-    ///     .build(&mut sched);
-    /// Scheduler::event_pipeline::<Wound>()
-    ///     .produced_by("armor")
-    ///     .consumed_by("health")
-    ///     .build(&mut sched);
-    /// ```
-    pub fn event_pipeline<E: Send + Sync + 'static>() -> EventPipelineBuilder<E> {
-        EventPipelineBuilder::new()
-    }
-
-    /// Get a system's AccessDescriptor by its SystemId.
-    ///
-    /// Returns `None` if the system is not found or is a sequential system.
-    pub(crate) fn system_access(&self, id: SystemId) -> Option<&AccessDescriptor> {
-        self.system_indices
-            .get(&id)
-            .and_then(|&idx| self.systems.get(idx)?.kind.access())
-    }
-
     /// Populate `type_names` from the world's component registry and its resources, so
     /// `component_type_name()` names both. Filled again only when the world has more component
     /// types or resources than last time (two integer compares on the frame path); a type that

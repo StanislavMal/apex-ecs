@@ -1,9 +1,8 @@
-use rustc_hash::FxHashSet;
 use thunderdome::Index;
 
-use crate::{Graph, GraphError};
+use super::{Graph, GraphError};
 
-impl<N, W> Graph<N, W> {
+impl<N> Graph<N> {
     /// Returns `true` if a directed path leads from `from` to `to`.
     ///
     /// A node always reaches itself, so `has_path(a, a)` is `true` (even when `a` is not a live
@@ -150,106 +149,6 @@ impl<N, W> Graph<N, W> {
         }
     }
 
-    /// Returns the nodes reachable from `start`, `start` included, in breadth-first order.
-    ///
-    /// Returns an empty vector if `start` is not a live node.
-    pub fn bfs(&mut self, start: Index) -> Vec<Index> {
-        if self.nodes.get(start).is_none() {
-            return Vec::new();
-        }
-
-        let slot_cap = self.slot_capacity();
-
-        // Reuse the buffers from Graph
-        self.bfs_visited.clear();
-        self.bfs_visited.resize(slot_cap, false);
-        self.bfs_queue.clear();
-        let mut head = 0usize;
-
-        let start_slot = start.slot() as usize;
-        if start_slot < self.bfs_visited.len() {
-            self.bfs_visited[start_slot] = true;
-        }
-        self.bfs_queue.push(start);
-
-        let mut result = Vec::new();
-
-        while head < self.bfs_queue.len() {
-            let node = self.bfs_queue[head];
-            head += 1;
-            result.push(node);
-
-            let node_slot = node.slot() as usize;
-            if let Some(edges) = self.adjacency_out.get(node_slot) {
-                for &edge_idx in edges {
-                    let Some(edge) = self.edges.get(edge_idx) else {
-                        continue;
-                    };
-                    let succ = edge.to;
-                    if self.nodes.get(succ).is_none() {
-                        continue;
-                    }
-                    let succ_slot = succ.slot() as usize;
-                    if succ_slot < self.bfs_visited.len() && !self.bfs_visited[succ_slot] {
-                        self.bfs_visited[succ_slot] = true;
-                        self.bfs_queue.push(succ);
-                    }
-                }
-            }
-        }
-
-        result
-    }
-
-    /// Returns the nodes reachable from `start`, `start` included, in depth-first preorder.
-    ///
-    /// Successors are visited in the order of the node's outgoing edge list (the order the
-    /// edges were added, until an edge of that node is removed). The traversal is iterative, so
-    /// deep graphs do not overflow the stack. Returns an empty vector if `start` is not a
-    /// live node.
-    pub fn dfs(&mut self, start: Index) -> Vec<Index> {
-        if self.nodes.get(start).is_none() {
-            return Vec::new();
-        }
-
-        let slot_cap = self.slot_capacity();
-        self.dfs_visited.clear();
-        self.dfs_visited.resize(slot_cap, false);
-        self.dfs_stack.clear();
-        self.dfs_stack.push(start);
-
-        let mut result = Vec::new();
-
-        while let Some(node) = self.dfs_stack.pop() {
-            let slot = node.slot() as usize;
-            if slot >= self.dfs_visited.len() || self.dfs_visited[slot] {
-                continue;
-            }
-            self.dfs_visited[slot] = true;
-            result.push(node);
-
-            // To keep the order closer to recursive DFS,
-            // push successors in reverse order.
-            if let Some(edges) = self.adjacency_out.get(slot) {
-                for &edge_idx in edges.iter().rev() {
-                    let Some(edge) = self.edges.get(edge_idx) else {
-                        continue;
-                    };
-                    let succ = edge.to;
-                    if self.nodes.get(succ).is_none() {
-                        continue;
-                    }
-                    let succ_slot = succ.slot() as usize;
-                    if succ_slot < self.dfs_visited.len() && !self.dfs_visited[succ_slot] {
-                        self.dfs_stack.push(succ);
-                    }
-                }
-            }
-        }
-
-        result
-    }
-
     /// Groups the nodes into levels such that every edge points to a later level.
     ///
     /// Level 0 holds the nodes without incoming edges; every other node sits one level after
@@ -309,18 +208,6 @@ impl<N, W> Graph<N, W> {
             Ok(levels)
         }
     }
-
-    /// Returns `true` if the graph contains a cycle.
-    pub fn has_cycle(&mut self) -> bool {
-        self.topological_sort().is_err()
-    }
-
-    /// Returns the set of nodes reachable from `start`, `start` included.
-    ///
-    /// Empty if `start` is not a live node.
-    pub fn reachable_from(&mut self, start: Index) -> FxHashSet<Index> {
-        self.bfs(start).into_iter().collect()
-    }
 }
 
 #[cfg(test)]
@@ -330,12 +217,12 @@ mod tests {
 
     #[test]
     fn test_has_path_exists() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         let b = g.add_node("B");
         let c = g.add_node("C");
-        g.add_edge(a, b, ());
-        g.add_edge(b, c, ());
+        g.add_edge(a, b);
+        g.add_edge(b, c);
         assert!(g.has_path(a, c));
         assert!(g.has_path(a, b));
         assert!(!g.has_path(b, a));
@@ -344,14 +231,14 @@ mod tests {
 
     #[test]
     fn test_has_path_self_loop() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         assert!(g.has_path(a, a));
     }
 
     #[test]
     fn test_has_path_nonexistent_nodes() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         let b = g.add_node("B");
         // nodes exist but no edges
@@ -361,14 +248,14 @@ mod tests {
 
     #[test]
     fn test_topological_sort_chain() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         let b = g.add_node("B");
         let c = g.add_node("C");
 
         // A → B → C
-        g.add_edge(a, b, ());
-        g.add_edge(b, c, ());
+        g.add_edge(a, b);
+        g.add_edge(b, c);
 
         let sorted = g.topological_sort().unwrap();
         let pos: FxHashMap<Index, usize> = sorted
@@ -383,19 +270,19 @@ mod tests {
 
     #[test]
     fn test_cycle_detection() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         let b = g.add_node("B");
 
-        g.add_edge(a, b, ());
-        g.add_edge(b, a, ()); // cycle
+        g.add_edge(a, b);
+        g.add_edge(b, a); // cycle
 
-        assert!(g.has_cycle());
+        assert!(matches!(g.topological_sort(), Err(GraphError::CycleDetected)));
     }
 
     #[test]
     fn test_parallel_levels() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         let b = g.add_node("B");
         let c = g.add_node("C");
@@ -404,9 +291,9 @@ mod tests {
         // A → C
         // B → C
         // C → D
-        g.add_edge(a, c, ());
-        g.add_edge(b, c, ());
-        g.add_edge(c, d, ());
+        g.add_edge(a, c);
+        g.add_edge(b, c);
+        g.add_edge(c, d);
 
         let levels = g.parallel_levels().unwrap();
         assert_eq!(levels.len(), 3);
@@ -417,13 +304,13 @@ mod tests {
 
     #[test]
     fn toposort_after_node_removal_is_correct() {
-        let mut g: Graph<&str, ()> = Graph::new();
+        let mut g: Graph<&str> = Graph::new();
         let a = g.add_node("A");
         let b = g.add_node("B");
         let c = g.add_node("C");
 
-        g.add_edge(a, b, ());
-        g.add_edge(b, c, ());
+        g.add_edge(a, b);
+        g.add_edge(b, c);
 
         // Remove B: both edges should disappear, leaving A and C unconnected
         assert!(g.remove_node(b).is_some());

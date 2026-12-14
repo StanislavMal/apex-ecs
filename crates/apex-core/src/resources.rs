@@ -210,7 +210,7 @@ pub struct Resources {
 
 impl Resources {
     /// An empty store with no registrations.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             data: FxHashMap::default(),
             serde: FxHashMap::default(),

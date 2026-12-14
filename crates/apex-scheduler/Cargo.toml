@@ -9,7 +9,6 @@ default  = []
 
 [dependencies]
 apex-core  = { path = "../apex-core" }
-apex-graph = { path = "../apex-graph" }
 
 thunderdome.workspace = true
 rustc-hash.workspace  = true

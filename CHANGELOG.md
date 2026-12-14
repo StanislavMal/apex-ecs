@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Changed — публичный API сужен до первого выпуска (PUBLIC-SURFACE, 2026-12-14)
+
+- **Ломающее:** удалены `Scheduler::event_pipeline`/`EventPipelineBuilder` (порядок «отправители до
+  читателей» планировщик даёт сам; прочее — `.before()`/`.after()`), `World::as_parallel_world`/
+  `ParallelWorld`, `World::template_registry` (→ `World::has_template`), `archetype_chunks`, варианты
+  `ComponentSerdeError::FormatMismatch`, `SerializationError::DiffError`, `ScriptError::Watcher`.
+- **Ломающее:** крейт `apex-graph` стал частным модулем `apex-scheduler` (у него стояло
+  `publish = false`, а публикуемый планировщик от него зависел).
+- **Ломающее:** `WorldQuery` запечатан — реализуют только формы ядра; его методы скрыты из
+  документации. Поля `Archetype` частные — `id()`, `component_ids()`, `columns()`, `entities()`;
+  конструкторы и пишущие методы архетипа, колонки и `EntityAllocator` — внутренние. Модули
+  `apex-scripting` и `apex-hot-reload` частные, наружу — реэкспорты корня крейта.
+- Полный перечень с причинами — запись PUBLIC-SURFACE в `plans/TECH_DEBT.md`.
+
 ### Changed — старые руководства удалены, книга закрывает их темы (2026-12-14)
 
 - **Удалены** `Apex_ECS_Руководство_пользователя.md` и `crates/apex-scripting/Apex_Scripting_Руководство.md`

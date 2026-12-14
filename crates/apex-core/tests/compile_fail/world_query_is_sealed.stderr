@@ -1,0 +1,53 @@
+error[E0046]: not all trait items implemented, missing: `Item`, `State`, `ReadOnly`, `component_count`, `fill_ids`, `fill_cache_key`, `matches_archetype`, `fetch_state`, `fetch_item`
+ --> tests/compile_fail/world_query_is_sealed.rs:9:1
+  |
+9 | unsafe impl WorldQuery for MyShape {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `Item`, `State`, `ReadOnly`, `component_count`, `fill_ids`, `fill_cache_key`, `matches_archetype`, `fetch_state`, `fetch_item` in implementation
+  |
+  = help: implement the missing item: `type Item<'w> = /* Type */;`
+  = help: implement the missing item: `type State = /* Type */;`
+  = help: implement the missing item: `type ReadOnly = /* Type */;`
+  = help: implement the missing item: `fn component_count() -> usize { todo!() }`
+  = help: implement the missing item: `fn fill_ids(_: &apex_core::World, _: &mut SmallVec<[ComponentId; 8]>) { todo!() }`
+  = help: implement the missing item: `fn fill_cache_key(_: &apex_core::World, _: &mut SmallVec<[u64; 8]>) { todo!() }`
+  = help: implement the missing item: `fn matches_archetype(_: &Archetype, _: &[ComponentId]) -> bool { todo!() }`
+  = help: implement the missing item: `unsafe fn fetch_state(_: &Archetype, _: &[ComponentId], _: Tick, _: Tick) -> <Self as WorldQuery>::State { todo!() }`
+  = help: implement the missing item: `unsafe fn fetch_item<'w, const SCOPED: bool>(_: &mut <Self as WorldQuery>::State, _: usize) -> Option<<Self as WorldQuery>::Item<'w>> { todo!() }`
+
+error[E0277]: the trait bound `MyShape: query::sealed::Sealed` is not satisfied
+ --> tests/compile_fail/world_query_is_sealed.rs:9:28
+  |
+9 | unsafe impl WorldQuery for MyShape {}
+  |                            ^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `query::sealed::Sealed` is not implemented for `MyShape`
+ --> tests/compile_fail/world_query_is_sealed.rs:7:1
+  |
+7 | struct MyShape;
+  | ^^^^^^^^^^^^^^
+  = help: the following other types implement trait `query::sealed::Sealed`:
+            &T
+            &mut T
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+          and $N others
+note: required by a bound in `WorldQuery`
+ --> src/query.rs
+  |
+  | pub unsafe trait WorldQuery: Sized + sealed::Sealed {
+  |                                      ^^^^^^^^^^^^^^ required by this bound in `WorldQuery`
+  = note: `WorldQuery` is a "sealed trait", because to implement it you also need to implement `apex_core::query::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+  = help: the following types implement the trait:
+            &T
+            &mut T
+            apex_core::Entity
+            apex_core::With<T>
+            apex_core::Without<T>
+            apex_core::Maybe<T>
+            apex_core::MaybeWrite<T>
+            apex_core::Changed<T>
+          and $N others

@@ -57,7 +57,7 @@
 //! parameters that name a component (see [`TemplateParam::component_type_name`]) replace that
 //! component's value on the prefab's root entity.
 
-use crate::{entity::Entity, relations::ChildOf, world::World};
+use crate::{entity::Entity, world::World};
 use serde::Serialize;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -243,7 +243,7 @@ impl TemplateParams {
 /// 3. Spawn entities via [`World::spawn_template`] / [`World::spawn_template_with`], or from a
 ///    system via [`Commands::spawn_template`](crate::commands::Commands::spawn_template)
 ///
-/// `Send + Sync` is required for storage in `TemplateRegistry`
+/// `Send + Sync` is required for storage in the world
 /// (access from parallel systems).
 pub trait EntityTemplate: Send + Sync {
     /// Spawn an entity in the given world with the given parameters.
@@ -271,9 +271,8 @@ pub trait EntityTemplate: Send + Sync {
 /// lets us clone the template handle and release the registry borrow BEFORE
 /// calling `spawn` — otherwise a template that re-registers itself from its own
 /// `spawn` would free the `Box` out from under a live pointer (UAF, B4).
-/// Each template can be invoked by name via [`World::spawn_template_with`] (or
-/// [`TemplateRegistry::spawn_from_template`] on a registry of your own).
-pub struct TemplateRegistry {
+/// The world keeps one; each template is invoked by name via [`World::spawn_template_with`].
+pub(crate) struct TemplateRegistry {
     templates: HashMap<String, Arc<dyn EntityTemplate>>,
 }
 
@@ -290,25 +289,6 @@ impl TemplateRegistry {
         self.templates.insert(name.to_string(), Arc::new(template));
     }
 
-    /// Spawn an entity from a registered template.
-    ///
-    /// If the template returns `Some(parent)` from [`EntityTemplate::parent()`],
-    /// a `ChildOf(parent)` relation is automatically established after spawning.
-    pub fn spawn_from_template(
-        &self,
-        world: &mut World,
-        name: &str,
-        params: &TemplateParams,
-    ) -> Option<Entity> {
-        self.templates.get(name).map(|t| {
-            let entity = t.spawn(world, params);
-            if let Some(parent) = t.parent() {
-                world.add_relation(entity, ChildOf, parent);
-            }
-            entity
-        })
-    }
-
     /// Clone the template handle by name. The `Arc` clone detaches the template
     /// from the registry borrow, so the caller can hold `&mut World` during
     /// `spawn` without risk of UAF, even if the template re-registers itself (B4).
@@ -319,16 +299,6 @@ impl TemplateRegistry {
     /// Check whether a template is registered.
     pub fn has(&self, name: &str) -> bool {
         self.templates.contains_key(name)
-    }
-
-    /// The number of registered templates.
-    pub fn len(&self) -> usize {
-        self.templates.len()
-    }
-
-    /// Whether no template is registered.
-    pub fn is_empty(&self) -> bool {
-        self.templates.is_empty()
     }
 }
 
@@ -547,10 +517,9 @@ mod tests {
             },
         );
 
-        assert!(world.template_registry().has("a"));
-        assert!(world.template_registry().has("b"));
-        assert!(!world.template_registry().has("c"));
-        assert_eq!(world.template_registry().len(), 2);
+        assert!(world.has_template("a"));
+        assert!(world.has_template("b"));
+        assert!(!world.has_template("c"));
     }
 
     #[test]

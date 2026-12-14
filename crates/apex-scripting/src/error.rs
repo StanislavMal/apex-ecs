@@ -44,11 +44,6 @@ pub enum ScriptError {
         source: std::io::Error,
     },
 
-    /// A file watcher error. No function of this crate returns it at present: a watcher that cannot
-    /// be set up is logged as a warning.
-    #[error("File watcher error: {0}")]
-    Watcher(String),
-
     /// `load_scripts` was called on an engine made without a scripts directory
     /// (`ScriptEngine::new` rather than `ScriptEngine::with_dir`).
     #[error("Scripts directory is not set")]

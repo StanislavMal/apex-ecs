@@ -137,17 +137,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "apex-graph"
-version = "0.1.0"
-dependencies = [
- "log",
- "rustc-hash 2.1.2",
- "smallvec",
- "thiserror 2.0.18",
- "thunderdome",
-]
-
-[[package]]
 name = "apex-hot-reload"
 version = "0.1.0"
 dependencies = [
@@ -189,7 +178,6 @@ name = "apex-scheduler"
 version = "0.1.0"
 dependencies = [
  "apex-core",
- "apex-graph",
  "apex-macros",
  "log",
  "rayon",

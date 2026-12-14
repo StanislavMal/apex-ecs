@@ -76,7 +76,7 @@ impl FixedTime {
     /// Called by the scheduler before the FixedUpdate stage. When more than
     /// `max_steps_per_frame` steps are due, returns the cap and drops the rest of the time.
     /// Returns 0 when `dt` is not positive.
-    pub fn drain_steps(&mut self) -> usize {
+    pub(crate) fn drain_steps(&mut self) -> usize {
         if self.dt <= 0.0 {
             return 0;
         }

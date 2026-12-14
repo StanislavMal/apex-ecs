@@ -60,15 +60,14 @@
 //! and events from a script are deferred, like `Commands`, and applied after the stage.
 #![warn(missing_docs)]
 
-pub mod context;
-pub mod error;
-pub mod iterators;
-pub mod lua_api;
-pub mod reflect;
-pub mod registrar;
-pub mod script_engine;
+mod context;
+mod error;
+mod iterators;
+mod lua_api;
+mod reflect;
+mod registrar;
+mod script_engine;
 
-pub use context::ScriptContext;
 pub use error::ScriptError;
 pub use registrar::{ScriptVm, ScriptableRegistrar};
 pub use script_engine::ScriptEngine;
