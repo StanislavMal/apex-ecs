@@ -173,7 +173,7 @@ impl ScriptEngine {
 
         // Standard libraries
         for name in &["math", "string", "table", "ipairs", "pairs", "next",
-                      "select", "tonumber", "tostring", "type", "unpack", "assert",
+                      "select", "tonumber", "tostring", "type", "assert",
                       "error", "pcall"] {
             if let Ok(val) = self.lua.globals().get::<mlua::Value>(*name) {
                 env.set(*name, val)?;
@@ -202,6 +202,35 @@ impl ScriptEngine {
     }
 
     // ── Component registration ─────────────────────────────────
+
+    /// Makes component `T` reachable from scripts through its JSON form: `get_component(e, "T")`
+    /// reads it as a table, `set_component(e, "T", fields)` changes the fields given, and a
+    /// system declares it in its query (`"Read:T"`, `"Write:T"`) like a scriptable component.
+    ///
+    /// This is the way for a type that cannot derive `Scriptable` - one from another crate, say.
+    /// `query` does not give such a component: there is no Lua form of it to iterate over. `T`
+    /// must already be registered in `world` with its JSON form (`register_component_serde_json`);
+    /// if it is not, a warning is logged and nothing is registered.
+    /// [`WorldScriptingExt::register_scriptable_json`](crate::WorldScriptingExt::register_scriptable_json)
+    /// registers in the world and here at once.
+    pub fn register_component_json<T: apex_core::component::Component>(&mut self, world: &World) {
+        let full = std::any::type_name::<T>();
+        let registered = world.registry().get_id::<T>().filter(|&id| {
+            world.registry().get_info(id)
+                .is_some_and(|info| info.serde_as(apex_core::PayloadKind::Text).is_some())
+        });
+        let Some(id) = registered else {
+            log::warn!(
+                "ScriptEngine::register_component_json: {full} has no JSON form in the world - call world.register_component_serde_json::<{full}>() first"
+            );
+            return;
+        };
+        let name = full.split('<').next().unwrap_or(full).rsplit("::").next().unwrap_or(full);
+        self.ctx.borrow_mut().json_bindings.insert(
+            name.to_string(),
+            crate::context::JsonBinding { id, type_id: std::any::TypeId::of::<T>() },
+        );
+    }
 
     /// Makes component `T` available to scripts: `query` and `commit` reach it, `spawn_entity` takes
     /// it, and its constructor (`Position.new(...)`) is defined.
@@ -645,7 +674,7 @@ impl ScriptEngine {
             // Translate the query into scheduler access + declared component ids.
             let access = {
                 let ctx = self.ctx.borrow();
-                crate::registrar::descs_to_access(&ctx.bindings, &decl.descs)
+                crate::registrar::descs_to_access(&ctx.bindings, &ctx.json_bindings, &decl.descs)
             };
             if !access.unresolved.is_empty() {
                 log::error!(

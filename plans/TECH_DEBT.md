@@ -42,10 +42,15 @@ major). Кандидаты, с причиной:
 - **Планировщик и граф:** `RunCondition` (без пользователей), `SystemFn`, `Stage::new`,
   `FixedTime::drain_steps`, `Graph::compute_topological_sort`; весь `apex-graph` (единственный
   пользователь — планировщик; наружу торчит `thunderdome::Index` без реэкспорта).
+  `EventPipelineBuilder` (`Scheduler::event_pipeline`, найдено при Д.9): «отправители до читателей»
+  планировщик и так даёт автоматически (`enable_event_ordering`, по умолчанию вкл.), а читателей одного
+  события конвейер между собой не упорядочивает — остаётся только порядок нескольких отправителей, то
+  есть `.before/.after`. Пользователей вне собственных тестов нет — кандидат на удаление.
 - **Скрипты и горячая загрузка:** `ScriptContext` и его методы, `ComponentBinding` (с `unsafe fn`
   указателями), `SpawnRequest`, `ResourceBinding`, `EventBinding`, `DeferredWorldOp`, разбор
   `iterators::{QueryMode, QueryDesc, parse_query_descs}`, `lua_api::register_globals`, пустой публичный
-  модуль `reflect`; `JsonConfigLoader` и `FileChange` публичны, но не реэкспортированы.
+  модуль `reflect`; `JsonConfigLoader` и `FileChange` публичны, но не реэкспортированы;
+  `TemplateRegistry` (у мира свой, частный; отдельный реестр ни одна часть API не принимает).
 - **Варианты ошибок, которые никто не создаёт:** `ComponentSerdeError::FormatMismatch`,
   `SerializationError::DiffError`, `ScriptError::Watcher` — описаны как «сейчас не возвращается»;
   убрать или начать возвращать.

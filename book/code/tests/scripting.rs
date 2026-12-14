@@ -1,6 +1,7 @@
 //! The code of the chapter "Scripting with Lua" (`book/src/scripting.md`).
 //! Every claim the chapter makes about behaviour is an `assert` here.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -349,6 +350,143 @@ fn shapes_in_lua() -> Result<(), ScriptError> {
     world.query::<&Position>().for_each(|_, p| spawned.push(p.clone()));
     assert_eq!(spawned, vec![Position { x: 3.0, y: 4.0 }]);
     // ANCHOR_END: shapes_run
+    Ok(())
+}
+
+// ANCHOR: collections
+#[derive(Component, Scriptable, Clone, Debug, PartialEq)]
+struct Cargo {
+    items: Vec<String>,            // an array: items[1] is the first
+    weights: HashMap<String, f32>, // a table keyed by name
+}
+// ANCHOR_END: collections
+
+#[test]
+fn collections_in_lua() -> Result<(), ScriptError> {
+    let (mut world, mut engine) = setup();
+    world.register_scriptable::<Cargo>(&mut engine);
+    // ANCHOR: collections_run
+    let ship = world.spawn(Cargo {
+        items: vec!["rope".to_string()],
+        weights: HashMap::from([("rope".to_string(), 2.5)]),
+    });
+    engine.load_script_str(
+        "load",
+        r#"
+        system{ name = "load", query = {"Write:Cargo"}, fn = function()
+            for e in query({"Write:Cargo"}) do
+                local items = e.cargo.items
+                items[#items + 1] = "lamp"
+                e.cargo.weights.lamp = e.cargo.weights.rope / 2
+                commit(e)
+            end
+        end }
+        "#,
+    )?;
+    let mut scheduler = Scheduler::new();
+    engine.register_systems(&mut scheduler);
+    scheduler.run(&mut world);
+
+    let cargo = world.get::<Cargo>(ship).unwrap();
+    assert_eq!(cargo.items, vec!["rope", "lamp"]);
+    assert_eq!(cargo.weights["lamp"], 1.25);
+    // ANCHOR_END: collections_run
+    Ok(())
+}
+
+#[derive(Scriptable, Clone, Debug, PartialEq, Default)]
+struct Note {
+    text: String,
+} // a resource
+
+#[test]
+fn looking_around() -> Result<(), ScriptError> {
+    let (mut world, mut engine) = setup();
+    world.register_scriptable_resource::<Note>(&mut engine);
+    // ANCHOR: looking_around
+    world.insert_resource(Score { value: 7 });
+    world.insert_resource(Note::default());
+    world.spawn(Position { x: 0.0, y: 0.0 });
+    world.spawn(Position { x: 1.0, y: 0.0 });
+    engine.load_script_str(
+        "census",
+        r#"
+        system{ name = "census", query = {}, fn = function()
+            local score = read_resource("Score") -- a copy; nil if there is none
+            score.value = score.value + entity_count()
+            write_resource("Score", score)
+            write_resource("Note", { text = inspect(score) }) -- inspect: any value as text
+        end }
+        "#,
+    )?;
+    let mut scheduler = Scheduler::new();
+    engine.register_systems(&mut scheduler);
+    scheduler.run(&mut world);
+
+    assert_eq!(world.resource::<Score>().value, 9);
+    assert_eq!(world.resource::<Note>().text, "{\n  value = 9\n}");
+    // ANCHOR_END: looking_around
+    Ok(())
+}
+
+#[test]
+fn a_script_reaches_only_its_api() -> Result<(), ScriptError> {
+    let (mut world, mut engine) = setup();
+    // ANCHOR: sandbox
+    world.insert_resource(Score { value: 0 });
+    engine.load_script_str(
+        "probe",
+        r#"
+        system{ name = "probe", query = {}, fn = function()
+            local closed = io == nil and os == nil and require == nil and load == nil
+                and dofile == nil and setmetatable == nil and debug == nil
+            local open = math ~= nil and string ~= nil and table ~= nil and pcall ~= nil
+            write_resource("Score", { value = (closed and open) and 1 or 0 })
+        end }
+        "#,
+    )?;
+    let mut scheduler = Scheduler::new();
+    engine.register_systems(&mut scheduler);
+    scheduler.run(&mut world);
+    assert_eq!(world.resource::<Score>().value, 1);
+    // ANCHOR_END: sandbox
+    Ok(())
+}
+
+// ANCHOR: json_type
+#[derive(Component, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Armor {
+    plates: u32,
+    rating: f32,
+} // serde only: no Scriptable
+// ANCHOR_END: json_type
+
+#[test]
+fn components_reached_through_json() -> Result<(), ScriptError> {
+    let (mut world, mut engine) = setup();
+    // ANCHOR: json
+    world.register_scriptable_json::<Armor>(&mut engine);
+    let knight = world.spawn((Position { x: 0.0, y: 0.0 }, Armor { plates: 3, rating: 0.5 }));
+    engine.load_script_str(
+        "smith",
+        r#"
+        system{ name = "smith", query = {"Read:Position", "Write:Armor"}, fn = function()
+            for e in query({"Read:Position"}) do
+                local armor = get_component(e.entity, "Armor") -- a table, or nil
+                if armor and armor.plates < 4 then
+                    set_component(e.entity, "Armor", { plates = armor.plates + 1 })
+                end
+            end
+        end }
+        "#,
+    )?;
+    let mut scheduler = Scheduler::new();
+    engine.register_systems(&mut scheduler);
+    scheduler.run(&mut world);
+
+    // only the field given changed; the write is deferred like the other effects
+    assert_eq!(world.get::<Armor>(knight), Some(&Armor { plates: 4, rating: 0.5 }));
+    // ANCHOR_END: json
     Ok(())
 }
 

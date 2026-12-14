@@ -1314,7 +1314,7 @@ pub struct Scheduler {
     /// record/replay / rollback-netcode primitive Bevy does not provide. Because the
     /// blocks are seeded regardless of the SEQ/PAR path the cost-model picks, id
     /// assignment is path-independent (timing does not perturb ids). Default false;
-    /// see the guarantee boundary (steady-state / no-frame-1-overflow) in the guide.
+    /// see `Scheduler::set_deterministic_spawn` for where the guarantee ends.
     deterministic_spawn: bool,
     /// D8b: per-system observed spawn count (ids drawn from its block last stage),
     /// for adaptive block sizing (next = observed*2, clamped). Persists across

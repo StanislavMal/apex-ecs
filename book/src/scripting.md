@@ -148,6 +148,45 @@ constants - `Stance.Running`:
 {{#include ../code/tests/scripting.rs:shapes_run}}
 ```
 
+A `Vec` is a Lua array, so its first element is `[1]`, and a `HashMap` with `String` keys is a table
+keyed by name. Changes to either go back with `commit`, as any other field does:
+
+```rust
+{{#include ../code/tests/scripting.rs:collections}}
+```
+
+```rust
+{{#include ../code/tests/scripting.rs:collections_run}}
+```
+
+## Looking around
+
+`entity_count()` is the number of entities in the world. `read_resource("Name")` returns a copy of
+a resource as a table, or `nil` when there is none; change the copy and `write_resource` it back.
+`inspect(value)` turns any Lua value into readable text, fields sorted by name - for a log line
+while you work on a script:
+
+```rust
+{{#include ../code/tests/scripting.rs:looking_around}}
+```
+
+## Components without `Scriptable`
+
+A type that cannot derive `Scriptable` - one from another crate, say - can still be reached through
+its serde form. `register_scriptable_json` registers it; a system declares it in its query like any
+other component, `get_component(entity, "Name")` reads it as a table, and
+`set_component(entity, "Name", fields)` changes only the fields it is given. The write is deferred,
+as the other effects are. `query` does not give such a component - there is no Lua form of it to
+iterate over - so iterate over something else and ask for it by entity:
+
+```rust
+{{#include ../code/tests/scripting.rs:json_type}}
+```
+
+```rust
+{{#include ../code/tests/scripting.rs:json}}
+```
+
 ## Errors
 
 A script that does not compile is refused when it is loaded. A Lua system that fails at run time
@@ -182,6 +221,36 @@ every frame is also fine:
 ```rust
 {{#include ../code/tests/scripting.rs:register_every_frame}}
 ```
+
+## What a script can reach
+
+A script runs in an environment of its own. It has Lua's `math`, `string` and `table`, the basic
+functions (`pairs`, `ipairs`, `tostring`, `pcall` and the like) and the functions of this chapter -
+nothing else. There is no `io`, `os`, `require`, `load` or `debug`, so a script cannot read files,
+start programs or load code, and no `setmetatable`:
+
+```rust
+{{#include ../code/tests/scripting.rs:sandbox}}
+```
+
+## The functions at a glance
+
+| Function | What it does |
+|---|---|
+| `system{ name, query, fn }` | Declares a system (see *Lua systems*) |
+| `query(descriptors)` | Iterates over the entities that match, with the components asked for |
+| `commit(e)` | Writes the changed components of `e` back |
+| `spawn_entity(components)` | Spawns an entity after the stage |
+| `despawn(entity)` | Despawns an entity after the stage |
+| `read_resource(name)` | A copy of a resource, or `nil` |
+| `write_resource(name, value)` | Replaces a resource after the stage |
+| `emit_event(name, value)` | Sends an event, readable after the stage |
+| `get_component(entity, name)` | A component through its serde form, or `nil` |
+| `set_component(entity, name, fields)` | Changes the given fields of a component after the stage |
+| `delta_time()` | The frame's delta time |
+| `entity_count()` | The number of entities |
+| `inspect(value)` | Any value as readable text |
+| `print(...)`, `log(...)`, `log_debug`, `log_warn`, `log_error` | Write to the log |
 
 ## One function for the whole script
 

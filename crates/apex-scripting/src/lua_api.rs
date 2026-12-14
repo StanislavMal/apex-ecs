@@ -230,8 +230,9 @@ fn register_resource_api(lua: &mlua::Lua) -> mlua::Result<()> {
 /// entity_id, name, partial_table)` — deferred PARTIAL write (only the fields
 /// to change, deep-merged; the editor `edit_setComponent` semantics). `name`
 /// is the full type name or its unambiguous last segment. Requires the
-/// component to be registered with `register_component_serde_json`; no
-/// per-type `Scriptable` binding is needed.
+/// component's JSON form in the world (`register_component_serde_json`); a script
+/// system reaches it when its query declares it, which needs the component
+/// registered for scripts - `register_scriptable_json`, or `Scriptable`.
 fn register_component_serde_api(lua: &mlua::Lua) -> mlua::Result<()> {
     lua.globals().set("get_component", lua.create_function(
         |lua, (entity_id, name): (mlua::Value, String)| {
@@ -347,12 +348,22 @@ fn inspect_value(val: &mlua::Value, depth: usize) -> String {
                     parts.push(inspect_value(&v, depth + 1));
                 }
             }
-            // Hash part (string keys)
-            for (k, v) in t.clone().pairs::<String, mlua::Value>().flatten() {
-                if k == "_meta" { continue; }
-                let val_str = inspect_value(&v, depth + 1);
-                parts.push(format!("{} = {}", k, val_str));
+            // Hash part: every other key, sorted, so one table always prints the same text.
+            let mut fields: Vec<(String, String)> = Vec::new();
+            for (k, v) in t.clone().pairs::<mlua::Value, mlua::Value>().flatten() {
+                let key = match &k {
+                    mlua::Value::Integer(i) if *i >= 1 && (*i as usize) <= len => continue,
+                    mlua::Value::String(s) => {
+                        let s = s.to_string_lossy();
+                        if s == "_meta" { continue; }
+                        s.to_string()
+                    }
+                    other => format!("[{}]", inspect_value(other, depth + 1)),
+                };
+                fields.push((key, inspect_value(&v, depth + 1)));
             }
+            fields.sort();
+            parts.extend(fields.into_iter().map(|(k, v)| format!("{k} = {v}")));
 
             if parts.is_empty() {
                 "{}".to_string()
@@ -367,7 +378,7 @@ fn inspect_value(val: &mlua::Value, depth: usize) -> String {
                 format!("{{\n{}\n{}}}", inner, "  ".repeat(depth))
             }
         }
-        _ => "<userdata>".to_string(),
+        other => format!("<{}>", other.type_name()),
     }
 }
 
@@ -391,5 +402,20 @@ mod tests {
         assert!(print_line(&tostring, table).unwrap().starts_with("table: "));
 
         assert_eq!(print_line(&tostring, mlua::Variadic::new()).unwrap(), "");
+    }
+
+    /// `inspect` prints the fields of a table sorted by key, keys of any type, and names what it
+    /// cannot print by its Lua type.
+    #[test]
+    fn inspect_prints_a_table_the_same_way_every_time() {
+        let lua = mlua::Lua::new();
+        let table: mlua::Value = lua
+            .load(r#"return { zeta = 1, alpha = 2, [10] = "ten", [true] = 0, f = print, "first" }"#)
+            .eval()
+            .unwrap();
+        let expected = "{\n  \"first\",\n  [10] = \"ten\",\n  [true] = 0,\n  alpha = 2,\n  f = <function>,\n  zeta = 1\n}";
+        for _ in 0..8 {
+            assert_eq!(inspect_value(&table, 0), expected);
+        }
     }
 }

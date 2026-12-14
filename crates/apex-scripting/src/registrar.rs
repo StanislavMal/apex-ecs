@@ -165,6 +165,7 @@ pub(crate) struct ScriptAccess {
 /// concurrently with a conflicting one (a data race).
 pub(crate) fn descs_to_access(
     bindings: &HashMap<&'static str, ComponentBinding>,
+    json_bindings: &HashMap<String, crate::context::JsonBinding>,
     descs: &[QueryDesc],
 ) -> ScriptAccess {
     let mut descriptor = AccessDescriptor::new();
@@ -187,29 +188,41 @@ pub(crate) fn descs_to_access(
         if matches!(desc.mode, QueryMode::With | QueryMode::Without) {
             continue;
         }
-        let binding = match bindings.get(desc.type_name.as_str()) {
-            Some(b) => b,
-            None => {
-                unresolved.push(desc.type_name.clone());
-                continue;
-            }
+        let (type_id, id) = match bindings.get(desc.type_name.as_str()) {
+            Some(b) => (b.type_id, b.id),
+            // A component reached through its JSON form is declared for `get_component` and
+            // `set_component`; `query` has no Lua form of it to filter on its changes.
+            None => match json_bindings.get(desc.type_name.as_str()) {
+                Some(j) if matches!(desc.mode, QueryMode::Read | QueryMode::Write) => (j.type_id, j.id),
+                Some(_) => {
+                    unresolved.push(format!(
+                        "{} (reached through JSON: only Read and Write declare it)",
+                        desc.type_name
+                    ));
+                    continue;
+                }
+                None => {
+                    unresolved.push(desc.type_name.clone());
+                    continue;
+                }
+            },
         };
         match desc.mode {
             QueryMode::Write => {
-                if !descriptor.writes.contains(&binding.type_id) {
-                    descriptor.writes.push(binding.type_id);
+                if !descriptor.writes.contains(&type_id) {
+                    descriptor.writes.push(type_id);
                 }
-                if !write_ids.contains(&binding.id) {
-                    write_ids.push(binding.id);
+                if !write_ids.contains(&id) {
+                    write_ids.push(id);
                 }
             }
             // Read + the reactive filters read the component's data / change ticks.
             QueryMode::Read | QueryMode::Changed | QueryMode::Added => {
-                if !descriptor.reads.contains(&binding.type_id) {
-                    descriptor.reads.push(binding.type_id);
+                if !descriptor.reads.contains(&type_id) {
+                    descriptor.reads.push(type_id);
                 }
-                if !read_ids.contains(&binding.id) {
-                    read_ids.push(binding.id);
+                if !read_ids.contains(&id) {
+                    read_ids.push(id);
                 }
             }
             QueryMode::With | QueryMode::Without => unreachable!("filtered above"),
@@ -272,6 +285,7 @@ mod access_tests {
         let b = bindings();
         let sa = descs_to_access(
             &b,
+            &HashMap::new(),
             &descs(&["Write:Position", "Read:Velocity", "With:Player", "Changed:Position"]),
         );
 
@@ -295,8 +309,8 @@ mod access_tests {
     #[test]
     fn two_script_systems_conflict_on_vm_token() {
         let b = bindings();
-        let a = descs_to_access(&b, &descs(&["Write:Position"]));
-        let c = descs_to_access(&b, &descs(&["Write:Velocity"]));
+        let a = descs_to_access(&b, &HashMap::new(), &descs(&["Write:Position"]));
+        let c = descs_to_access(&b, &HashMap::new(), &descs(&["Write:Velocity"]));
         assert!(
             a.descriptor.conflicts_with(&c.descriptor),
             "disjoint component access, but the shared ScriptVm write serializes them"
@@ -308,7 +322,7 @@ mod access_tests {
     #[test]
     fn script_access_conflicts_with_rust_by_typeid() {
         let b = bindings();
-        let script = descs_to_access(&b, &descs(&["Write:Position"]));
+        let script = descs_to_access(&b, &HashMap::new(), &descs(&["Write:Position"]));
 
         let rust_pos = apex_core::access_desc!(write<Position>);
         let rust_vel = apex_core::access_desc!(write<Velocity>);
@@ -321,7 +335,33 @@ mod access_tests {
     #[test]
     fn missing_binding_is_reported_unresolved() {
         let b = bindings();
-        let sa = descs_to_access(&b, &descs(&["Write:Position", "Read:Ghost"]));
+        let sa = descs_to_access(&b, &HashMap::new(), &descs(&["Write:Position", "Read:Ghost"]));
         assert_eq!(sa.unresolved, vec!["Ghost".to_string()]);
+    }
+
+    /// A component reached through its JSON form is declared by `Read` and `Write`, as a
+    /// scriptable one is; `Changed` and `Added` cannot declare it - `query` has no Lua form of it
+    /// to filter - and stay unresolved, so the system is refused.
+    #[test]
+    fn a_json_component_is_declared_by_read_and_write() {
+        struct Armor;
+        let mut json = HashMap::new();
+        json.insert(
+            "Armor".to_string(),
+            crate::context::JsonBinding { id: ComponentId(9), type_id: TypeId::of::<Armor>() },
+        );
+        let b = bindings();
+
+        let sa = descs_to_access(&b, &json, &descs(&["Read:Position", "Write:Armor"]));
+        assert!(sa.unresolved.is_empty());
+        assert!(sa.descriptor.writes.contains(&TypeId::of::<Armor>()));
+        assert_eq!(sa.write_ids, vec![ComponentId(9)]);
+
+        let sa = descs_to_access(&b, &json, &descs(&["Read:Armor"]));
+        assert_eq!(sa.read_ids, vec![ComponentId(9)]);
+
+        let sa = descs_to_access(&b, &json, &descs(&["Changed:Armor"]));
+        assert_eq!(sa.unresolved.len(), 1);
+        assert!(sa.unresolved[0].starts_with("Armor (reached through JSON"));
     }
 }

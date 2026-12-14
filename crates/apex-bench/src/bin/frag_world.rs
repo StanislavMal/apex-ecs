@@ -13,7 +13,7 @@
 //!   4. random `get_mut` over all entities;
 //!   5. "extract-like" cycle: 18 Query::new + full iterations (proxy for the MAIN commit).
 //!
-//! Before/after numbers are recorded in CORE_REFACTORING.md and §14.7 of the guide.
+//! Before/after numbers are recorded in plans/archive/CORE_REFACTORING.md.
 //! Regression guard: a >20% drop on this bench is a merge blocker.
 //!
 //! Run: `cargo run --release -p apex-bench --bin frag_world`

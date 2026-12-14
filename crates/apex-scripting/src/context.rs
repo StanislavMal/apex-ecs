@@ -90,6 +90,16 @@ pub struct ComponentBinding {
     pub write: unsafe fn(*mut u8, &mlua::Value) -> bool,
 }
 
+/// A component that scripts reach through its JSON form: what a system's query needs to declare
+/// it to the scheduler.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JsonBinding {
+    /// The component's id in the world.
+    pub id: ComponentId,
+    /// The component's `TypeId`, for the scheduler's access.
+    pub type_id: std::any::TypeId,
+}
+
 // ── SpawnRequest ───────────────────────────────────────────────
 
 /// A request to create an entity, formed from a script.
@@ -130,6 +140,10 @@ pub struct ScriptContext {
 
     /// Registry of components accessible from scripts: name → binding
     pub(crate) bindings: HashMap<&'static str, ComponentBinding>,
+
+    /// Components that scripts reach through their JSON form (`get_component` /
+    /// `set_component`): name → (id, type). A system may declare them in its query.
+    pub(crate) json_bindings: HashMap<String, JsonBinding>,
 
     /// Registry of resources accessible from scripts: name → binding
     pub(crate) resource_bindings: HashMap<&'static str, ResourceBinding>,
@@ -194,6 +208,7 @@ impl ScriptContext {
             deferred_spawns:         Vec::new(),
             spawn_appliers:          HashMap::new(),
             bindings:                HashMap::new(),
+            json_bindings:           HashMap::new(),
             resource_bindings:       HashMap::new(),
             event_bindings:          HashMap::new(),
             deferred_resource_writes: Vec::new(),

@@ -28,6 +28,7 @@
 # Beyond the basics
 
 - [Relations and hierarchies](relations.md)
+- [Entity templates](templates.md)
 - [Serialization](serialization.md)
 - [Isolated worlds](isolated-worlds.md)
 - [Hot reload](hot-reload.md)

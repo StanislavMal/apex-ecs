@@ -1,6 +1,6 @@
-//! W3-2 — events under load (plans/CORE_REFACTORING.md §8, apex-engine).
+//! W3-2 — events under load (plans/archive/CORE_REFACTORING.md §8, apex-engine).
 //!
-//! The guide benches measured single-type throughput on a clean world. Here it is
+//! The criterion benches measure single-type throughput on a clean world. Here it is
 //! the "engine under load" profile:
 //!   1. send: 100k small events of a single type (baseline of the pending path);
 //!   2. flush_all with 64 REGISTERED types, of which 2 are active

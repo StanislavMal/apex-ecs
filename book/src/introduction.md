@@ -21,8 +21,8 @@ games, simulations and editors:
 
 [Quick start](quick-start.md) builds a world, a system and a schedule in a few lines. The chapters
 after it explain one idea each: the data model, queries, systems and the scheduler, then relations,
-isolated worlds, serialization, hot reload and scripting. The last part covers performance and
-what changes if you know Bevy.
+entity templates, serialization, isolated worlds, hot reload and scripting. The last part covers
+performance and what changes if you know Bevy.
 
 Every code example in this book is part of a test in the repository (`book/code`). The tests are
 compiled and run with the rest of the library, so an example that stopped matching the API would

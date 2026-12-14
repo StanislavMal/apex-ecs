@@ -114,6 +114,13 @@ pub trait WorldScriptingExt {
     fn register_scriptable_event<T>(&mut self, engine: &mut ScriptEngine)
     where
         T: ScriptableRegistrar + Send + Sync + 'static;
+
+    /// Registers component `T` in the world with its JSON form, then for scripts in `engine`
+    /// through that form ([`ScriptEngine::register_component_json`]): `get_component` and
+    /// `set_component` reach it, and a system may declare it in its query.
+    fn register_scriptable_json<T>(&mut self, engine: &mut ScriptEngine)
+    where
+        T: apex_core::component::Serializable;
 }
 
 impl WorldScriptingExt for World {
@@ -130,6 +137,14 @@ impl WorldScriptingExt for World {
         T: ScriptableRegistrar + Send + Sync + 'static,
     {
         engine.register_resource::<T>();
+    }
+
+    fn register_scriptable_json<T>(&mut self, engine: &mut ScriptEngine)
+    where
+        T: apex_core::component::Serializable,
+    {
+        self.register_component_serde_json::<T>();
+        engine.register_component_json::<T>(self);
     }
 
     fn register_scriptable_event<T>(&mut self, engine: &mut ScriptEngine)

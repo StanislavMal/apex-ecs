@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Changed — старые руководства удалены, книга закрывает их темы (2026-12-14)
+
+- **Удалены** `Apex_ECS_Руководство_пользователя.md` и `crates/apex-scripting/Apex_Scripting_Руководство.md`
+  (ADR-026): публичная документация — книга `book/` и rustdoc. Темы, которых в книге не было, перенесены
+  туда тестами: глава **Entity templates** (шаблон, параметры, `Commands::spawn_template`, родитель,
+  `impl_entity_template!`); в главе о скриптах — `Vec`/`HashMap` в Lua, `entity_count`/`read_resource`/
+  `inspect`, песочница, таблица всех функций Lua. Продвинутые механизмы (`SystemParam` напрямую,
+  `MainWorld`, `QueryBuilder`, ручной `ScriptableRegistrar`) — в rustdoc.
+- **Скрипты: `get_component`/`set_component` работали только в `run()`.** В Lua-системе компонент надо
+  объявить в `query`, а объявление отказывало любому типу без `Scriptable` — то есть ровно тем, ради
+  которых эти функции есть. Новое `WorldScriptingExt::register_scriptable_json::<T>()` /
+  `ScriptEngine::register_component_json::<T>()`: тип с serde-формой объявляется в `query` как
+  `Read:T`/`Write:T` (`Changed`/`Added` для него — отказ с причиной: у `query` нет его Lua-формы).
+- **`inspect` печатал поля в случайном порядке, терял ключи-не-строки и называл функцию `<userdata>`.**
+  Теперь поля отсортированы, ключи любого типа (`[10]`, `[true]`), прочее — по типу Lua (`<function>`).
+  Из списка песочницы убрано `unpack` (в Lua 5.4 его нет — только `table.unpack`).
+
 ### Changed — документация публичного API и что нашлось при её написании (2026-12-14)
 
 - **Ломающее для ручных реализаций:** `Bundle` — `unsafe trait`, а `write_into`, `write_into_batch`,
