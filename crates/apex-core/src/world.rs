@@ -3496,9 +3496,11 @@ impl<'w> SystemContext<'w> {
 
 impl<'w> SystemContext<'w> {
     /// Query by relation: find all entities with relation `R` to `target` that
-    /// also have components `Q`.
+    /// also have components `Q`. `Q` only reads, as in [`query`](Self::query): a write
+    /// through it would be undeclared access (RELATION-QUERY-ALIAS) - declare a
+    /// `Query<&mut T>` parameter and reach the subjects by id instead.
     #[inline]
-    pub fn query_relation<R: crate::relations::RelationKind, Q: WorldQuery>(
+    pub fn query_relation<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
         &self,
         _kind: R,
         target: Entity,
@@ -3507,9 +3509,9 @@ impl<'w> SystemContext<'w> {
     }
 
     /// Wildcard query: find all entities with any relation of kind `R` that also
-    /// have components `Q`.
+    /// have components `Q`. `Q` only reads (see [`query_relation`](Self::query_relation)).
     #[inline]
-    pub fn query_wildcard<R: crate::relations::RelationKind, Q: WorldQuery>(
+    pub fn query_wildcard<R: crate::relations::RelationKind, Q: WorldQuery + crate::query::ReadOnlyWorldQuery>(
         &self,
         _kind: R,
     ) -> crate::relations::RelationIter<'_, Q> {

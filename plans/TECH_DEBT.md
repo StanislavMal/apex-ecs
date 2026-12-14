@@ -282,15 +282,28 @@ ADR-025:** третий формат нагрузки — MessagePack с име�
 
 ## 🔴 Soundness — недоделки borrow-модели (верификация 2026-07-04)
 
-- **RELATION-QUERY-ALIAS 🔴 (найдено 2026-12-14, не исправлено) — запрос по связи через `&World` отдаёт
-  `Mut<T>`.** `World::query_relation::<R, Q>` и `query_wildcard` берут `&self` и любой `Q: WorldQuery`,
-  в том числе `&mut T`. Проба (`target/ab/relmut`): два итератора `w.query_relation::<ChildOf, &mut Pos>`
-  на одном `&World` одновременно держат два живых `Mut<Pos>` на одну компоненту — безопасный код
-  получает два `&mut` на одно место. У типизированных запросов мира запись требует `&mut World`
-  (`query` — `ReadOnlyWorldQuery`, `query_mut` — `&mut self`); у связей этой границы нет. Те же
-  входы у `SystemContext` проходят мимо объявленного доступа системы. План: `ReadOnlyWorldQuery` на
-  `&self`-входах, пишущие формы — через `&mut World` (и через объявленный доступ в системе); проверить
-  Miri-тестом на двух итераторах.
+- **RELATION-QUERY-ALIAS ✅ ЗАКРЫТ (2026-12-14) — запрос по связи отдавал `Mut<T>` через `&World`.**
+  `World::query_relation`/`query_wildcard` (`&self`) и те же входы `SystemContext` брали любой
+  `Q: WorldQuery`: два итератора `w.query_relation::<ChildOf, &mut Pos>` на одном `&World` держали два
+  живых `Mut<Pos>` на одну компоненту (проба), система писала компоненту, которой не объявляла, а
+  `query_wildcard` отдаёт субъекта по разу на пару — два `Mut` одной строки даже из одного итератора.
+  **Стало:** все четыре входа требуют `ReadOnlyWorldQuery`, как `World::query` (B1(v)) и `ctx.query`
+  (F3); писать субъекты — по идентификаторам (`targets_of`) через `get_mut`/`query_mut` или объявленным
+  `Query<&mut T>`. Пишущих вызовов не было ни в ядре, ни в книге, ни в движке. **Гейт:**
+  `tests/compile_fail/relation_query_is_read_only.rs` (четыре ошибки E0277 в снимке); две инъекции
+  (граница снята у входа мира и у входа системы) пойманы расхождением снимка.
+- **UNCHECKED-ESCAPES 🔴 (найдено 2026-12-14 тем же классом, не исправлено) — безопасные `*_unchecked`
+  отдают запись через общую ссылку.** `SystemContext::query_unchecked` (любая форма запроса),
+  `resource_mut_unchecked`, `try_resource_mut_unchecked`, `event_reader_unchecked`,
+  `event_writer_unchecked`, `fetch_unchecked` и `World::event_reader_unchecked`/`event_writer_unchecked`
+  — все `pub fn` с `&self`, скрытые из документации (F3.2: «внутренний выход, как
+  `Query::new_unchecked`»), но, в отличие от `Query::new_unchecked`, НЕ `unsafe`: условие «доступ
+  объявлен» проверяет только читатель документации. Проба: два `w.event_writer_unchecked::<Ping>()` на
+  одном `&World` — два живых писателя одной очереди без единого `unsafe`; в системе два
+  `ctx.resource_mut_unchecked::<T>()` — два `ResMut` на один ресурс. **План:** сделать их `unsafe fn` с
+  разделом `# Safety`, вызовы в `SystemParam`, `system!` и тестах — в `unsafe {}` с обоснованием.
+  Задевает движок: `apex-app/src/app.rs` (7 вызовов), `apex-input/src/systems.rs` (19) — их правка
+  идёт коммитом движка, то есть вместе с решением о его пуше.
 
 - **MIRI-ER ✅ ЗАКРЫТ (2026-07-16, заход «running is reading», ADR-010) — Miri UB в
   `EventReader::read` устранён.** Было: `ptr: events as *const Events<T>` (указатель, унаследовавший

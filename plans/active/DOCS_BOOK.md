@@ -135,3 +135,5 @@
   `a_condition_sees_what_changed_since_it_last_looked`), `world.query` вне планировщика — с конца прошлого
   кадра (`outside_the_scheduler_the_world_query_starts_at_the_last_frame`); из главы Lua убраны ручные
   `increment_change_tick` между кадрами. Найдено по дороге: `RELATION-QUERY-ALIAS` 🔴 (в реестре).
+- **2026-12-14 — `RELATION-QUERY-ALIAS` закрыт в ядре** (запросы по связям только читают; книга не
+  задета — глава Relations пишущих форм не показывала). Тем же классом найдено `UNCHECKED-ESCAPES` 🔴.

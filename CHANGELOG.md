@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed — запрос по связи только читает (2026-12-14)
+
+- `World::query_relation`/`query_wildcard` и `ctx.query_relation`/`ctx.query_wildcard` требуют
+  `ReadOnlyWorldQuery`: через общую ссылку пишущая форма давала два живых `Mut<T>` на одну компоненту
+  (`RELATION-QUERY-ALIAS`). Писать субъекты — по идентификаторам через `get_mut`/`query_mut`.
+
 ### Fixed — у всего, что запускает планировщик, своё окно `Changed`; запрос через мир — окно мира (2026-12-14)
 
 - `World::query`, `query_mut`, `Query::new`, `new_mut`, `new_unchecked`, `query_relation`,

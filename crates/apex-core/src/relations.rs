@@ -51,7 +51,7 @@ use std::any::TypeId;
 use crate::{
     component::Tick,
     entity::Entity,
-    query::WorldQuery,
+    query::{ReadOnlyWorldQuery, WorldQuery},
     world::World,
 };
 
@@ -1129,7 +1129,12 @@ impl World {
     ///
     /// `Changed<T>`/`Added<T>` in `Q` compare against the world's window
     /// ([`last_run_tick`](Self::last_run_tick)), as in [`query`](Self::query).
-    pub fn query_relation<'w, R: RelationKind, Q: WorldQuery>(
+    ///
+    /// `Q` only reads, as in [`query`](Self::query): through a shared `&World` two iterators
+    /// would hand out two live `Mut<T>` of one component (RELATION-QUERY-ALIAS). To write the
+    /// subjects, take their ids ([`targets_of`](Self::targets_of)) and use
+    /// [`get_mut`](Self::get_mut) or [`query_mut`](Self::query_mut).
+    pub fn query_relation<'w, R: RelationKind, Q: WorldQuery + ReadOnlyWorldQuery>(
         &'w self,
         _kind: R,
         target: Entity,
@@ -1139,7 +1144,7 @@ impl World {
 
     /// [`query_relation`](Self::query_relation) with an explicit change-detection base (a
     /// system's own window).
-    pub(crate) fn query_relation_since<'w, R: RelationKind, Q: WorldQuery>(
+    pub(crate) fn query_relation_since<'w, R: RelationKind, Q: WorldQuery + ReadOnlyWorldQuery>(
         &'w self,
         target: Entity,
         last_run: Tick,
@@ -1158,7 +1163,9 @@ impl World {
     /// All subjects that have a relation of kind `R` (wildcard `(R, *)`).
     /// A subject with several targets of one kind is yielded once per pair. Change filters
     /// compare against the world's window, as in [`query_relation`](Self::query_relation).
-    pub fn query_wildcard<'w, R: RelationKind, Q: WorldQuery>(
+    /// `Q` only reads (see there) - here also because a subject with several targets is yielded
+    /// once per pair, so even one iterator would hand out two `Mut<T>` of one row.
+    pub fn query_wildcard<'w, R: RelationKind, Q: WorldQuery + ReadOnlyWorldQuery>(
         &'w self,
         _kind: R,
     ) -> RelationIter<'w, Q> {
@@ -1166,7 +1173,7 @@ impl World {
     }
 
     /// [`query_wildcard`](Self::query_wildcard) with an explicit change-detection base.
-    pub(crate) fn query_wildcard_since<'w, R: RelationKind, Q: WorldQuery>(
+    pub(crate) fn query_wildcard_since<'w, R: RelationKind, Q: WorldQuery + ReadOnlyWorldQuery>(
         &'w self,
         last_run: Tick,
     ) -> RelationIter<'w, Q> {
