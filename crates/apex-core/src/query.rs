@@ -5994,10 +5994,13 @@ mod block_ticks {
         let mut world = World::new();
         small_leaves(&mut world);
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        let mut alive: Vec<Entity> = (0..3000).map(|i| world.spawn((Val(i),))).collect();
+        // Under Miri a small world: three blocks and a few rounds still cross every road, and the
+        // parallel leaves still straddle blocks (the races Miri is there to see).
+        let (rows, rounds) = if cfg!(miri) { (600, 6) } else { (3000, 80) };
+        let mut alive: Vec<Entity> = (0..rows).map(|i| world.spawn((Val(i),))).collect();
         let mut history: Vec<Tick> = Vec::new();
 
-        for round in 0..80 {
+        for round in 0..rounds {
             history.push(world.current_tick());
             world.tick();
             // A handful of the roads below per round, each with its own odds, so rounds differ
@@ -6079,6 +6082,22 @@ mod block_ticks {
                     }
                 });
             }
+            // Snapshot restore writes through `World::insert_dyn`: an entity spawned empty gets the
+            // component appended (above the watermark), a resolved one (apply-back) gets it replaced
+            // in place (`Column::replace_at`, below the mark as often as not).
+            if rng.one_in(3) {
+                let id = world.component_id::<Val>().unwrap();
+                let tick = world.current_tick();
+                for _ in 0..rng.below(300) {
+                    let e = world.spawn(());
+                    world.insert_dyn(e, id, 5u32.to_ne_bytes().to_vec(), tick);
+                    alive.push(e);
+                }
+                for _ in 0..rng.below(20) {
+                    let e = alive[rng.below(alive.len())];
+                    world.insert_dyn(e, id, 6u32.to_ne_bytes().to_vec(), tick);
+                }
+            }
             // Dense write slices stamp the whole handed-out range (`Column::stamp_range`).
             if rng.one_in(8) {
                 Query::<&mut Val>::new_mut(&mut world).for_each_chunk_mut(|_, vals| {
@@ -6153,10 +6172,13 @@ mod block_ticks {
         let mut world = World::new();
         small_leaves(&mut world);
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-        let mut alive: Vec<Entity> = (0..3000).map(|i| world.spawn((Val(i),))).collect();
+        // Under Miri a small world: three blocks and a few rounds still cross every road, and the
+        // parallel leaves still straddle blocks (the races Miri is there to see).
+        let (rows, rounds) = if cfg!(miri) { (600, 6) } else { (3000, 80) };
+        let mut alive: Vec<Entity> = (0..rows).map(|i| world.spawn((Val(i),))).collect();
         let mut history: Vec<Tick> = Vec::new();
 
-        for round in 0..80 {
+        for round in 0..rounds {
             history.push(world.current_tick());
             world.tick();
             if rng.one_in(3) {
@@ -6202,6 +6224,22 @@ mod block_ticks {
                 let since = history[history.len() - 2];
                 Query::<&mut Val, Added<Val>>::new_mut_with_tick(&mut world, since)
                     .par_for_each_mut(|_, mut v| v.0 = v.0.wrapping_add(1));
+            }
+            // Snapshot restore writes through `World::insert_dyn`: an entity spawned empty gets the
+            // component appended (above the watermark), a resolved one (apply-back) gets it replaced
+            // in place (`Column::replace_at`, below the mark as often as not).
+            if rng.one_in(3) {
+                let id = world.component_id::<Val>().unwrap();
+                let tick = world.current_tick();
+                for _ in 0..rng.below(300) {
+                    let e = world.spawn(());
+                    world.insert_dyn(e, id, 5u32.to_ne_bytes().to_vec(), tick);
+                    alive.push(e);
+                }
+                for _ in 0..rng.below(20) {
+                    let e = alive[rng.below(alive.len())];
+                    world.insert_dyn(e, id, 6u32.to_ne_bytes().to_vec(), tick);
+                }
             }
             if rng.one_in(10) {
                 world.check_change_ticks();
