@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
+The first release on crates.io: `apex-ecs` (one crate for all of it), `apex-core`, `apex-macros`,
+`apex-scheduler`, `apex-serialization`, `apex-isolated`, `apex-scripting` and `apex-hot-reload` at
+`0.1.0`; `apexforge` and `apexforge-ecs` at `0.0.1` hold the project's names. The documentation is
+the book at <https://stanislavmal.github.io/apex-ecs/> and the API reference on docs.rs.
+
 ### Fixed — one scheduler over several worlds reads the events of each (2026-12-14)
 
 - **A reader's event cursor is per world.** A cursor is a seat in one world's queue, and a host

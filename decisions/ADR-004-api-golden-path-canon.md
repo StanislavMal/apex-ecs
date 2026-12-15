@@ -30,7 +30,7 @@ relations/snapshot/dynamic query/детерминизм/cost-model — обра�
   движка — НЕ трогаются. crates.io-имена (`apexforge-ecs`, `apex-*`) проверены свободными (2026-07-05);
   публикация планируется ⇒ нейминг/prelude/`deprecated`-дисциплина обязательны ДО первого релиза
   (после публикации ломать имена = major bump). Момент резерва имён — за пользователем
-  (`plans/active/CRATES_IO_RESERVATION.md`).
+  (`plans/archive/CRATES_IO_RESERVATION.md`; опубликовано 2026-12-15).
 - **Р-3 — ordering на конфигах.** `.before()/.after()/.chain()` на `SystemConfig`/кортежах — золотой
   путь (Bevy-идиома, §0.9-чек пройден: идиоматически верный Rust, не мимикрия). Строковый
   `before("a","b")`-API остаётся для ДИНАМИЧЕСКОГО порядка (по имени: редактор/скрипты) — advanced.
