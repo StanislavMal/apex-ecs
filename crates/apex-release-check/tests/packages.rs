@@ -115,6 +115,53 @@ fn every_published_crate_carries_its_metadata() {
     }
 }
 
+/// crates.io shows a crate's readme with every relative link resolved against the crate's own
+/// directory in the repository. The workspace README, which every library crate ships, would
+/// point into `crates/<crate>/book/...`, a path that does not exist, so a shipped readme links
+/// absolute URLs only. Found on the 0.1.0 pages, where every link into the book was dead.
+#[test]
+fn a_shipped_readme_links_only_absolute_urls() {
+    let meta = metadata();
+    let mut checked = 0;
+    for pkg in packages(&meta).into_iter().filter(|p| is_published(p)) {
+        let crate_name = name(pkg);
+        let readme = manifest_dir(pkg).join(pkg["readme"].as_str().unwrap());
+        let mut in_code = false;
+        for (n, line) in text(&readme).lines().enumerate() {
+            if line.trim_start().starts_with("```") {
+                in_code = !in_code;
+                continue;
+            }
+            if in_code {
+                continue;
+            }
+            for target in link_targets(line) {
+                checked += 1;
+                assert!(
+                    target.starts_with("https://") || target.starts_with("http://"),
+                    "{crate_name}: {}:{}: the link `{target}` is relative, and crates.io resolves it against the crate's directory",
+                    readme.display(),
+                    n + 1
+                );
+            }
+        }
+    }
+    assert!(checked > 20, "the readmes showed {checked} links: the guard checked almost nothing");
+}
+
+/// The targets of the inline Markdown links `[text](target)` on one line.
+fn link_targets(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(i) = rest.find("](") {
+        let after = &rest[i + 2..];
+        let end = after.find(')').unwrap_or(after.len());
+        out.push(&after[..end]);
+        rest = &after[end..];
+    }
+    out
+}
+
 #[test]
 fn a_published_crate_depends_on_published_crates_by_version() {
     let meta = metadata();

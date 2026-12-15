@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed — the README's links on crates.io (2026-12-15)
+
+- crates.io resolves a readme's relative links against the crate's own directory, so on the 0.1.0
+  pages every link into the book, to the licence and to the examples was dead. The README links
+  absolute URLs only, and a test holds every shipped readme to that. The README also gained
+  badges, the `cargo add apex-ecs` line and a link to docs.rs.
+
 ## [0.1.0] - 2026-12-15
 
 The first release on crates.io: `apex-ecs` (one crate for all of it), `apex-core`, `apex-macros`,

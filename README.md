@@ -1,8 +1,21 @@
 # ApexForge_ECS
 
+[![crates.io](https://img.shields.io/crates/v/apex-ecs.svg)](https://crates.io/crates/apex-ecs)
+[![docs.rs](https://img.shields.io/docsrs/apex-ecs)](https://docs.rs/apex-ecs)
+[![CI](https://github.com/StanislavMal/apex-ecs/actions/workflows/ci.yml/badge.svg)](https://github.com/StanislavMal/apex-ecs/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/StanislavMal/apex-ecs/blob/main/LICENSE)
+
 An entity component system for Rust: archetype storage, a scheduler that orders systems by the data
 they touch and runs the rest in parallel, relations between entities, change detection, events,
 snapshots of the world, isolated worlds, and systems written in Lua.
+
+```sh
+cargo add apex-ecs
+```
+
+`apex-ecs` is all of it behind one prelude, `use apex_ecs::prelude::*;` (Lua behind the
+`scripting` feature). The example below names two of its crates, `apex-core` and `apex-scheduler`,
+the way a program that wants fewer dependencies does (the table of crates is below).
 
 ```rust
 use apex_core::prelude::*;
@@ -39,25 +52,25 @@ fn main() {
 ## What it offers
 
 - **Systems are functions.** `Query`, `Res`, `ResMut`, `EventReader`, `EventWriter`, `Commands` and
-  `Single` as parameters, or the shorter [`system!`](book/src/systems.md#the-system-macro) macro.
+  `Single` as parameters, or the shorter [`system!`](https://stanislavmal.github.io/apex-ecs/systems.html#the-system-macro) macro.
   Two parameters that would borrow one value are refused when the system is registered.
 - **Order from the data.** Within a stage, a system that writes data runs before the systems that
   read it; systems that share nothing run at the same time. Explicit `.before()`, `.after()` and
   `.chain()` decide where the data does not, and two systems that feed each other must be ordered
-  before the schedule builds. See [The scheduler](book/src/scheduler.md).
+  before the schedule builds. See [The scheduler](https://stanislavmal.github.io/apex-ecs/scheduler.html).
 - **Change detection that costs little when little changed.** `Changed<T>` and `Added<T>` skip the
-  columns and blocks of rows nothing wrote. See [Change detection](book/src/change-detection.md).
+  columns and blocks of rows nothing wrote. See [Change detection](https://stanislavmal.github.io/apex-ecs/change-detection.html).
 - **Events that wait for their readers.** A system skipped by a run condition finds the events sent
-  meanwhile when it runs again. See [Events](book/src/events.md).
+  meanwhile when it runs again. See [Events](https://stanislavmal.github.io/apex-ecs/events.html).
 - **Relations.** Hierarchies and kinds of your own, kept beside the archetypes: relating entities
-  moves no entity and adds no archetype. See [Relations and hierarchies](book/src/relations.md).
+  moves no entity and adds no archetype. See [Relations and hierarchies](https://stanislavmal.github.io/apex-ecs/relations.html).
 - **Snapshots.** The world to JSON or binary and back, with diffs and prefabs. See
-  [Serialization](book/src/serialization.md).
+  [Serialization](https://stanislavmal.github.io/apex-ecs/serialization.html).
 - **Isolated worlds**, run apart and talking to the main world through a bridge. See
-  [Isolated worlds](book/src/isolated-worlds.md).
+  [Isolated worlds](https://stanislavmal.github.io/apex-ecs/isolated-worlds.html).
 - **Lua scripting and hot reload.** Systems written in Lua run beside Rust ones; data files reload
-  while the program runs. See [Scripting with Lua](book/src/scripting.md) and
-  [Hot reload](book/src/hot-reload.md).
+  while the program runs. See [Scripting with Lua](https://stanislavmal.github.io/apex-ecs/scripting.html) and
+  [Hot reload](https://stanislavmal.github.io/apex-ecs/hot-reload.html).
 - **The browser.** The core compiles to `wasm32-unknown-unknown` and runs there; CI checks both.
 
 ## Crates
@@ -79,16 +92,18 @@ programs need. A program that wants fewer dependencies names the crates one by o
 
 ## Documentation
 
-- **The book**, in [`book/`](book/src/SUMMARY.md): every part of the library, from a
-  [quick start](book/src/quick-start.md) to [coming from Bevy](book/src/coming-from-bevy.md). Its
-  code is the code of tests that `cargo test` runs, so it cannot fall behind the API. Read it at
-  <https://stanislavmal.github.io/apex-ecs/> ([in Russian](https://stanislavmal.github.io/apex-ecs/ru/)),
-  or build it with [mdBook](https://rust-lang.github.io/mdBook/): `mdbook build book`.
-- **The API reference**: `cargo doc --open`.
-- **Examples**, one idea each: [`crates/apex-examples`](crates/apex-examples/README.md).
+- **The book**, at <https://stanislavmal.github.io/apex-ecs/>
+  ([in Russian](https://stanislavmal.github.io/apex-ecs/ru/)): every part of the library, from a
+  [quick start](https://stanislavmal.github.io/apex-ecs/quick-start.html) to
+  [coming from Bevy](https://stanislavmal.github.io/apex-ecs/coming-from-bevy.html). Its code is the
+  code of tests that `cargo test` runs, so it cannot fall behind the API. Its source is `book/` in
+  the repository; [mdBook](https://rust-lang.github.io/mdBook/) builds it: `mdbook build book`.
+- **The API reference**: [docs.rs/apex-ecs](https://docs.rs/apex-ecs), or `cargo doc --open`.
+- **Examples**, one idea each:
+  [`crates/apex-examples`](https://github.com/StanislavMal/apex-ecs/tree/main/crates/apex-examples).
 - **Performance**: how to measure, and one measurement against `bevy_ecs` and `legion` with
-  everything needed to repeat it - [Performance](book/src/performance.md).
+  everything needed to repeat it - [Performance](https://stanislavmal.github.io/apex-ecs/performance.html).
 
 ## License
 
-MIT - see [LICENSE](LICENSE).
+MIT - see [LICENSE](https://github.com/StanislavMal/apex-ecs/blob/main/LICENSE).
