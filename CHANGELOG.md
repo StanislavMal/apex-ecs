@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15 (`apex-ecs` only)
+
 ### Fixed — the README's links on crates.io (2026-12-15)
 
 - crates.io resolves a readme's relative links against the crate's own directory, so on the 0.1.0

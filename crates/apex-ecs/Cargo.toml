@@ -1,6 +1,8 @@
 [package]
 name = "apex-ecs"
-version.workspace = true
+# Its own version: 0.1.1 carries the README whose links work on crates.io; the crates it
+# brings in are unchanged at the workspace version.
+version = "0.1.1"
 edition.workspace = true
 description = "ApexForge ECS: an archetype ECS with entity relations, world snapshots, Lua scripting and isolated worlds - one crate, one prelude."
 authors.workspace = true
